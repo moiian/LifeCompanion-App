@@ -149,9 +149,9 @@ internal class LifeEditorState(
             if(e.repeat=="weekly") {
                 LifeSmall(l("执行日期","Scheduled days"))
                 val days=if(w.chinese) listOf("一","二","三","四","五","六","日") else listOf("M","T","W","T","F","S","S")
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                     days.forEachIndexed { i,day -> FilterChip(i+1 in e.weekdays,{e.weekdays=if(i+1 in e.weekdays)e.weekdays-(i+1) else e.weekdays+(i+1)},
-                        {Text(day,fontSize=12.sp)},modifier=Modifier.weight(1f),enabled=!busy) }
+                        {Text(day,fontSize=12.sp)},modifier=Modifier.widthIn(min=44.dp),enabled=!busy) }
                 }
             }
             if(e.repeat=="once") LifeField(l("执行日期 YYYY-MM-DD","Date YYYY-MM-DD"),e.once,{e.once=it},!busy,max=10)
