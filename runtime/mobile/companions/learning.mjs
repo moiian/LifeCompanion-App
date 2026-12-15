@@ -55,6 +55,11 @@ export function learningLimits(scope, contextWindow=16384) {
     Math.floor(inputTokens*(scope==='language'?0.35:0.73))));
   return {inputTokens,outputTokens,sourceTokens};
 }
+// Defer isolated acknowledgements, never discard them. A subsequent
+// meaningful message, full page, explicit force or third user message
+// includes all deferred material in the next fact batch.
+const briefAcknowledgement=message=>!message.attachments?.length&&!message.replyTo&&
+  /^(?:嗯+|哦+|啊+|好(?:的|吧)?|行(?:吧)?|可以|收到|哈哈+|ok(?:ay)?|yes|no|sure|thanks|thank you|got it)[\s,.!?~，。！？～…]*$/iu.test(message.text.trim());
 const learningBudgetErrors=new Set(['COMPANION_MODEL_MAX_TOKENS','COMPANION_CONTEXT_WINDOW_EXCEEDED','COMPANION_LEARNING_INPUT_BUDGET']);
 const learningCost=(system,input)=>textEstimate(system)+jsonEstimate(input)+64;
 
@@ -67,7 +72,7 @@ export function learningSourceGroups(messages,limit) {
   if(messages.length!==1)fail('COMPANION_LEARNING_INPUT_BUDGET');
   const message=messages[0],chars=[...message.text],groups=[];
   const contextChars=Math.min(160,Math.floor(limit/12));
-  const sourceContext={head:chars.slice(0,contextChars).join(''),tail:chars.slice(-contextChars).join('')};
+  const sourceContext={head:chars.slice(0,contextChars).join(''),tail:contextChars?chars.slice(-contextChars).join(''):''};
   let start=0;
   while(start<chars.length) {
     let low=start+1,high=chars.length,best=start;
@@ -407,6 +412,7 @@ export class CompanionLearning {
       const users=messages.filter(message=>message.role==='user'&&message.text.trim());
       const threshold=scope==='facts'?this.options.factLearningUserMessages:this.options.learningUserMessages;
       if(!page.messages.length||users.length&&users.length<threshold&&!force&&!page.hasMore)return {waiting:true};
+      if(scope==='facts'&&!force&&!page.hasMore&&users.length>0&&users.length<3&&users.every(briefAcknowledgement))return {waiting:true};
       try {
         const data=users.length?await prepare(messages,limits,page):null;
         return {page,messages,data};
@@ -420,7 +426,10 @@ export class CompanionLearning {
           const failure={after,revision:expected,model,maxMessages,sourceTokens:limits.sourceTokens,until,attempts,code:error.code};
           await this.store.updateState(id,current=>{
             if(revision(current)!==expected)fail('COMPANION_LEARNING_STALE');
-            return {learningRetry:{...current.learningRetry,[scope]:failure}};
+            // Pin the legacy fallback before the independent language cursor
+            // can move. It is the unchanged starting cursor, not progress.
+            return {...(scope==='facts'&&current.factLearningCursor===undefined?{factLearningCursor:after}:{}),
+              learningRetry:{...current.learningRetry,[scope]:failure}};
           });
           return {blocked:true,code:error.code,retryAt:until};
         }
@@ -623,8 +632,10 @@ export class CompanionLearning {
     // Round-robin candidate families so a large memory library cannot crowd
     // out all existing event/identity/language correction targets.
     const needles=terms(messages.filter(message=>message.role==='user').map(message=>message.text).join(' '),24);
-    const relevant=list=>list.map((entry,index)=>({entry,index,score:needles.reduce((score,term)=>score+(Object.values(entry).filter(value=>typeof value==='string').join(' ').toLocaleLowerCase('und').includes(term)?1:0),0)}))
-      .sort((a,b)=>b.score-a.score||a.index-b.index).map(item=>item.entry);
+    const relevant=list=>list.map((entry,index)=>{
+      const text=Object.values(entry).filter(value=>typeof value==='string').join(' ').toLocaleLowerCase('und');
+      return {entry,index,score:needles.reduce((score,term)=>score+(text.includes(term)?1:0),0)};
+    }).sort((a,b)=>b.score-a.score||a.index-b.index).map(item=>item.entry);
     const queues=[{items:records,add:record=>{
       const value={recordId:record.recordId,revisionId:record.revisionId,kind:record.kind,text:record.payload?.text,sourceIds:record.sourceRefs,
         state:record.state,assertion:record.assertion,validFrom:record.validFrom,validUntil:record.validUntil};
@@ -742,7 +753,7 @@ export class CompanionLearning {
   async run(id,{signal,force=false,learn=true,compact=true,maxContextTokens,protectedIds,maxCompactBatches}={}) {
     checkSignal(signal);
     const profile=await this.getProfile(id),initial=await this.store.getState(id),expected=revision(initial);
-    const result={companionId:id,learned:false,compacted:false,processedThrough:initial.learnedThroughMessageId ?? null,factsThrough:initial.factsThroughMessageId ?? initial.learnedThroughMessageId ?? null,summaryThrough:initial.summaryThrough ?? null,hasMore:false};
+    const result={companionId:id,learned:false,compacted:false,processedThrough:initial.learnedThroughMessageId ?? null,factsThrough:initial.factsThroughMessageId ?? (initial.factLearningCursor===undefined?initial.learnedThroughMessageId??null:null),summaryThrough:initial.summaryThrough ?? null,hasMore:false};
     if(!profile.settings.memoryEnabled)return {...result,skipped:'disabled'};
     if(!profile.model)return {...result,skipped:'model_required'};
     const locale=this.getLocale()==='en'?'en':'zh',extracted=new Map();
@@ -847,7 +858,9 @@ export class CompanionLearning {
           const {page,data:learned}=prepared;
           if(learned&&Buffer.byteLength(JSON.stringify({...existingEntries(state),events:state.events??[],jargonCandidates:state.jargonCandidates??[],...learned}))>this.options.stateBytes)fail('COMPANION_LEARNING_STATE_LIMIT');
           const last=page.messages.at(-1);
-          await this.commitLearningPage(id,expected,signal,'language',{...(learned??{}),learningCursor:page.nextAfter,learnedThroughMessageId:last.id,languageLearningStatus:{status:'ready',through:last.id}});
+          await this.commitLearningPage(id,expected,signal,'language',{...(learned??{}),
+            ...(state.factLearningCursor===undefined?{factLearningCursor:baselineCursor(initial,initial.factLearningCursor??initial.learningCursor)}:{}),
+            learningCursor:page.nextAfter,learnedThroughMessageId:last.id,languageLearningStatus:{status:'ready',through:last.id}});
           if(learned)result.learned=true;
           result.processedThrough=last.id;
           if(!page.hasMore)break;
