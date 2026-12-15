@@ -5,6 +5,7 @@ export const EXPIRY_MS=300000;
 export function lifeError(code='LIFE_INVALID_DOCUMENT') { return Object.assign(new Error(code),{code}); }
 const fail=code=>{throw lifeError(code);};
 const invalid=()=>fail();
+function boundedDocument(doc){if(new TextEncoder().encode(JSON.stringify(doc)).length>=MAX_DOCUMENT_BYTES)fail('LIFE_FEEDBACK_TOO_LARGE');return doc;}
 export function shape(o,required,optional=[]) {
   if(!o||typeof o!=='object'||Array.isArray(o)||Object.keys(o).some(k=>![...required,...optional].includes(k))
     ||required.some(k=>!Object.hasOwn(o,k)))invalid();
@@ -55,15 +56,15 @@ export function normalizePlan(o) {
     if(o.schema_version===2)Object.assign(task,{icon:id(t.icon),category:id(t.category),target:int(t.target,1,99),enabled:bool(t.enabled)});
     return task;
   }));
-  return {schema_version:o.schema_version,plan_id:'life',revision:rev(o.revision),requirements_revision:rev(o.requirements_revision),
-    sample,title:str(o.title,160),zone:zone(o.zone),start_date,end_date,goals,tasks};
+  return boundedDocument({schema_version:o.schema_version,plan_id:'life',revision:rev(o.revision),requirements_revision:rev(o.requirements_revision),
+    sample,title:str(o.title,160),zone:zone(o.zone),start_date,end_date,goals,tasks});
 }
 export function normalizeRequirements(o) {
   shape(o,['schema_version','revision','sample','updated_at','goals','constraints']);
   if(o.schema_version!==1)invalid();
-  return {schema_version:1,revision:rev(o.revision),sample:bool(o.sample),updated_at:timestamp(o.updated_at),
+  return boundedDocument({schema_version:1,revision:rev(o.revision),sample:bool(o.sample),updated_at:timestamp(o.updated_at),
     goals:unique(list(o.goals,32).map(g=>{shape(g,['id','title','details']);return {id:id(g.id),title:str(g.title,120),details:str(g.details,1200,true)};})),
-    constraints:list(o.constraints,32).map(x=>str(x,500))};
+    constraints:list(o.constraints,32).map(x=>str(x,500))});
 }
 export function dayAt(epoch,zoneName) {
   const p=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:zoneName,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(epoch)).map(x=>[x.type,x.value]));
@@ -272,12 +273,13 @@ export function applyReward(state,input,epoch) {
     }
     return {changed:editRewardEntry(reward,patch)};
   }else if(input?.type==='redeem'){
-    shape(input,['type','reward_id','redemption_id']);
+    shape(input,['type','reward_id','redemption_id'],['expectedVersion','expectedCost']);
     const reward_id=id(input.reward_id),redemption_id=id(input.redemption_id);
     const prior=state.redemptions.find(r=>r.id===redemption_id);
-    if(prior){if(prior.reward_id!==reward_id||prior.sample!==sample)fail('LIFE_REWARD_CONFLICT');return {changed:false,receipt:prior};}
+    if(prior){if(prior.reward_id!==reward_id||prior.sample!==sample||input.expectedVersion!==undefined&&rev(input.expectedVersion)!==(prior.reward_version??1)||input.expectedCost!==undefined&&int(input.expectedCost,1,100000)!==prior.cost)fail('LIFE_REWARD_CONFLICT');return {changed:false,receipt:prior};}
     const reward=state.rewards.find(r=>r.id===reward_id&&r.sample===sample&&r.enabled);
     if(!reward)fail('LIFE_REWARD_NOT_FOUND');
+    if(input.expectedVersion!==undefined&&rev(input.expectedVersion)!==rewardVersion(reward)||input.expectedCost!==undefined&&int(input.expectedCost,1,100000)!==reward.cost)fail('LIFE_REWARD_CONFLICT');
     if(rewardBalance(state,sample)<reward.cost)fail('LIFE_REWARD_BALANCE');
     if(state.redemptions.length>=MAX_EVENTS)fail('LIFE_HISTORY_FULL');
     const receipt={id:redemption_id,reward_id,title:reward.title,cost:reward.cost,sample,at:new Date(epoch).toISOString(),
@@ -375,8 +377,8 @@ export function feedbackDocument(state,revision) {
   const p=state.plan;if(!p)fail('LIFE_TASK_NOT_FOUND');
   const events=state.events.filter(e=>e.sample===p.sample);
   if(events.length>1000)fail('LIFE_FEEDBACK_TOO_LARGE');
-  return {schema_version:events.some(e=>e.instance_id.includes('#'))||p.schema_version===2?2:1,revision:rev(revision),sample:p.sample,plan_id:p.plan_id,plan_revision:p.revision,
-    events:events.map(({event_id,instance_id,task_id,day,type,at,points})=>({event_id,instance_id,task_id,day,type,at,points}))};
+  return boundedDocument({schema_version:events.some(e=>e.instance_id.includes('#'))||p.schema_version===2?2:1,revision:rev(revision),sample:p.sample,plan_id:p.plan_id,plan_revision:p.revision,
+    events:events.map(({event_id,instance_id,task_id,day,type,at,points})=>({event_id,instance_id,task_id,day,type,at,points}))});
 }
 
 // A separate versioned backup preserves the DOT feedback v1 wire format.
@@ -476,7 +478,8 @@ export function assertLegacyFeedback(input,ledger){
   }
 }
 export function restoreLedger(state,input) {
-  const remote=normalizeLedger(input),local=ledgerDocument(state);
+  const remote=normalizeLedger(input),local=ledgerDocument(state),known=taskRegistry(state);
+  if(remote.events.some(e=>known.has(e.task_id)&&known.get(e.task_id)!==remote.sample))fail('LIFE_SAMPLE_ID_CONFLICT');
   // Newer plan must be imported explicitly first. A newer LOCAL plan is fine.
   if(remote.plan_revision>local.plan_revision)fail('LIFE_STALE_PLAN');
   if(state.plan.schema_version===1&&remote.events.some(e=>e.instance_id.includes('#')))fail('LIFE_PLAN_SCHEMA_DOWNGRADE');
