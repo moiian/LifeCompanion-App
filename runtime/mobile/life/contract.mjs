@@ -1,7 +1,7 @@
 // Deterministic local check-in contract. No model, network or tool execution.
 export const MAX_DOCUMENT_BYTES=256*1024;
 export const MAX_EVENTS=20000;
-export const DEBOUNCE_MS=20000, MAX_DEBOUNCE_MS=60000, EXPIRY_MS=300000;
+export const EXPIRY_MS=300000;
 export function lifeError(code='LIFE_INVALID_DOCUMENT') { return Object.assign(new Error(code),{code}); }
 const fail=code=>{throw lifeError(code);};
 const invalid=()=>fail();
@@ -116,10 +116,11 @@ function batchAdd(state,event,epoch,batchId) {
   const settings=normalizeSettings(state.settings);
   if(!settings.enabled)return;
   for(const [index,target] of settings.companion_ids.entries()){
-    let b=state.batches.find(x=>x.status==='pending'&&x.companion_id===target&&x.expires>epoch&&epoch<x.first+MAX_DEBOUNCE_MS);
-    if(!b){b={id:batchId+':'+index,companion_id:target,status:'pending',first:epoch,due:epoch+DEBOUNCE_MS,expires:epoch+EXPIRY_MS,event_ids:[]};state.batches.push(b);}
+    let b=state.batches.find(x=>x.status==='pending'&&x.companion_id===target&&x.expires>epoch&&x.event_ids.length<64);
+    if(!b){b={id:batchId+':'+index,companion_id:target,status:'pending',first:epoch,due:epoch,expires:epoch+EXPIRY_MS,event_ids:[]};state.batches.push(b);}
     b.event_ids.push(event.event_id);
-    b.due=Math.min(b.first+MAX_DEBOUNCE_MS,epoch+DEBOUNCE_MS);
+    // Pending facts can join an already eligible batch; never delay its due time.
+    b.due=Math.min(b.due,epoch);
   }
 }
 export function batchFacts(state,b,epoch) {
@@ -153,7 +154,7 @@ export function applyAction(state,input,epoch,batchId) {
   else {
     for(const b of state.batches)if(b.event_ids.includes(active.event_id)){
       if(b.status==='pending'){b.event_ids=b.event_ids.filter(key=>key!==active.event_id);if(!b.event_ids.length)b.status='suppressed';}
-      else if(b.status==='claimed')b.status='suppressed';
+      else if(['claimed','sent'].includes(b.status))b.status='suppressed';
     }
   }
   // Final batches are only a short-lived dedupe fence; event history is never pruned.
@@ -196,6 +197,45 @@ export function applyReward(state,input,epoch) {
   }else invalid();
 }
 
+// Local drafts keep the existing DOT v1 document shape; revision is a local CAS.
+export function saveRequirements(state,input,epoch) {
+  const next=normalizeRequirements(input),old=state.requirements;
+  if(old&&next.revision!==old.revision||!old&&next.revision!==1)fail('LIFE_REQUIREMENTS_CONFLICT');
+  if(old&&old.sample!==next.sample)fail('LIFE_REQUIREMENTS_CONFLICT');
+  if(old&&JSON.stringify([old.goals,old.constraints])===JSON.stringify([next.goals,next.constraints]))return old;
+  next.revision=old?rev(old.revision+1):1;
+  next.updated_at=new Date(epoch).toISOString();
+  state.requirements=next;return next;
+}
+export function patchRequirements(state,input,epoch) {
+  shape(input,['sample','expectedRevision','goals','cancelGoalIds','constraints','removeConstraints']);
+  const old=state.requirements;
+  if(int(input.expectedRevision,0,Number.MAX_SAFE_INTEGER)!==(old?.revision??0)||old&&old.sample!==input.sample)fail('LIFE_REQUIREMENTS_CONFLICT');
+  const patch=normalizeRequirements({schema_version:1,revision:old?.revision??1,sample:input.sample,updated_at:new Date(epoch).toISOString(),goals:input.goals,constraints:input.constraints});
+  const goals=new Map((old?.goals??[]).map(g=>[g.id,g]));
+  const cancelled=new Set(list(input.cancelGoalIds,32).map(id));
+  for(const key of cancelled){if(!goals.has(key)||patch.goals.some(g=>g.id===key))fail('LIFE_REQUIREMENTS_CONFLICT');goals.delete(key);}
+  for(const goal of patch.goals)goals.set(goal.id,goal);
+  const remove=new Set(list(input.removeConstraints,32).map(x=>str(x,500)));
+  if([...remove].some(x=>!(old?.constraints??[]).includes(x)||patch.constraints.includes(x)))fail('LIFE_REQUIREMENTS_CONFLICT');
+  const constraints=[...new Set([...(old?.constraints??[]).filter(x=>!remove.has(x)),...patch.constraints])];
+  return saveRequirements(state,{...patch,goals:[...goals.values()],constraints},epoch);
+}
+export function lifeQuery(state,input,epoch) {
+  shape(input,['section'],['limit']);
+  const limit=int(input.limit??10,1,20),p=state.plan,sample=p?.sample===true;
+  if(input.section==='requirements')return {draft:state.requirements,revision:state.requirements?.revision??0};
+  if(input.section==='plan')return {plan:p?{revision:p.revision,sample:p.sample,title:p.title,zone:p.zone,start_date:p.start_date,end_date:p.end_date,
+    goals:p.goals.slice(0,limit).map(({id,title})=>({id,title})),tasks:p.tasks.slice(0,limit).map(({id,goal_id,title,repeat,weekdays,date,time_window,completion})=>({id,goal_id,title,repeat,weekdays,date,time_window,completion})),
+    goal_count:p.goals.length,task_count:p.tasks.length}:null};
+  const day=p?dayAt(epoch,p.zone):null;
+  if(input.section==='today'){
+    const rows=lifeView(state,epoch).rows.filter(r=>!r.archived);
+    return {sample,day,total:rows.length,done:rows.filter(r=>r.done).length,rows:rows.slice(0,limit).map(({id,title,done,completion})=>({id,title,done,completion}))};
+  }
+  if(input.section==='history')return {sample,events:state.events.filter(e=>e.sample===sample).slice(-limit).reverse().map(({title,day,type,at})=>({title,day,type,at}))};
+  invalid();
+}
 export function lifeView(state,epoch) {
   const p=state.plan,active=activeCompletions(state.events);
   const day=p?dayAt(epoch,p.zone):null;
@@ -218,4 +258,84 @@ export function feedbackDocument(state,revision) {
   if(events.length>1000)fail('LIFE_FEEDBACK_TOO_LARGE');
   return {schema_version:1,revision:rev(revision),sample:p.sample,plan_id:p.plan_id,plan_revision:p.revision,
     events:events.map(({event_id,instance_id,task_id,day,type,at,points})=>({event_id,instance_id,task_id,day,type,at,points}))};
+}
+
+// A separate versioned backup preserves the DOT feedback v1 wire format.
+// Full completion facts are necessary to restore old frozen points and undo.
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+export function normalizeLedger(input) {
+  shape(input,['schema_version','revision','sample','plan_id','plan_revision','zone','events','rewards','redemptions']);
+  if(input.schema_version!==1||input.plan_id!=='life')invalid();
+  const sample=bool(input.sample),zoneName=zone(input.zone),plan_revision=rev(input.plan_revision);
+  const active=new Map(),seen=new Set();
+  const events=list(input.events,MAX_EVENTS).map(e=>{
+    shape(e,['event_id','instance_id','task_id','day','type','revision','at','title','points','sample']);
+    const event_id=id(e.event_id),task_id=id(e.task_id),day=date(e.day),at=timestamp(e.at),revision=rev(e.revision),title=str(e.title,120),points=int(e.points,-1000,1000);
+    if(e.sample!==sample||e.instance_id!==task_id+'@'+day||seen.has(event_id)||revision>plan_revision||dayAt(Date.parse(at),zoneName)!==day)invalid();
+    if(!sample&&task_id.startsWith('demo_'))invalid();
+    const prev=active.get(e.instance_id);
+    if(e.type==='complete'){if(prev||points<0)invalid();active.set(e.instance_id,{title,points});}
+    else if(e.type==='undo'){if(!prev||points!==-prev.points||title!==prev.title)invalid();active.delete(e.instance_id);}
+    else invalid();
+    seen.add(event_id);
+    return {event_id,instance_id:e.instance_id,task_id,day,type:e.type,revision,at,title,points,sample};
+  });
+  const rewards=unique(list(input.rewards,128).map(r=>{
+    shape(r,['id','title','cost','sample','enabled']);if(r.sample!==sample)invalid();
+    return {id:id(r.id),title:str(r.title,120),cost:int(r.cost,1,100000),sample,enabled:bool(r.enabled)};
+  }));
+  const catalog=new Map(rewards.map(r=>[r.id,r]));
+  const redemptions=unique(list(input.redemptions,MAX_EVENTS).map(r=>{
+    shape(r,['id','reward_id','title','cost','sample','at']);
+    const reward=catalog.get(r.reward_id);
+    if(r.sample!==sample||!reward||r.title!==reward.title||r.cost!==reward.cost)invalid();
+    return {id:id(r.id),reward_id:reward.id,title:reward.title,cost:reward.cost,sample,at:timestamp(r.at)};
+  }));
+  const doc={schema_version:1,revision:rev(input.revision),sample,plan_id:'life',plan_revision,zone:zoneName,events,rewards,redemptions};
+  if(new TextEncoder().encode(JSON.stringify(doc)).length>MAX_DOCUMENT_BYTES)fail('LIFE_FEEDBACK_TOO_LARGE');
+  return doc;
+}
+export function ledgerDocument(state,revision=1) {
+  const p=state.plan;if(!p)fail('LIFE_TASK_NOT_FOUND');
+  const filter=rows=>rows.filter(r=>r.sample===p.sample);
+  return normalizeLedger({schema_version:1,revision,sample:p.sample,plan_id:p.plan_id,plan_revision:p.revision,zone:p.zone,
+    events:filter(state.events),rewards:filter(state.rewards??[]),redemptions:filter(state.redemptions??[])});
+}
+function prefix(a,b){return a.length<=b.length&&a.every((row,i)=>same(row,b[i]));}
+export function assertLedgerExtension(older,newer) {
+  if(older.sample!==newer.sample||older.zone!==newer.zone||older.plan_id!==newer.plan_id||older.plan_revision>newer.plan_revision
+    ||!prefix(older.events,newer.events)||!prefix(older.redemptions,newer.redemptions))fail('LIFE_LEDGER_CONFLICT');
+  const newerRewards=new Map(newer.rewards.map(r=>[r.id,r]));
+  for(const r of older.rewards){
+    const n=newerRewards.get(r.id);
+    if(!n||n.title!==r.title||n.cost!==r.cost||!r.enabled&&n.enabled)fail('LIFE_LEDGER_CONFLICT');
+  }
+}
+export function assertLegacyFeedback(input,ledger){
+  if(input===null)return;
+  if(!input||input.schema_version!==1||input.plan_id!==ledger.plan_id||typeof input.sample!=='boolean'||!Array.isArray(input.events))fail('LIFE_LEDGER_CONFLICT');
+  if(input.sample!==ledger.sample)return;
+  const events=new Map(ledger.events.map(e=>[e.event_id,e]));
+  for(const e of input.events){
+    const current=events.get(e?.event_id);
+    if(!current||!['event_id','instance_id','task_id','day','type','at','points'].every(k=>e[k]===current[k]))fail('LIFE_LEDGER_CONFLICT');
+  }
+}
+export function restoreLedger(state,input) {
+  const remote=normalizeLedger(input),local=ledgerDocument(state);
+  // Newer plan must be imported explicitly first. A newer LOCAL plan is fine.
+  if(remote.plan_revision>local.plan_revision)fail('LIFE_STALE_PLAN');
+  assertLedgerExtension(local,{...remote,plan_revision:local.plan_revision});
+  const other=rows=>rows.filter(r=>r.sample!==remote.sample);
+  const otherEvents=other(state.events),otherRewards=other(state.rewards??[]),otherRedemptions=other(state.redemptions??[]);
+  if(otherEvents.some(e=>remote.events.some(r=>r.event_id===e.event_id||r.instance_id===e.instance_id))
+    ||otherRewards.some(e=>remote.rewards.some(r=>r.id===e.id))||otherRedemptions.some(e=>remote.redemptions.some(r=>r.id===e.id)))fail('LIFE_LEDGER_CONFLICT');
+  if(otherEvents.length+remote.events.length>MAX_EVENTS||otherRewards.length+remote.rewards.length>128||otherRedemptions.length+remote.redemptions.length>MAX_EVENTS)fail('LIFE_HISTORY_FULL');
+  // No replays from remote history; invalidate only live batches of this domain
+  // if the completion history actually changed. Do not touch selection/plan.
+  if(!same(local.events,remote.events))for(const b of state.batches)if(['pending','claimed','sent'].includes(b.status))b.status='suppressed';
+  state.events=[...otherEvents,...remote.events];
+  state.rewards=[...otherRewards,...remote.rewards];
+  state.redemptions=[...otherRedemptions,...remote.redemptions];
+  return rewardBalance(state,remote.sample);
 }
