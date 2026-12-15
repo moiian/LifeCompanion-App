@@ -1,6 +1,6 @@
 // Product operations; all writes are executed in the existing LifeStore transaction.
 import {createHash} from 'node:crypto';
-import {shape,id,int,bool,date,lifeError,normalizePlan,applyPlan,activeCompletions,dayAt,tasksOn,rewardBalance,MAX_EVENTS} from './contract.mjs';
+import {shape,id,int,bool,date,lifeError,normalizePlan,applyPlan,activeCompletions,dayAt,tasksOn,rewardBalance,MAX_EVENTS,taskRegistry} from './contract.mjs';
 const fail=code=>{throw lifeError(code);};
 export const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -22,7 +22,7 @@ export function editPlan(state,input){
     if(equal(upgradePlan(old),next))return {changed:false,plan:old};
   }
   for(const t of next.tasks){
-    if(!old?.tasks.some(o=>o.id===t.id)&&state.events.some(e=>e.task_id===t.id))fail('LIFE_TASK_ID_REUSED');
+    if(!old?.tasks.some(o=>o.id===t.id)&&taskRegistry(state).has(t.id))fail('LIFE_TASK_ID_REUSED');
   }
   next.revision=expected+1;
   applyPlan(state,next);return {changed:true,plan:state.plan};
