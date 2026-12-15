@@ -109,6 +109,17 @@ export class LifeService {
       }
     });
   }
+  // Called only after the real runtime settles a life turn without a durable
+  // reply draft. Never retry a claimed turn on an uncertain outcome.
+  finishBatch(id,batchId,outcome){
+    if(this.closed||!['quiet','no_reply','failed','completed'].includes(outcome))return;
+    this.store.mutate(s=>{
+      const b=s.batches.find(x=>x.id===batchId&&x.companion_id===id);
+      if(!b||!['claimed','sent'].includes(b.status))return;
+      if(b.status==='claimed')b.status=outcome==='completed'?'no_reply':outcome;
+      this.trace('settled',outcome);
+    });
+  }
   cancel(id){
     if(this.closed)return;
     this.store.mutate(s=>{for(const b of s.batches)if(b.companion_id===id&&['pending','claimed','sent'].includes(b.status))b.status='suppressed';});
@@ -122,10 +133,13 @@ export class LifeService {
     this.runtime.maintenance.cancelRecovery(KEY);
     if(!this.hookReady)return;
     const now=this.now(),pending=this.store.mutate(s=>{
-      for(const b of s.batches)if(b.status==='pending'){
-        const facts=batchFacts(s,b,now);
-        if(!facts.length){b.status='suppressed';this.trace('suppressed','invalid_or_expired');}
-        else b.event_ids=facts.map(f=>f.event_id);
+      for(const b of s.batches){
+        if(b.status==='claimed'&&now>=b.expires){b.status='expired';this.trace('suppressed','invalid_or_expired');}
+        if(b.status==='pending'){
+          const facts=batchFacts(s,b,now);
+          if(!facts.length){b.status='suppressed';this.trace('suppressed','invalid_or_expired');}
+          else b.event_ids=facts.map(f=>f.event_id);
+        }
       }
       return s.batches.filter(b=>b.status==='pending').sort((a,b)=>nextAt(a)-nextAt(b))[0]??null;
     });
