@@ -291,7 +291,9 @@ function handle(operation, args) {
       revision: m.revision, originSeq: m.origin_seq, disclosureEpoch: m.disclosure_epoch,
       counts: Object.fromEntries(db.prepare('SELECT state,COUNT(*) n FROM records GROUP BY state').all().map(v => [v.state, v.n])),
       embedding: { indexed: db.prepare('SELECT count(*) n FROM droy_embeddings').get().n }, storage: capacity() };
-    case 'sync-import': fields(args,['snapshot']); return importCompanionMemorySnapshot({db,m,save,transaction},args.snapshot);
+    case 'sync-import': fields(args,['snapshot']);
+      if(capacity(1048576+Buffer.byteLength(canonical(args))*8).limited)fail('MEMORY_STORAGE_LIMIT');
+      return importCompanionMemorySnapshot({db,m,save,transaction},args.snapshot);
     case 'record': fields(args, ['operationId', 'record', 'evidence']); return write(operation, args, () => receipt(create(args.record, args.evidence)));
     case 'get': fields(args, ['recordId']); return recordById(args.recordId);
     case 'query': return query(args);

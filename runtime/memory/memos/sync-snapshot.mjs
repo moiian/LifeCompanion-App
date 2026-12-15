@@ -90,7 +90,7 @@ export function validateCompanionMemorySnapshot(s,id) {
   for(const r of s.revisions){validateRecord(r,id,s.originSeq);if(revisions.has(r.revisionId)||!records.has(r.recordId))fail();revisions.set(r.revisionId,r);}
   // Every current record must have its own historical identity. Deleted old
   // revisions may have been physically scrubbed by the native forget path.
-  for(const r of s.records)if(revisions.get(r.revisionId)?.recordId!==r.recordId)fail();
+  for(const r of s.records)if(revisions.get(r.revisionId)?.recordId!==r.recordId||canonical(revisions.get(r.revisionId))!==canonical(r))fail();
   const changes=new Set();
   for(const c of s.changes) {
     if(!exact(c,['origin_seq','record_id','revision_id','action'])||!safeInteger(c.origin_seq)||
