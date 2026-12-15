@@ -150,6 +150,7 @@ export function validateSnapshot(value,companionId){
 // Inspect retained content without opening it for writes. Match all known
 // local memory revisions, suppression/forget sources and persona fields.
 export async function checkRetainedSnapshot(spaces,binding,value,{receipt,allowLegacy=false}={}) {
+  binding=await spaces.validateCloudRestoreSpace(binding.memorySpaceId,binding.revision);
   const remoteHash=hash(value);
   if(Object.hasOwn(binding,'archiveFence')) {
     if(binding.archiveFence!==remoteHash)fail('SYNC_RESTORE_ARCHIVE_DIVERGED');
@@ -181,6 +182,10 @@ export async function restoreCompanion(runtime,value,{repositoryKey,receipt,allo
       if(binding.cloudRestore&&(binding.cloudRestore.remoteHash!==remoteHash||binding.cloudRestore.repositoryKey!==repositoryKey))fail('SYNC_RESTORE_PENDING_OTHER');
       if(binding.state==='retained') {
         await checkRetainedSnapshot(spaces,binding,value,{receipt,allowLegacy});
+      } else {
+        binding=await spaces.validateCloudRestoreSpace(binding.memorySpaceId,binding.revision);
+        const existing=hash(readCompanionMemorySnapshot(binding));
+        if(existing!==hash(readCompanionMemorySnapshot(null))&&existing!==hash(value.memory))fail('SYNC_RESTORE_MEMORY_DIVERGED');
       }
     } else {
       if(expectedSpace)fail('SYNC_RESTORE_REFRESH');
@@ -241,8 +246,9 @@ export async function restoreCompanion(runtime,value,{repositoryKey,receipt,allo
 export async function recoverCloudRestores(runtime,{resumeRuntime=false}={}) {
   const results=[];
   for(const meta of await runtime.memorySpaces.list()) {
-    if(!meta.cloudRestore)continue;
+    if(!meta.cloudRestorePending)continue;
     const binding=await runtime.memorySpaces.get(meta.memorySpaceId),pending=binding.cloudRestore,id=binding.companionId;
+    if(runtime.maintenance.active(id).length)continue;
     runtime.memoryManagement.add(id);
     let committed=false,completed=false;
     try {
@@ -252,6 +258,7 @@ export async function recoverCloudRestores(runtime,{resumeRuntime=false}={}) {
         const local=getLocal(db,id);
         if(!local)continue; // no profile commit: user may retry identical snapshot
         committed=true;
+        await runtime.memorySpaces.validateCloudRestoreSpace(binding.memorySpaceId,binding.revision);
         if(!pending.localHash||hash(projectSnapshot(local,binding,id))!==pending.localHash)fail('SYNC_RESTORE_RECOVERY_CONFLICT');
       }finally{if(db.isTransaction)db.exec('ROLLBACK');db.close();}
       await runtime.memorySpaces.finishCloudRestore(binding.memorySpaceId,pending); completed=true;

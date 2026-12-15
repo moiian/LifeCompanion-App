@@ -41,6 +41,10 @@ function rowData(row) {
   if (!object(data) || data.memorySpaceId !== row.id || data.companionId !== row.companion_id || data.state !== row.state
     || !identifier(data.memorySpaceId) || !identifier(data.companionId) || !states.has(data.state)
     || !Number.isSafeInteger(data.epoch) || data.epoch < 1 || !Number.isSafeInteger(data.revision) || data.revision < 1) fail('REGISTRY_CORRUPT');
+  for (const key of ['cloudRestore','cloudReceipt']) if (data[key] !== undefined) {
+    const v=data[key], hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/u.test(x);
+    if (!object(v)||!hex(v.remoteHash)||!hex(v.repositoryKey)||(v.localHash!==undefined&&!hex(v.localHash))||(key==='cloudReceipt'&&!hex(v.localHash))) fail('REGISTRY_CORRUPT');
+  }
   return data;
 }
 function snapshotProfile(profile, companionId) {
@@ -161,7 +165,7 @@ export class CompanionMemorySpaces {
     return serial(this.vault, () => this.#db(db => db.prepare('SELECT * FROM spaces' + (state ? ' WHERE state=?' : '') + ' ORDER BY id')
       .all(...(state ? [state] : [])).map(row => {
         const value = rowData(row);
-        return Object.fromEntries(['memorySpaceId','companionId','displayName','state','epoch','revision','createdAt','retainedAt','purgedAt','restoreOperation','cloudRestore'].filter(key => value[key] !== undefined).map(key => [key, value[key]]));
+        return {...Object.fromEntries(['memorySpaceId','companionId','displayName','state','epoch','revision','createdAt','retainedAt','purgedAt','restoreOperation'].filter(key => value[key] !== undefined).map(key => [key, value[key]])), ...(value.cloudRestore?{cloudRestorePending:true}:{})};
       })));
   }
   stageArchive(companionId, { profile, evidence = [], archiveFence } = {}) {
@@ -200,12 +204,23 @@ export class CompanionMemorySpaces {
   }
   // Native authenticated sync only. The old vault remains intact; the
   // retained binding is not active until the companion SQLite commit is verified.
+  validateCloudRestoreSpace(memorySpaceId, revision) {
+    return serial(this.vault, () => this.#db(db => {
+      const v=this.#get(db,memorySpaceId);
+      if (!v || this.#current(db,v.companionId)?.memorySpaceId!==memorySpaceId ||
+          v.revision!==revision || !['active','retained'].includes(v.state) || v.migration!=='complete') fail('REVISION_CONFLICT');
+      safe(join(this.vault,memorySpaceId),{tree:true});
+      return this.#binding(v);
+    }));
+  }
   beginCloudRestore(memorySpaceId, {expectedRevision, remoteHash, repositoryKey} = {}) {
     return serial(this.vault, () => this.#db(db => {
       const v=this.#get(db,memorySpaceId);
       if (!v || this.#current(db,v.companionId)?.memorySpaceId!==memorySpaceId ||
           !['active','retained'].includes(v.state) || v.migration!=='complete' || v.restoreOperation ||
           !/^[a-f0-9]{64}$/u.test(remoteHash) || !/^[a-f0-9]{64}$/u.test(repositoryKey)) fail('OPERATION_CONFLICT');
+      if (v.sourceCaptureBoundary&&v.sourceCaptureBoundary!=='seq:0' || db.prepare("SELECT 1 FROM spaces WHERE companion_id=? AND state IN ('purging','purged')").get(v.companionId)) fail('OPERATION_CONFLICT');
+      safe(join(this.vault,memorySpaceId),{tree:true});
       if (v.cloudRestore) {
         if (v.cloudRestore.remoteHash!==remoteHash || v.cloudRestore.repositoryKey!==repositoryKey) fail('OPERATION_CONFLICT');
         return this.#binding(v);
@@ -230,6 +245,7 @@ export class CompanionMemorySpaces {
           !['active','retained'].includes(v.state) || !v.cloudRestore ||
           v.cloudRestore.remoteHash!==remoteHash || v.cloudRestore.repositoryKey!==repositoryKey ||
           v.cloudRestore.localHash!==localHash) fail('OPERATION_CONFLICT');
+      safe(join(this.vault,memorySpaceId),{tree:true});
       // Same physical memory, already verified byte-independent logical content.
       // No copy, overwrite, purge or orphaned second space.
       v.cloudReceipt={...v.cloudRestore}; delete v.cloudRestore; delete v.retentionOperation;

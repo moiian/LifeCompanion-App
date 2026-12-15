@@ -41,6 +41,8 @@ async function list(runtime,remote,repository,known,{github,preview=false}={}) {
     if(binding?.restoreOperation&&state!=='active')code='SYNC_RESTORE_NATIVE_PENDING';
     if(binding?.sourceCaptureBoundary&&binding.sourceCaptureBoundary!=='seq:0'&&state!=='active')code='SYNC_RESTORE_PURGE_FENCE';
     if(binding?.cloudRestore&&row&&(binding.cloudRestore.remoteHash!==row.hash||binding.cloudRestore.repositoryKey!==repositoryKey(repository,remote.repositoryId)))code='SYNC_RESTORE_PENDING_OTHER';
+    const saved=known[receiptKey(repository,id)];
+    if(saved?.repositoryKey&&saved.repositoryKey!==repositoryKey(repository,remote.repositoryId))code='SYNC_REPOSITORY_CHANGED';
     if(state==='retained'||state==='partial'){
       if(legacy&&row&&(known[receiptKey(repository,id)]?.remoteHash!==row.hash||known[receiptKey(repository,id)]?.localHash!==row.hash))code='SYNC_RESTORE_LEGACY_UNVERIFIED';
       if(binding.state==='retained'&&!legacy&&row&&binding.archiveFence!==row.hash)code='SYNC_RESTORE_ARCHIVE_DIVERGED';
@@ -88,7 +90,7 @@ export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=c
         try{
           const item=byId.get(id),row=cloud.get(id);
           if(item?.code)fail(item.code);
-          if(input.restoreChoices?.[id]!==undefined&&input.restoreChoices[id]!==item?.restoreChoice)fail('SYNC_RESTORE_REFRESH');
+          if(Object.hasOwn(input.restoreChoices??{},id)&&input.restoreChoices[id]!==item?.restoreChoice)fail('SYNC_RESTORE_REFRESH');
           if(item?.restoreChoice&&input.restoreChoices?.[id]!==item.restoreChoice)fail('SYNC_RESTORE_CONFIRM_REQUIRED');
           if(item?.state==='retained'&&!row)fail('SYNC_RESTORE_NATIVE_ARCHIVE_ONLY');
           const binding=await runtime.memorySpaces.current(id);
@@ -98,7 +100,7 @@ export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=c
           const localHash=value?hash(value):null,remoteHash=row?.hash??null,key=receiptKey(input.repository,id);
           // Durable registry receipt repairs a failed controller receipt write.
           const durable=binding?.cloudReceipt;
-          if(durable?.repositoryKey===repositoryKey(input.repository,remote.repositoryId)&&durable.remoteHash===remoteHash&&(!known[key]||known[key].remoteHash===remoteHash))known[key]={localHash:durable.localHash,remoteHash:durable.remoteHash};
+          if(durable?.repositoryKey===repositoryKey(input.repository,remote.repositoryId)&&durable.remoteHash===remoteHash&&(!known[key]||known[key].remoteHash===remoteHash))known[key]={localHash:durable.localHash,remoteHash:durable.remoteHash,repositoryKey:durable.repositoryKey};
           const direction=syncDirection({localHash,remoteHash,receipt:known[key]});
           if(row&&['upload','unchanged','restore'].includes(direction)) {
             const snapshot=await github.read(remote,row);
@@ -107,7 +109,7 @@ export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=c
           }
           if(direction==='upload')uploads.push({id,name:local.get(id).name,value,localHash,key});
           else if(direction==='restore'){}else if(direction==='unchanged'){
-            known[key]={localHash,remoteHash};
+            known[key]={localHash,remoteHash,repositoryKey:repositoryKey(input.repository,remote.repositoryId)};
             results.push({id,status:'unchanged'});
           }else results.push({id,status:'conflict',code:direction==='missing'?'SYNC_NOT_FOUND':'SYNC_DIVERGED'});
         }catch(error){results.push({id,status:'failed',code:errorCode(error)});}
@@ -120,7 +122,7 @@ export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=c
           signal?.throwIfAborted();
           commit=await github.publish(remote,uploads);
           for(const item of uploads){
-            known[item.key]={localHash:item.localHash,remoteHash:item.localHash};
+            known[item.key]={localHash:item.localHash,remoteHash:item.localHash,repositoryKey:repositoryKey(input.repository,remote.repositoryId)};
             results.push({id:item.id,status:'uploaded'});
           }
         }catch(error){for(const item of uploads)results.push({id:item.id,status:'failed',code:errorCode(error)});}
@@ -128,11 +130,11 @@ export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=c
       for(const item of restores){
         try{
           signal?.throwIfAborted();
-          trace(runtime,'restore-import','completed');
+          trace(runtime,'restore-import');
           const result=await restore(runtime,item.snapshot,{repositoryKey:repositoryKey(input.repository,remote.repositoryId),receipt:known[item.key],expectedSpace:item.expectedSpace,allowLegacy:item.allowLegacy});
           const localHash=result.localHash;
           trace(runtime,'restore-committed','completed');
-          if(localHash)known[item.key]={localHash,remoteHash:item.remoteHash};
+          if(localHash)known[item.key]={localHash,remoteHash:item.remoteHash,repositoryKey:repositoryKey(input.repository,remote.repositoryId)};
           results.push({id:item.id,status:result.restartRequired?'restored-restart':'restored',
             ...(result.renamed?{renamed:true}:{}),...(!localHash?{code:'SYNC_RECEIPT_UNCONFIRMED'}:{})});
         }catch(error){trace(runtime,'restore-failed','error',error);results.push({id:item.id,status:'failed',code:errorCode(error)});}
