@@ -1,5 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
+import { importCompanionMemorySnapshot } from './sync-snapshot.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { join, dirname, basename, resolve } from 'node:path';
 import { existsSync, mkdirSync, lstatSync, realpathSync, readFileSync, writeFileSync, openSync,
@@ -290,6 +291,7 @@ function handle(operation, args) {
       revision: m.revision, originSeq: m.origin_seq, disclosureEpoch: m.disclosure_epoch,
       counts: Object.fromEntries(db.prepare('SELECT state,COUNT(*) n FROM records GROUP BY state').all().map(v => [v.state, v.n])),
       embedding: { indexed: db.prepare('SELECT count(*) n FROM droy_embeddings').get().n }, storage: capacity() };
+    case 'sync-import': fields(args,['snapshot']); return importCompanionMemorySnapshot({db,m,save,transaction},args.snapshot);
     case 'record': fields(args, ['operationId', 'record', 'evidence']); return write(operation, args, () => receipt(create(args.record, args.evidence)));
     case 'get': fields(args, ['recordId']); return recordById(args.recordId);
     case 'query': return query(args);

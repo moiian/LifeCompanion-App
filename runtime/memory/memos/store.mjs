@@ -1,6 +1,7 @@
 import { Worker } from 'node:worker_threads';
 import { isAbsolute } from 'node:path';
 import { MemoryError } from '../schema.mjs';
+export { readCompanionMemorySnapshot, validateCompanionMemorySnapshot } from './sync-snapshot.mjs';
 
 export class MemosMemoryStore {
   #worker; #pending = new Map(); #id = 0; #limit; #failed; #closing = false; #closePromise;
@@ -31,7 +32,7 @@ export class MemosMemoryStore {
     if (this.#failed) return Promise.reject(this.#failed);
     if (this.#closing && !closing) return Promise.reject(new MemoryError('MEMORY_CLOSED'));
     if (this.#pending.size >= this.#limit) return Promise.reject(new MemoryError('MEMORY_BUSY'));
-    try { if (Buffer.byteLength(JSON.stringify(args)) > 262144) throw new Error(); }
+    try { if (Buffer.byteLength(JSON.stringify(args)) > (operation==='sync-import'? 5*1024*1024 : 262144)) throw new Error(); }
     catch { return Promise.reject(new MemoryError('MEMORY_REQUEST_TOO_LARGE')); }
     const id = ++this.#id;
     return new Promise((resolve, reject) => {
@@ -41,6 +42,7 @@ export class MemosMemoryStore {
     });
   }
   status() { return this.#request('status'); }
+  importSyncSnapshot(snapshot) { return this.#request('sync-import',{snapshot}); }
   record(args) { return this.#request('record', args); }
   revise(args) { return this.#request('revise', args); }
   forget(args) { return this.#request('forget', args); }
