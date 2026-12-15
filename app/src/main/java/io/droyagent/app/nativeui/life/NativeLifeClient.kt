@@ -23,7 +23,7 @@ internal class NativeLifeClient {
     private val transport = NativeLocalTransport()
     suspend fun view() = call("")
     suspend fun preview(plan: JSONObject) = call("/preview", plan)
-    suspend fun import(plan: JSONObject) = call("/import", plan)
+    suspend fun importPlan(plan: JSONObject) = call("/import", plan)
     suspend fun action(value: JSONObject) = call("/action", value)
     suspend fun settings(value: JSONObject) = call("/settings", value)
     suspend fun requirements(value: JSONObject) = call("/requirements", value)

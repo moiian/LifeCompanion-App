@@ -45,8 +45,10 @@ export class LifeService {
   feedback(revision){return feedbackDocument(this.store.read(),revision);}
   validBatch(id,batchId){
     if(this.closed||!this.hookReady||typeof batchId!=='string')return false;
-    const s=this.store.read(),b=s.batches.find(b=>b.id===batchId&&b.companion_id===id);
-    return !!b&&['claimed','sent'].includes(b.status)&&b.event_ids.length>0&&batchFacts(s,b,this.now()).length===b.event_ids.length;
+    try {
+      const s=this.store.read(),b=s.batches.find(b=>b.id===batchId&&b.companion_id===id);
+      return !!b&&['claimed','sent'].includes(b.status)&&b.event_ids.length>0&&batchFacts(s,b,this.now()).length===b.event_ids.length;
+    }catch{return false;}
   }
   recordDelivery(id,batchId,messageIds){
     if(this.closed||!Array.isArray(messageIds)||!messageIds.length)return;
@@ -131,6 +133,9 @@ export class LifeService {
         this.store.mutate(s=>{const x=s.batches.find(x=>x.id===batch.id);if(x?.status==='claimed')x.status='pending';});
         retryAt=this.now()+15000;
       }
+    }catch{
+      retryAt=this.now()+15000;
+      if(!this.closed)this.runtime.ctx.logger.warn('LIFE_CHECK_IN_RETRY');
     }finally{if(!this.closed)this.arm(retryAt);}
   }
   close(){

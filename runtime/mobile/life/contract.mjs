@@ -85,6 +85,7 @@ export function applyPlan(state,input) {
     if(next.zone!==old.zone)fail('LIFE_ZONE_CONFLICT');
     if(old.sample!==next.sample&&next.tasks.some(t=>old.tasks.some(o=>o.id===t.id)))fail('LIFE_SAMPLE_ID_CONFLICT');
   }
+  if(old&&old.sample!==next.sample)for(const b of state.batches)if(['pending','claimed','sent'].includes(b.status))b.status='suppressed';
   state.plan=next;return true;
 }
 export function activeCompletions(events) {

@@ -225,8 +225,8 @@ export function createNativeApi(ctx, { decisions } = {}) {
   return {
     userTasks, life,
     async dispose() {
-      life.dispose();
       for (const controller of active) controller.abort();
+      life.dispose();
       engine.dispose();
       await tools.dispose();
       await workspaces.dispose();
