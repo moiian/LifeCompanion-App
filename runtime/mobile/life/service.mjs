@@ -66,6 +66,9 @@ export class LifeService {
     this.arm();
   }
   arm(notBefore=0){
+    try{this.armInternal(notBefore);}catch{if(!this.closed)this.runtime.ctx.logger.warn('LIFE_CHECK_IN_SCHEDULE_FAILED');}
+  }
+  armInternal(notBefore=0){
     if(this.closed||this.runtime.closed)return;
     this.runtime.maintenance.cancelRecovery(KEY);
     if(!this.hookReady)return;

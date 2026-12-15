@@ -95,7 +95,8 @@ export function activeCompletions(events) {
 }
 export function setSettings(state,input) {
   shape(input,['companion_id','enabled']);
-  const companion_id=input.companion_id===null?null:id(input.companion_id),enabled=bool(input.enabled);
+  const companion_id=input.companion_id,enabled=bool(input.enabled);
+  if(companion_id!==null&&(typeof companion_id!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(companion_id)))invalid();
   if(enabled&&!companion_id)invalid();
   if(state.settings.companion_id!==companion_id||state.settings.enabled!==enabled){
     for(const b of state.batches)if(['pending','claimed'].includes(b.status))b.status='suppressed';
