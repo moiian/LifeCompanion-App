@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="native_memory_sync_title">Memory sync</string>
+    <string name="native_memory_sync_intro">Manual text-only backup and restore for selected companions. The repository must be private. Model providers, original media, ordinary task sessions and global personal memory are not included. Restored companions start with proactive contact disabled.</string>
+    <string name="native_memory_sync_repo">Private GitHub repository (owner/repo)</string>
+    <string name="native_memory_sync_pat">Fine-grained GitHub PAT (Contents read/write)</string>
+    <string name="native_memory_sync_remember">Remember credential securely on this device</string>
+    <string name="native_memory_sync_connect">Connect / refresh</string>
+    <string name="native_memory_sync_clear">Clear credential</string>
+    <string name="native_memory_sync_error">Operation not confirmed: %1$s</string>
+    <string name="native_memory_sync_credential_warning">Device credential storage is unavailable. Re-enter the token as needed.</string>
+    <string name="native_memory_sync_receipt_warning">The operation finished but the local sync receipt could not be saved. Refresh before retrying.</string>
+    <string name="native_memory_sync_select">Select companions by identity</string>
+    <string name="native_memory_sync_all">Select all</string>
+    <string name="native_memory_sync_none">Clear selection</string>
+    <string name="native_memory_sync_both">Local and cloud</string>
+    <string name="native_memory_sync_local">Local only · upload</string>
+    <string name="native_memory_sync_remote">Cloud only · restore</string>
+    <string name="native_memory_sync_button">Sync %1$d selected</string>
+    <string name="native_memory_sync_results">Sync results</string>
+    <string name="native_memory_sync_uploaded">Uploaded</string>
+    <string name="native_memory_sync_restored">Restored</string>
+    <string name="native_memory_sync_restart">Restored; restart app to activate</string>
+    <string name="native_memory_sync_unchanged">Already in sync</string>
+    <string name="native_memory_sync_conflict">Conflict; neither copy was overwritten</string>
+    <string name="native_memory_sync_failed">Not confirmed</string>
+    <string name="native_memory_sync_renamed">Name adjusted to avoid a local name collision; identity ID preserved.</string>
+    <string name="native_memory_sync_consent">Sync %1$d selected companions to/from %2$s, under Memory/. This uploads readable private chat text, personas and learned memories, excluding original media. Git history may retain earlier contents. No existing identity will be overwritten on conflict.</string>
+    <string name="native_memory_sync_confirm">Confirm sync</string>
+</resources>

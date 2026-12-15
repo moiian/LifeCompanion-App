@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="native_memory_sync_title">记忆同步</string>
+    <string name="native_memory_sync_intro">手动备份与恢复勾选的人格文本记忆。仓库必须为私有。模型服务、原始媒体、普通任务会话及全局个人记忆暂不包含；恢复后主动交流默认关闭。</string>
+    <string name="native_memory_sync_repo">私有 GitHub 仓库（owner/repo）</string>
+    <string name="native_memory_sync_pat">Fine-grained PAT（Contents 读写权限）</string>
+    <string name="native_memory_sync_remember">在本机安全保存凭据</string>
+    <string name="native_memory_sync_connect">连接 / 刷新</string>
+    <string name="native_memory_sync_clear">清除凭据</string>
+    <string name="native_memory_sync_error">操作未确认：%1$s</string>
+    <string name="native_memory_sync_credential_warning">本机安全凭据存储不可用，需要时重新输入令牌。</string>
+    <string name="native_memory_sync_receipt_warning">操作结束，但本机同步凭证未能保存，请刷新后再试。</string>
+    <string name="native_memory_sync_select">按人格选择同步对象</string>
+    <string name="native_memory_sync_all">全选</string>
+    <string name="native_memory_sync_none">取消全选</string>
+    <string name="native_memory_sync_both">本机及云端均有</string>
+    <string name="native_memory_sync_local">仅本机 · 上传</string>
+    <string name="native_memory_sync_remote">仅云端 · 恢复</string>
+    <string name="native_memory_sync_button">同步已选 %1$d 个人格</string>
+    <string name="native_memory_sync_results">同步结果</string>
+    <string name="native_memory_sync_uploaded">已上传</string>
+    <string name="native_memory_sync_restored">已恢复</string>
+    <string name="native_memory_sync_restart">已恢复；重启应用以启用</string>
+    <string name="native_memory_sync_unchanged">已同步</string>
+    <string name="native_memory_sync_conflict">存在冲突；未覆盖任一份</string>
+    <string name="native_memory_sync_failed">未确认</string>
+    <string name="native_memory_sync_renamed">为避免本机同名冲突已调整名称；人格 ID 保持不变。</string>
+    <string name="native_memory_sync_consent">将已选 %1$d 个人格与 %2$s 的 Memory/ 同步。将上传可阅读的私人聊天文本、人格和学习记忆，不包含原始媒体。Git 历史可能保留旧内容。冲突时不会覆盖已有人格。</string>
+    <string name="native_memory_sync_confirm">确认同步</string>
+</resources>

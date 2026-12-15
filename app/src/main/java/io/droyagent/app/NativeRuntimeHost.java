@@ -170,7 +170,7 @@ public final class NativeRuntimeHost {
             connection.setConnectTimeout(5000);
             // Setup owns one 90-second deadline for its text and tool-protocol checks.
             connection.setReadTimeout(path.equals("/droy/setup/model-test") ? 95000
-                : path.equals("/droy/native/speech/transcribe") ? 180000 : 30000);
+                : (path.equals("/droy/native/speech/transcribe") || path.equals("/droy/native/memory-sync")) ? 180000 : 30000);
             connection.setRequestProperty("Cookie", "droy_session=" + token);
             connection.setRequestProperty("Accept", "application/json");
             return connection;
