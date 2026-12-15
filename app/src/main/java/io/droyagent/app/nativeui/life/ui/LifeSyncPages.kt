@@ -1,5 +1,6 @@
 package io.droyagent.app.nativeui.life.ui
 
+import io.droyagent.app.R
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,40 +16,40 @@ import io.droyagent.app.nativeui.settings.DataRepositoryState
 import org.json.JSONObject
 
 internal fun LifeWords.documentName(key:String):String = when(key) {
-    "plan" -> t("生活计划","Life plan")
-    "requirements" -> t("生活需求","Life requirements")
-    "feedback" -> t("执行反馈","Check-in feedback")
-    "ledger" -> t("金币与奖励账簿","Coins & rewards ledger")
+    "plan" -> r(R.string.life_u_da0472c5)
+    "requirements" -> r(R.string.life_u_50791133)
+    "feedback" -> r(R.string.life_u_24c83e8c)
+    "ledger" -> r(R.string.life_u_85b1d6de)
     else -> key
 }
 internal fun LifeWords.syncAction(key:String):String = when(key) {
-    "upload" -> t("上传","Upload")
-    "download" -> t("下载","Download")
-    "download_publish" -> t("采用远端并发布新版本","Adopt remote and publish new revision")
-    "unchanged" -> t("无变化","Unchanged")
-    "conflict" -> t("冲突","Conflict")
-    "blocked" -> t("阻塞","Blocked")
-    "restore_required" -> t("需恢复账簿","Ledger restore required")
-    "not_selected" -> t("未选择","Not selected")
+    "upload" -> r(R.string.life_u_d3f73c7c)
+    "download" -> r(R.string.life_u_bda6127b)
+    "download_publish" -> r(R.string.life_u_c46abce0)
+    "unchanged" -> r(R.string.life_u_59b65a38)
+    "conflict" -> r(R.string.life_u_206a88fe)
+    "blocked" -> r(R.string.life_u_fe8862e4)
+    "restore_required" -> r(R.string.life_u_8aee77c1)
+    "not_selected" -> r(R.string.life_u_ef9ddb8f)
     else -> key
 }
 internal fun LifeWords.syncReason(key:String):String = when(key) {
-    "no_common_baseline" -> t("本地与云端内容不同，尚无共同基线。","Local and remote differ; no common baseline.")
-    "both_changed" -> t("两端均已修改。","Both sides have changed.")
-    "remote_revision_conflict" -> t("远端版本倒退或内容异常。","Remote revision or content conflict.")
-    "remote_deleted","local_missing" -> t("原有文件缺失。","Previously known document is missing.")
-    "sample_domain" -> t("正式和测试数据不能混合。","Real and sample data cannot be mixed.")
-    "unknown_feedback" -> t("云端反馈含本地账簿无法证明的历史。","Remote feedback includes unverified history.")
-    "ledger_diverged" -> t("账簿历史分叉，需人工核查原始数据。","Ledger histories diverged; inspect original data.")
-    "sync_plan_first","no_compatible_plan" -> t("请先同步兼容的生活计划。","Sync a compatible life plan first.")
-    "choice_unavailable" -> t("该选择目前不可用。","This choice is not available.")
-    "plan_or_requirements" -> t("先处理生活计划或需求冲突。","Resolve plan or requirements conflicts first.")
-    "local_changed" -> t("同步期间本地数据有新变化。","Local data changed during sync.")
-    "remote_changed" -> t("同步期间云端发生变化。","Remote changed during sync.")
-    "restore_required" -> t("需要明确确认恢复云端账簿。","Explicit ledger restore is required.")
-    "abandoned_unconfirmed" -> t("已放弃待核验凭证，云端结果未知。","Pending receipt abandoned; remote outcome unknown.")
+    "no_common_baseline" -> r(R.string.life_u_1abc9f46)
+    "both_changed" -> r(R.string.life_u_c8b11675)
+    "remote_revision_conflict" -> r(R.string.life_u_a53490ab)
+    "remote_deleted","local_missing" -> r(R.string.life_u_38cf45d5)
+    "sample_domain" -> r(R.string.life_u_7f68c3ea)
+    "unknown_feedback" -> r(R.string.life_u_e3fa3445)
+    "ledger_diverged" -> r(R.string.life_u_80909c10)
+    "sync_plan_first","no_compatible_plan" -> r(R.string.life_u_3649e5d8)
+    "choice_unavailable" -> r(R.string.life_u_5a789376)
+    "plan_or_requirements" -> r(R.string.life_u_1deda090)
+    "local_changed" -> r(R.string.life_u_4b71c287)
+    "remote_changed" -> r(R.string.life_u_cf4ccdbf)
+    "restore_required" -> r(R.string.life_u_72bc4918)
+    "abandoned_unconfirmed" -> r(R.string.life_u_5896f93f)
     "" -> ""
-    else -> if(key.startsWith("LIFE_"))error(key) else t("需要核对数据后重试。","Review the data and try again.")
+    else -> if(key.startsWith("LIFE_"))error(key) else r(R.string.life_u_f274745a)
 }
 
 @Composable internal fun LifeSyncPage(
@@ -56,36 +57,36 @@ internal fun LifeWords.syncReason(key:String):String = when(key) {
     onSync:()->Unit,onRecover:()->Unit,onAbandon:(JSONObject)->Unit,onAdvanced:()->Unit,
     onRequirements:()->Unit,onFeedback:()->Unit,onScope:(String)->Unit,onRestore:()->Unit
 ) {
-    val w=lifeWords();val l=w::t
+    val w=lifeWords();val l=w::r
     val state=connection?.connection?.state
     val connected=state==DataRepositoryState.CONNECTED
     val info=connection?.synchronization
     val pending=info?.optJSONObject("pending")
     LifePanel {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Text(l("数据仓库","Data repository"),Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
+            Text(l(R.string.life_u_6dcc3969),Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
             LifeSmall(when(state) {
-                DataRepositoryState.CONNECTED->l("已配置","Configured")
-                DataRepositoryState.RECONNECT->l("需要重新连接","Reconnect required")
-                DataRepositoryState.UNCONFIGURED->l("未连接","Not connected")
-                else->l("状态待刷新","Status not loaded")
+                DataRepositoryState.CONNECTED->l(R.string.life_u_41bf3736)
+                DataRepositoryState.RECONNECT->l(R.string.life_u_25dbbb48)
+                DataRepositoryState.UNCONFIGURED->l(R.string.life_u_212c4b4a)
+                else->l(R.string.life_u_e3e5f2ac)
             })
         }
         if(connected) Text(connection?.connection?.repository.orEmpty(),fontSize=14.sp)
-        if(connection?.connection?.cleanupWarning==true)LifeNote(l("旧授权清理待处理，请查看应用设置。","Legacy authorization cleanup is pending; check app settings."))
-        LifeSmall(l("生活与人格记忆共用应用设置中的仓库授权，分别同步。","Life and memory share the app repository authorization and sync separately."))
-        if(onOpenSettings!=null)LifeRow(l("管理数据仓库","Manage data repository"),enabled=!busy,onClick=onOpenSettings)
-        else if(!connected)LifeNote(l("请返回应用底部「设置 → 数据仓库」连接，再回到此页刷新。","Open the app's Settings → Data repository, then return and refresh."))
-        if(connection==null || !connected)LifeButton(l("刷新连接状态","Refresh connection"),!busy,modifier=Modifier.fillMaxWidth(),onClick=onStatus)
+        if(connection?.connection?.cleanupWarning==true)LifeNote(l(R.string.life_u_68ba1eda))
+        LifeSmall(l(R.string.life_u_a9eb2858))
+        if(onOpenSettings!=null)LifeRow(l(R.string.life_u_b88a3aad),enabled=!busy,onClick=onOpenSettings)
+        else if(!connected)LifeNote(l(R.string.life_u_f6c60704))
+        if(connection==null || !connected)LifeButton(l(R.string.life_u_483fcc87),!busy,modifier=Modifier.fillMaxWidth(),onClick=onStatus)
     }
     LifePanel {
-        Text(l("生活数据同步","Life data sync"),fontWeight=FontWeight.SemiBold)
-        LifeSmall(l("最近全量成功：","Last full success: ")+(info?.textOrNull("last_success_at")?:l("尚无","None")))
-        if(info!=null)LifeSmall(if(info.optBoolean("dirty"))l("本地有待同步状态","Local changes pending") else l("本地与已确认基线一致","Local matches confirmed baseline"))
-        if(info?.optBoolean("sample")==true)LifeSmall(l("当前为测试数据域","Current domain is sample"))
+        Text(l(R.string.life_u_79c0caa3),fontWeight=FontWeight.SemiBold)
+        LifeSmall(l(R.string.life_u_9696c308)+(info?.textOrNull("last_success_at")?:l(R.string.life_u_4341f56b)))
+        if(info!=null)LifeSmall(if(info.optBoolean("dirty"))l(R.string.life_u_f02e32c4) else l(R.string.life_u_fee07646))
+        if(info?.optBoolean("sample")==true)LifeSmall(l(R.string.life_u_d0c0f76d))
         info?.optJSONObject("last")?.let { result ->
-            LifeSmall(l("上次结果：","Last result: ")+when(result.optString("status")) {
-                "success"->l("成功","Success");"partial"->l("部分完成","Partial");"unknown"->l("未知","Unknown");else->result.optString("status")
+            LifeSmall(l(R.string.life_u_6ea58854)+when(result.optString("status")) {
+                "success"->l(R.string.life_u_5ebc9ab3);"partial"->l(R.string.life_u_a189f50a);"unknown"->l(R.string.life_u_a2688e12);else->result.optString("status")
             })
             result.textOrNull("reason")?.let { LifeNote(w.syncReason(it)) }
             result.optJSONObject("items")?.let { items -> listOf("plan","requirements","feedback","ledger").forEach { key ->
@@ -93,23 +94,23 @@ internal fun LifeWords.syncReason(key:String):String = when(key) {
             }}
         }
         if(pending!=null) {
-            LifeNote(l("上次已确认的同步结果尚未核验。核验不会重复上传，也不会删除本地数据。","A confirmed sync is still unverified. Verification will not upload again or delete local data."))
+            LifeNote(l(R.string.life_u_56261e19))
             LifeSmall(pending.optString("started_at"))
-            LifeButton(l("核验上次同步","Verify previous sync"),connected&&!busy,primary=true,modifier=Modifier.fillMaxWidth(),onClick=onRecover)
-            TextButton(onClick={onAbandon(pending)},enabled=!busy,modifier=Modifier.fillMaxWidth()){Text(l("放弃待核验凭证（结果未知）","Abandon pending receipt (unknown result)"))}
+            LifeButton(l(R.string.life_u_174ff628),connected&&!busy,primary=true,modifier=Modifier.fillMaxWidth(),onClick=onRecover)
+            TextButton(onClick={onAbandon(pending)},enabled=!busy,modifier=Modifier.fillMaxWidth()){Text(l(R.string.life_u_436a897e))}
         } else {
-            LifeButton(l("同步生活数据","Sync life data"),connected&&!busy,primary=true,modifier=Modifier.fillMaxWidth().testTag("life-sync-all"),onClick=onSync)
-            LifeSmall(l("先比较全部数据，确认后才执行；不会同步人格记忆。","Compare all life data first, then confirm. Companion memory is not included."))
+            LifeButton(l(R.string.life_u_62543bcb),connected&&!busy,primary=true,modifier=Modifier.fillMaxWidth().testTag("life-sync-all"),onClick=onSync)
+            LifeSmall(l(R.string.life_u_eefbc648))
         }
     }
-    LifeHeading(l("高级操作","Advanced"))
+    LifeHeading(l(R.string.life_u_d7abb8ad))
     LifePanel {
-        LifeRow(l("生活需求草稿","Requirements draft"),enabled=!busy,onClick=onRequirements)
-        LifeRow(l("执行反馈","Execution feedback"),enabled=!busy,onClick=onFeedback)
-        LifeRow(l("仅同步生活计划","Sync plan only"),enabled=connected&&pending==null&&!busy){onScope("plan")}
-        LifeRow(l("仅同步金币与奖励","Sync ledger only"),enabled=connected&&pending==null&&!busy){onScope("ledger")}
-        LifeRow(l("恢复云端金币与奖励","Restore cloud ledger"),enabled=connected&&pending==null&&!busy,onClick=onRestore)
-        LifeRow(l("手动导入计划 JSON","Import plan JSON manually"),enabled=!busy,onClick=onAdvanced)
+        LifeRow(l(R.string.life_u_f82083c4),enabled=!busy,onClick=onRequirements)
+        LifeRow(l(R.string.life_u_d03ea3f8),enabled=!busy,onClick=onFeedback)
+        LifeRow(l(R.string.life_u_8c88b69a),enabled=connected&&pending==null&&!busy){onScope("plan")}
+        LifeRow(l(R.string.life_u_35b3562e),enabled=connected&&pending==null&&!busy){onScope("ledger")}
+        LifeRow(l(R.string.life_u_fb9386bb),enabled=connected&&pending==null&&!busy,onClick=onRestore)
+        LifeRow(l(R.string.life_u_ce93882b),enabled=!busy,onClick=onAdvanced)
     }
 }
 
@@ -119,13 +120,13 @@ internal fun LifeWords.syncReason(key:String):String = when(key) {
     TextButton(onClick={expanded=!expanded}){Text(label+" "+if(expanded)"▴" else "▾")}
     if(expanded) {
         OutlinedTextField(value=doc.toString(2),onValueChange={},modifier=Modifier.fillMaxWidth(),readOnly=true,maxLines=10,
-            label={Text(w.t("完整 JSON","Full JSON"))})
+            label={Text(w.r(R.string.life_u_ed135238))})
     }
 }
 @Composable internal fun LifeDocumentSummary(key:String,doc:JSONObject?) {
-    val w=lifeWords();val l=w::t
-    if(doc==null){LifeSmall(l("无文档","No document"));return}
-    LifeSmall(l("版本","Revision")+" "+doc.optLong("revision")+" · "+if(doc.optBoolean("sample"))l("测试","Sample") else l("正式","Real"))
+    val w=lifeWords();val l=w::r
+    if(doc==null){LifeSmall(l(R.string.life_u_53458891));return}
+    LifeSmall(l(R.string.life_u_403a8ca2)+" "+doc.optLong("revision")+" · "+if(doc.optBoolean("sample"))l(R.string.life_u_03d87245) else l(R.string.life_u_5616949d))
     when(key) {
         "plan" -> {
             Text(doc.optString("title"),fontWeight=FontWeight.SemiBold)
@@ -140,7 +141,7 @@ internal fun LifeWords.syncReason(key:String):String = when(key) {
                         Text(t.optString("title"),fontSize=14.sp)
                         LifeSmall(t.optString("completion"))
                         LifeSmall(lifeTaskRule(t,w))
-                        if(!t.optBoolean("enabled",true))LifeSmall(l("已停用","Archived"))
+                        if(!t.optBoolean("enabled",true))LifeSmall(l(R.string.life_u_bfc2a6a5))
                         t.optJSONObject("time_window")?.let { LifeSmall(it.optString("start")+"–"+it.optString("end")) }
                         if(t.optString("description").isNotBlank())LifeSmall(t.optString("description"))
                     }
@@ -154,38 +155,38 @@ internal fun LifeWords.syncReason(key:String):String = when(key) {
             }
             doc.strings("constraints").forEach { LifeSmall("• "+it) }
         }
-        "feedback" -> LifeSmall(l("执行事件：","Events: ")+(doc.optJSONArray("events")?.length()?:0))
+        "feedback" -> LifeSmall(l(R.string.life_u_bead96fa)+(doc.optJSONArray("events")?.length()?:0))
         "ledger" -> {
             val events=doc.opt("events");val rewards=doc.opt("rewards");val red=doc.opt("redemptions");val refunds=doc.opt("refunds")
             fun count(value:Any?):Int = when(value){is org.json.JSONArray->value.length();is Number->value.toInt();else->0}
-            LifeSmall(l("打卡流水","Check-in entries")+" "+count(events)+" · "+l("奖励","Rewards")+" "+count(rewards))
-            LifeSmall(l("兑换","Redemptions")+" "+count(red)+" · "+l("退款","Refunds")+" "+count(refunds))
+            LifeSmall(l(R.string.life_u_68a33c28)+" "+count(events)+" · "+l(R.string.life_u_e714a8b4)+" "+count(rewards))
+            LifeSmall(l(R.string.life_u_7571522c)+" "+count(red)+" · "+l(R.string.life_u_1ce8dc48)+" "+count(refunds))
             if(doc.has("balance"))LifeCoins(doc.optInt("balance"))
-            doc.objects("rewards").forEach { r -> LifeSmall(r.optString("title")+" · "+r.optInt("cost")+" · "+if(r.optBoolean("enabled",true))l("启用","Active") else l("停用","Archived")) }
+            doc.objects("rewards").forEach { r -> LifeSmall(r.optString("title")+" · "+r.optInt("cost")+" · "+if(r.optBoolean("enabled",true))l(R.string.life_u_98d24810) else l(R.string.life_u_e6e01c15)) }
         }
     }
 }
 internal fun lifeTaskRule(t:JSONObject,w:LifeWords):String {
-    val l=w::t
+    val l=w::r
     val schedule=when(t.optString("repeat")) {
-        "weekly" -> l("每周","Weekly")+" "+(t.optJSONArray("weekdays")?.let { a -> (0 until a.length()).map { i ->
+        "weekly" -> l(R.string.life_u_d6951da1)+" "+(t.optJSONArray("weekdays")?.let { a -> (0 until a.length()).map { i ->
             val d=a.optInt(i);if(w.chinese)listOf("一","二","三","四","五","六","日").getOrElse(d-1){d.toString()}
             else listOf("Mon","Tue","Wed","Thu","Fri","Sat","Sun").getOrElse(d-1){d.toString()}
         }.joinToString(",") }.orEmpty())
         "once"->t.optString("date")
-        else->l("每天","Daily")
+        else->l(R.string.life_u_7e7ba704)
     }
-    return schedule+" · "+t.optInt("target",1)+" "+l("次/日","/day")
+    return schedule+" · "+t.optInt("target",1)+" "+l(R.string.life_u_4e59f601)
 }
 @Composable internal fun LifeSyncReview(p:LifeSyncPreview,busy:Boolean,choices:Map<String,String>,
     onChoice:(String,String)->Unit,onRepreview:()->Unit,onConfirm:()->Unit,onCancel:()->Unit) {
-    val w=lifeWords();val l=w::t
+    val w=lifeWords();val l=w::r
     val d=p.document;val items=d.optJSONObject("items")
     LifePanel {
         Text(p.repository,fontWeight=FontWeight.SemiBold)
-        LifeSmall(if(p.sample)l("测试数据域","Sample domain") else l("正式数据域","Real domain"))
-        LifeSmall(l("远端提交：","Remote commit: ")+p.head.take(12))
-        LifeNote(l("确认前不会修改本地或云端数据。若两端或仓库授权发生变化，须重新预览。","Nothing is changed until confirmed. Changes to either side or authorization require a new preview."))
+        LifeSmall(if(p.sample)l(R.string.life_u_d3ee199e) else l(R.string.life_u_4a504a7e))
+        LifeSmall(l(R.string.life_u_b891585f)+p.head.take(12))
+        LifeNote(l(R.string.life_u_2ab4b01b))
     }
     listOf("plan","requirements","feedback","ledger").forEach { key ->
         val item=items?.optJSONObject(key)?:return@forEach
@@ -198,38 +199,38 @@ internal fun lifeTaskRule(t:JSONObject,w:LifeWords):String {
             if(key=="plan"||key=="requirements") {
                 val local=d.optJSONObject("local_"+key);val remote=d.optJSONObject("remote_"+key);val proposed=d.optJSONObject("proposed_"+key)
                 if(action=="conflict"||action=="download"||action=="download_publish") {
-                    Text(l("本地版本","Local version"),fontWeight=FontWeight.Medium)
-                    LifeDocumentSummary(key,local);LifeRawDocument(l("查看本地 JSON","Local JSON"),local)
+                    Text(l(R.string.life_u_28cf2f26),fontWeight=FontWeight.Medium)
+                    LifeDocumentSummary(key,local);LifeRawDocument(l(R.string.life_u_0d7a96dc),local)
                     HorizontalDivider()
-                    Text(l("云端版本","Remote version"),fontWeight=FontWeight.Medium)
-                    LifeDocumentSummary(key,remote);LifeRawDocument(l("查看云端 JSON","Remote JSON"),remote)
+                    Text(l(R.string.life_u_c418f041),fontWeight=FontWeight.Medium)
+                    LifeDocumentSummary(key,remote);LifeRawDocument(l(R.string.life_u_e0c6d595),remote)
                     if(action=="conflict"&&item.optString("reason")!="sample_domain") {
                         if(local!=null) Row(verticalAlignment=Alignment.CenterVertically) {
                             RadioButton(choices[key]=="local",{onChoice(key,"local")},enabled=!busy)
-                            Text(l("保留本地（重新预览）","Keep local (preview again)"))
+                            Text(l(R.string.life_u_4813c6c4))
                         }
                         if(remote!=null) Row(verticalAlignment=Alignment.CenterVertically) {
                             RadioButton(choices[key]=="remote",{onChoice(key,"remote")},enabled=!busy)
-                            Text(l("采用远端（重新预览）","Adopt remote (preview again)"))
+                            Text(l(R.string.life_u_0c26ff4e))
                         }
                     }
                 }
                 if(action in listOf("download","download_publish","upload")) {
-                    Text(l("拟生效版本","Proposed version"),fontWeight=FontWeight.Medium)
-                    LifeDocumentSummary(key,proposed);LifeRawDocument(l("查看拟生效 JSON","Proposed JSON"),proposed)
+                    Text(l(R.string.life_u_403c07c9),fontWeight=FontWeight.Medium)
+                    LifeDocumentSummary(key,proposed);LifeRawDocument(l(R.string.life_u_b305054d),proposed)
                 }
             } else if(key=="ledger") {
-                Text(l("本地账簿","Local ledger"),fontWeight=FontWeight.Medium);LifeDocumentSummary(key,d.optJSONObject("local_ledger"))
-                Text(l("云端账簿","Remote ledger"),fontWeight=FontWeight.Medium);LifeDocumentSummary(key,d.optJSONObject("remote_ledger"))
+                Text(l(R.string.life_u_dffa34e2),fontWeight=FontWeight.Medium);LifeDocumentSummary(key,d.optJSONObject("local_ledger"))
+                Text(l(R.string.life_u_b0ac5409),fontWeight=FontWeight.Medium);LifeDocumentSummary(key,d.optJSONObject("remote_ledger"))
             }
             d.optJSONObject("upload_documents")?.optJSONObject(key)?.let{upload ->
-                Text(l("拟上传数据","Data to upload"),fontWeight=FontWeight.Medium)
-                LifeDocumentSummary(key,upload);LifeRawDocument(l("审核完整上传内容","Review exact upload JSON"),upload)
+                Text(l(R.string.life_u_9a576c98),fontWeight=FontWeight.Medium)
+                LifeDocumentSummary(key,upload);LifeRawDocument(l(R.string.life_u_39c80c9e),upload)
             }
         }
     }
-    if(d.optBoolean("requires_restore"))LifeNote(l("计划或需求可先同步；随后需高级入口确认恢复账簿，再进行全量同步。","Plan or requirements may sync first; then explicitly restore the ledger and sync all again."))
-    if(choices.isNotEmpty()&&!p.ready)LifeButton(l("根据选择重新预览","Preview selected resolution"),!busy,modifier=Modifier.fillMaxWidth(),onClick=onRepreview)
-    LifeButton(l("确认同步","Confirm sync"),LifeUiPolicy.canConfirmSync(p.ready,busy),primary=true,modifier=Modifier.fillMaxWidth().testTag("life-sync-confirm"),onClick=onConfirm)
-    TextButton(onClick=onCancel,enabled=!busy,modifier=Modifier.fillMaxWidth()){Text(l("取消","Cancel"))}
+    if(d.optBoolean("requires_restore"))LifeNote(l(R.string.life_u_ca9f3da3))
+    if(choices.isNotEmpty()&&!p.ready)LifeButton(l(R.string.life_u_57b12c8c),!busy,modifier=Modifier.fillMaxWidth(),onClick=onRepreview)
+    LifeButton(l(R.string.life_u_1ddbe4af),LifeUiPolicy.canConfirmSync(p.ready,busy),primary=true,modifier=Modifier.fillMaxWidth().testTag("life-sync-confirm"),onClick=onConfirm)
+    TextButton(onClick=onCancel,enabled=!busy,modifier=Modifier.fillMaxWidth()){Text(l(R.string.life_u_e2f391e7))}
 }
