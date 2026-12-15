@@ -61,6 +61,7 @@ export function githubClient({repository,token,signal,request=fetch}){
     const listing=await call('/git/trees/'+tree+'?recursive=1');
     if(listing.truncated!==false||!Array.isArray(listing.tree))fail('SYNC_TREE_LIMIT');
     const entries=new Map(listing.tree.map(row=>[row.path,row]));
+    for(const path of ['Memory','Memory/Companions'])if(entries.has(path)&&entries.get(path).type!=='tree')fail('SYNC_REMOTE_INVALID');
     const at=entries.get(manifestPath);
     if(at&&(at.type!=='blob'||at.mode!=='100644'))fail('SYNC_REMOTE_INVALID');
     const manifest=at?validateManifest(await blob(at.sha)):empty();
@@ -86,6 +87,8 @@ export function githubClient({repository,token,signal,request=fetch}){
       tree.push({path,mode:'100644',type:'blob',sha:result.sha});
     }
     for(const s of snapshots){
+      const directory=fileFor(s.id).split('/').slice(0,-1).join('/');
+      if(remote.entries.has(directory)&&remote.entries.get(directory).type!=='tree')fail('SYNC_REMOTE_INVALID');
       if(rows.has(s.id)&&!remote.entries.has(fileFor(s.id)))fail('SYNC_REMOTE_INVALID');
       rows.set(s.id,{id:s.id,name:s.name,hash:hash(s.value)});
       await add(fileFor(s.id),s.value);

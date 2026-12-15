@@ -57,12 +57,13 @@ export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=c
           if(local.has(id)&&!value)fail('SYNC_LOCAL_CHANGED');
           const localHash=value?hash(value):null,remoteHash=row?.hash??null,key=receiptKey(input.repository,id);
           const direction=syncDirection({localHash,remoteHash,receipt:known[key]});
-          if(direction==='upload')uploads.push({id,name:local.get(id).name,value,localHash,key});
-          else if(direction==='restore'){
+          if(row&&['upload','unchanged','restore'].includes(direction)) {
             const snapshot=await github.read(remote,row);
             validateSnapshot(snapshot,id);
-            restores.push({id,snapshot,remoteHash,key});
-          }else if(direction==='unchanged'){
+            if(direction==='restore')restores.push({id,snapshot,remoteHash,key});
+          }
+          if(direction==='upload')uploads.push({id,name:local.get(id).name,value,localHash,key});
+          else if(direction==='restore'){}else if(direction==='unchanged'){
             known[key]={localHash,remoteHash};
             results.push({id,status:'unchanged'});
           }else results.push({id,status:'conflict',code:direction==='missing'?'SYNC_NOT_FOUND':'SYNC_DIVERGED'});

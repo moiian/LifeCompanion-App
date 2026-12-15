@@ -1,6 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
-import {createHash} from 'node:crypto';
 import {canonical} from '@droyagent/memory/schema';
 import {MemosMemoryStore,readCompanionMemorySnapshot,validateCompanionMemorySnapshot} from '@droyagent/memory/memos';
 import {profileFromTemplate,profileNameKeys,profileName} from '../companions/profiles.mjs';
@@ -14,9 +13,8 @@ const pick=(o,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(o,k)).map(k
 const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,160}$/.test(v);
 const cursor=v=>typeof v==='string'&&/^seq:\d+$/.test(v)&&Number.isSafeInteger(Number(v.slice(4)));
-const same=(a,b)=>canonical(a)===canonical(b);
 const date=v=>typeof v==='string'&&Number.isFinite(Date.parse(v));
-const unsafe=/(?:github_pat_[A-Za-z0-9_]{15,}|gh[pousr]_[A-Za-z0-9]{15,}|\bBearer\s+\S+|\bsk-[\w-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:api[_ -]?key|password|access[_ -]?token|密码|令牌)\s*[:=：]\s*\S+|data:[^;\s]+;base64,)/iu;
+const unsafe=/(?:github_pat_[A-Za-z0-9_]{15,}|gh[pousr]_[A-Za-z0-9]{15,}|\bBearer\s+\S+|\bsk-[\w-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:api[_ -]?key|password|access[_ -]?token|密码|令牌)\s*[:=：]\s*\S+|data:[^;\s]+;base64,|iVBORw0KGgo[A-Za-z0-9+/]{40,}|\/9j\/[A-Za-z0-9+/]{40,}|R0lGOD[A-Za-z0-9+/]{40,})/iu;
 export function verifyNoSecrets(value){
   if(typeof value==='string'){if(unsafe.test(value))fail('SYNC_SENSITIVE_CONTENT');}
   else if(Array.isArray(value))value.forEach(verifyNoSecrets);
@@ -154,7 +152,7 @@ export async function restoreCompanion(runtime,value){
       const claimed=key=>!!db.prepare('SELECT 1 FROM name_claims WHERE name_key=?').get(key);
       if(profileNameKeys(profile).some(claimed)){
         const original=profileName(profile,runtime.locale());let n=2;
-        do{profile.name=[...original].slice(0,55).join('')+' ('+n+++')';profile.nameCustomized=true;}while(profileNameKeys(profile).some(claimed));
+        do{profile.name=[...original].slice(0,55).join('')+' ('+(n++)+')';profile.nameCustomized=true;}while(profileNameKeys(profile).some(claimed));
         renamed=true;
       }
       db.prepare('INSERT INTO profiles VALUES(?,?)').run(companionId,JSON.stringify(profile));
