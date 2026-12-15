@@ -34,6 +34,9 @@ internal class NativeLifeClient {
     suspend fun feedback(revision: Long) = call("/feedback", JSONObject().put("revision", revision))
     suspend fun ledgerPreview(mode: String, remote: JSONObject?, feedback: JSONObject?) = call("/ledger-preview", JSONObject()
         .put("mode", mode).put("remote", remote ?: JSONObject.NULL).put("feedback", feedback ?: JSONObject.NULL))
+    suspend fun ledgerRestorePreview(remote: JSONObject, feedback: JSONObject?, remotePlan: JSONObject) = call("/ledger-preview",
+        JSONObject().put("mode", "restore").put("remote", remote).put("feedback", feedback ?: JSONObject.NULL)
+            .put("remotePlan", remotePlan))
     suspend fun ledgerRestore(document: JSONObject, expected: String) = call("/ledger-restore", JSONObject()
         .put("document", document).put("expected", expected))
     suspend fun previewPlanChecked(plan: JSONObject, expectedRevision: Long) = call("/preview-checked",
