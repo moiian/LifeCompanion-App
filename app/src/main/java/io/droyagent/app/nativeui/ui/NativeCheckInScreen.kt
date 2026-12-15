@@ -52,6 +52,7 @@ fun NativeCheckInScreen() {
     var notice by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<JSONObject?>(null) }
     var upload by remember { mutableStateOf<LifeUpload?>(null) }
+    var ledgerRestore by remember { mutableStateOf<LifeRestore?>(null) }
     var configDialog by remember { mutableStateOf(false) }
     var configured by remember { mutableStateOf(credentials.configured()) }
     var repo by remember { mutableStateOf(credentials.repo()) }
@@ -249,7 +250,7 @@ fun NativeCheckInScreen() {
                 Text(if (configured) credentials.repo() else stringResource(R.string.life_unconfigured))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = !busy, onClick = { repo = credentials.repo(); token = ""; configDialog = true }) { Text(stringResource(R.string.life_connect)) }
-                    if (configured) TextButton(enabled = !busy, onClick = { launchAction { credentials.clear(); configured = false; upload = null; preview = null; token = "" } }) { Text(stringResource(R.string.life_disconnect)) }
+                    if (configured) TextButton(enabled = !busy, onClick = { launchAction { credentials.clear(); configured = false; upload = null; ledgerRestore = null; preview = null; token = "" } }) { Text(stringResource(R.string.life_disconnect)) }
                 }
                 Text(stringResource(R.string.life_connection_hint), style = MaterialTheme.typography.bodySmall)
                 HorizontalDivider()
@@ -299,10 +300,11 @@ fun NativeCheckInScreen() {
                 Button(enabled = !busy && configured && draft.isNotBlank(), onClick = { launchAction {
                     view = local.requirements(JSONObject(draft))
                     val doc = JSONObject(view!!.getJSONObject("requirements").toString())
-                    val current = git.read(credentials.load(), LifeFile.REQUIREMENTS)
+                    val config = credentials.load()
+                    val current = git.read(config, LifeFile.REQUIREMENTS)
                     if (current.json.optInt("schema_version") != 1 || !current.json.optBoolean("sample", true) && doc.optBoolean("sample")) throw LifeSyncException("LIFE_GIT_CONFLICT")
                     doc.put("revision", current.json.getLong("revision") + 1).put("updated_at", Instant.now().toString())
-                    upload = LifeUpload(LifeFile.REQUIREMENTS, current.sha, doc)
+                    upload = LifeUpload(LifeFile.REQUIREMENTS, current.sha, doc, config.id)
                 } }) { Text(stringResource(R.string.life_upload_requirements)) }
                 HorizontalDivider()
                 Text(stringResource(R.string.life_feedback), style = MaterialTheme.typography.titleMedium)
@@ -310,7 +312,8 @@ fun NativeCheckInScreen() {
                     clipboard.setText(AnnotatedString(local.feedback(1).toString(2)))
                 } }) { Text(stringResource(R.string.life_copy_feedback)) }
                 Button(enabled = !busy && configured && plan != null, onClick = { launchAction {
-                    val old = git.read(credentials.load(), LifeFile.FEEDBACK)
+                    val config = credentials.load()
+                    val old = git.read(config, LifeFile.FEEDBACK)
                     if (old.json.optInt("schema_version") != 1) throw LifeSyncException("LIFE_GIT_CONFLICT")
                     val doc = local.feedback(old.json.getLong("revision") + 1)
                     if (!old.json.optBoolean("sample", true) && doc.optBoolean("sample")) throw LifeSyncException("LIFE_GIT_CONFLICT")
@@ -321,8 +324,29 @@ fun NativeCheckInScreen() {
                                 newEvent == null || oldEvent.keys().asSequence().any { key -> oldEvent.optString(key) != newEvent.optString(key) }
                             }) throw LifeSyncException("LIFE_GIT_CONFLICT")
                     }
-                    upload = LifeUpload(LifeFile.FEEDBACK, old.sha, doc)
+                    upload = LifeUpload(LifeFile.FEEDBACK, old.sha, doc, config.id)
                 } }) { Text(stringResource(R.string.life_upload_feedback)) }
+                // Minimal data actions only; the existing tabs and layout stay unchanged.
+                Text(stringResource(R.string.life_ledger_hint), style = MaterialTheme.typography.bodySmall)
+                Button(enabled = !busy && configured && plan != null, onClick = { launchAction {
+                    val config = credentials.load()
+                    val file = LifeFile.ledger(plan!!.getBoolean("sample"))
+                    val remote = git.readOptional(config, file)
+                    val feedback = git.readOptional(config, LifeFile.FEEDBACK)
+                    val result = local.ledgerPreview("upload", remote?.json, feedback?.json)
+                    if (!result.getBoolean("unchanged")) {
+                        upload = LifeUpload(file, remote?.sha, result.getJSONObject("document"), config.id, feedback?.sha)
+                    }
+                } }) { Text(stringResource(R.string.life_backup_ledger)) }
+                OutlinedButton(enabled = !busy && configured && plan != null, onClick = { launchAction {
+                    val config = credentials.load()
+                    val file = LifeFile.ledger(plan!!.getBoolean("sample"))
+                    val remote = git.read(config, file)
+                    val feedback = git.readOptional(config, LifeFile.FEEDBACK)
+                    val result = local.ledgerPreview("restore", remote.json, feedback?.json)
+                    ledgerRestore = LifeRestore(file, remote.sha, result.getJSONObject("document"),
+                        result.getString("expected"), result.getInt("balance"), config.id, feedback?.sha)
+                } }) { Text(stringResource(R.string.life_restore_ledger)) }
             }
         }
     }
@@ -345,7 +369,7 @@ fun NativeCheckInScreen() {
                 error?.let { Text(stringResource(R.string.life_error, it), color = MaterialTheme.colorScheme.error) }
             }
         }, confirmButton = { TextButton(enabled = !busy && repo.isNotBlank() && token.isNotBlank(), onClick = { launchAction {
-            credentials.save(git.verify(repo.trim(), token.trim())); configured = true; token = ""; configDialog = false
+            credentials.save(git.verify(repo.trim(), token.trim())); configured = true; token = ""; configDialog = false; upload = null; ledgerRestore = null; preview = null
         } }) { Text(stringResource(R.string.life_connect)) } },
         dismissButton = { TextButton(enabled = !busy, onClick = { configDialog = false; token = "" }) { Text(stringResource(R.string.life_cancel)) } })
     preview?.let { proposed ->
@@ -377,6 +401,24 @@ fun NativeCheckInScreen() {
             } },
             confirmButton = { TextButton(enabled = !busy, onClick = { launchAction { view = local.importPlan(proposed); preview = null; paste = ""; tab = 0 } }) { Text(stringResource(R.string.life_import)) } },
             dismissButton = { TextButton(enabled = !busy, onClick = { preview = null }) { Text(stringResource(R.string.life_cancel)) } })
+    }
+    ledgerRestore?.let { proposed ->
+        AlertDialog(onDismissRequest = { if (!busy) ledgerRestore = null },
+            title = { Text(stringResource(R.string.life_restore_ledger)) },
+            text = { Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                Text(credentials.repo() + "/" + proposed.file.path)
+                Text(stringResource(R.string.life_ledger_restore_hint, proposed.balance))
+                Text(proposed.document.toString(2), style = MaterialTheme.typography.bodySmall)
+                error?.let { Text(stringResource(R.string.life_error, it), color = MaterialTheme.colorScheme.error) }
+            } },
+            confirmButton = { TextButton(enabled = !busy, onClick = { launchAction {
+                val config = credentials.load()
+                if (config.id != proposed.repoId || git.read(config, proposed.file).sha != proposed.sha ||
+                    git.readOptional(config, LifeFile.FEEDBACK)?.sha != proposed.feedbackSha) throw LifeSyncException("LIFE_GIT_CONFLICT")
+                view = local.ledgerRestore(proposed.document, proposed.expected)
+                ledgerRestore = null
+            } }) { Text(stringResource(R.string.life_restore_ledger)) } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { ledgerRestore = null }) { Text(stringResource(R.string.life_cancel)) } })
     }
     upload?.let { proposed ->
         AlertDialog(onDismissRequest = { if (!busy) upload = null }, title = { Text(stringResource(R.string.life_confirm_upload)) },
