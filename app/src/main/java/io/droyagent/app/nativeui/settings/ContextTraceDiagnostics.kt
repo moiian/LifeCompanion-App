@@ -97,7 +97,9 @@ internal class ContextTraceDiagnostics(context: Context) {
     }
 
     suspend fun enabled(): Boolean = withContext(Dispatchers.IO) {
-        checked("context-trace.enabled").isFile
+        val marker = checked("context-trace.enabled")
+        require(!marker.exists() || marker.isFile)
+        marker.isFile
     }
 
     suspend fun setEnabled(enable: Boolean): Boolean = withContext(Dispatchers.IO) {

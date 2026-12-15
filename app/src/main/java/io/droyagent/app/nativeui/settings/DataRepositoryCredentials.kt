@@ -27,14 +27,29 @@ import org.json.JSONObject
  * disconnect; consumers must use withVerified, never legacy fallback. The
  * lock also serializes in-flight operations with changes of authorization.
  */
-internal class DataRepositoryCredentials(context: Context) {
+internal class DataRepositoryCredentials(
+    context: Context,
+    private val isolatedTest: IsolatedTest? = null,
+) {
+    /** Android instrumentation can exercise the real encrypted storage using
+     * an isolated filename and Keystore alias, without touching user data or
+     * contacting a remote repository. No runtime/UI path supplies these. */
+    internal class IsolatedTest(
+        val namespace: String,
+        val legacyReader: suspend () -> LegacyDataCredential?,
+        val legacyCleaner: suspend () -> Boolean,
+        val remoteVerifier: (String, String, Long?) -> DataRepositoryConfig,
+    ) {
+        init { require(java.util.UUID.fromString(namespace).toString() == namespace) }
+    }
     private val app = context.applicationContext
-    private val target = File(app.noBackupFilesDir, "data-repository.credentials")
+    private val storageName = isolatedTest?.let { "data-repository-test-" + it.namespace } ?: "data-repository"
+    private val target = File(app.noBackupFilesDir, storageName + ".credentials")
     private val file = AtomicFile(target)
-    private val alias = "droy-data-repository-v1"
-    private val aad = "droy-data-repository-v1".toByteArray(Charsets.UTF_8)
-    private val memory = MemorySyncCredentials(app)
-    private val life = LifeGitCredentials(app)
+    private val alias = "droy-" + storageName + "-v1"
+    private val aad = alias.toByteArray(Charsets.UTF_8)
+    private val memory by lazy { MemorySyncCredentials(app) }
+    private val life by lazy { LifeGitCredentials(app) }
 
     companion object {
         private val gate = Mutex()
@@ -105,6 +120,7 @@ internal class DataRepositoryCredentials(context: Context) {
     private fun lifePresent() = app.getSharedPreferences("native_life_git", Context.MODE_PRIVATE).all.isNotEmpty()
 
     private suspend fun legacy(): LegacyDataCredential? {
+        isolatedTest?.let { return it.legacyReader() }
         var damaged = false
         val m = if (memoryPresent()) try {
             val pair = memory.load()
@@ -123,6 +139,7 @@ internal class DataRepositoryCredentials(context: Context) {
     /** Only after an explicitly connected or successfully migrated shared
      * record (or explicit disconnect) is durable. No application data removed. */
     private suspend fun cleanupLegacy(): Boolean {
+        isolatedTest?.let { return it.legacyCleaner() }
         var failed = false
         if (memoryPresent()) try { memory.clear() }
         catch (e: CancellationException) { throw e }
@@ -140,14 +157,14 @@ internal class DataRepositoryCredentials(context: Context) {
                     val config = read()
                     val warning = cleanupLegacy()
                     DataRepositoryStatus(if (config == null) DataRepositoryState.UNCONFIGURED else DataRepositoryState.CONNECTED,
-                        config?.repository.orEmpty(), warning)
+                        config?.repository.orEmpty(), warning, config?.id)
                 } else {
                     val old = legacy()
                     if (old == null) DataRepositoryStatus(DataRepositoryState.UNCONFIGURED)
                     else {
                         val config = verify(old.repository, old.token, old.id)
                         write(config)
-                        DataRepositoryStatus(DataRepositoryState.CONNECTED, config.repository, cleanupLegacy())
+                        DataRepositoryStatus(DataRepositoryState.CONNECTED, config.repository, cleanupLegacy(), config.id)
                     }
                 }
             } catch (e: CancellationException) { throw e }
@@ -159,7 +176,7 @@ internal class DataRepositoryCredentials(context: Context) {
         gate.withLock {
             val config = verify(repository.trim(), token.trim(), null)
             write(config)
-            DataRepositoryStatus(DataRepositoryState.CONNECTED, config.repository, cleanupLegacy())
+            DataRepositoryStatus(DataRepositoryState.CONNECTED, config.repository, cleanupLegacy(), config.id)
         }
     }
 
@@ -188,14 +205,23 @@ internal class DataRepositoryCredentials(context: Context) {
 
     private fun verify(repository: String, token: String, expectedId: Long?): DataRepositoryConfig {
         if (!DataRepositoryPolicy.validRepository(repository) || !DataRepositoryPolicy.validToken(token)) fail("DATA_RECONNECT")
+        isolatedTest?.let {
+            val result = it.remoteVerifier(repository, token, expectedId)
+            if (!DataRepositoryPolicy.verifiedIdentity(repository, result.repository, result.id, expectedId, true) ||
+                result.token != token) fail("DATA_RECONNECT")
+            return result
+        }
         val info = get(repository, token, "")
         val canonical = info.optString("full_name")
         val id = info.optLong("id", 0)
         if (!DataRepositoryPolicy.verifiedIdentity(repository, canonical, id, expectedId,
-                info.optBoolean("private") && info.optString("visibility") == "private")) fail("DATA_RECONNECT")
+                info.optBoolean("private") && info.optString("visibility") == "private") ||
+                info.optString("default_branch") != "main") fail("DATA_RECONNECT")
         // GET ref requires Contents read, confirms exact main rather than default branch.
         val ref = get(canonical, token, "/git/ref/heads/main")
-        if (ref.optString("ref") != "refs/heads/main" || ref.optJSONObject("object")?.optString("type") != "commit")
+        val obj = ref.optJSONObject("object")
+        if (ref.optString("ref") != "refs/heads/main" || obj == null || obj.optString("type") != "commit" ||
+            !Regex("[a-f0-9]{40}").matches(obj.optString("sha")))
             fail("DATA_RECONNECT")
         return DataRepositoryConfig(canonical, id, token)
     }
@@ -207,6 +233,7 @@ internal class DataRepositoryCredentials(context: Context) {
             conn.connectTimeout = 15_000
             conn.readTimeout = 15_000
             conn.requestMethod = "GET"
+            conn.setRequestProperty("User-Agent", "Droy-Data-Repository")
             conn.setRequestProperty("Accept", "application/vnd.github+json")
             conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
             conn.setRequestProperty("Authorization", "Bearer " + token)

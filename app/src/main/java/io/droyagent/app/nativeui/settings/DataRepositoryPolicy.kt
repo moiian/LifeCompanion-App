@@ -14,6 +14,7 @@ internal data class DataRepositoryStatus(
     val state: DataRepositoryState,
     val repository: String = "",
     val cleanupWarning: Boolean = false,
+    val repositoryId: Long? = null,
 )
 internal class DataRepositoryException(val code: String) : Exception(code)
 
@@ -26,7 +27,7 @@ internal object DataRepositoryPolicy {
             parts[1] != "." && parts[1] != ".."
     }
     // Fine-grained PATs only. No OAuth/classic token, arbitrary URL or path.
-    fun validToken(value: String): Boolean = Regex("github_pat_[A-Za-z0-9_]{20,500}").matches(value)
+    fun validToken(value: String): Boolean = Regex("github_pat_[A-Za-z0-9_]{20,255}").matches(value)
 
     fun migration(memory: LegacyDataCredential?, life: LegacyDataCredential?, damaged: Boolean): LegacyDataCredential? {
         if (damaged) throw DataRepositoryException("DATA_RECONNECT")
