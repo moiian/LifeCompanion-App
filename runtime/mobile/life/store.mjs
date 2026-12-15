@@ -20,6 +20,8 @@ export class LifeStore {
     const s=JSON.parse(this.db.prepare('SELECT json FROM life_state WHERE id=1').get().json);
     if(s.version!==1||!Array.isArray(s.events)||!Array.isArray(s.batches))throw lifeError('LIFE_SCHEMA_UNSUPPORTED');
     s.settings=normalizeSettings(s.settings);
+    // Existing pending v7 batches are immediately eligible; retain expiry and claim fences.
+    for(const batch of s.batches)if(batch.status==='pending')batch.due=Math.min(batch.due,batch.first);
     s.rewards??=[];s.redemptions??=[];
     if(!Array.isArray(s.rewards)||!Array.isArray(s.redemptions))throw lifeError('LIFE_SCHEMA_UNSUPPORTED');
     return s;
