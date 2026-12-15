@@ -1,7 +1,9 @@
 import {randomUUID,createHash} from 'node:crypto';
 import {join,dirname} from 'node:path';
 import {LifeStore} from './store.mjs';
-import {applyPlan,applyAction,lifeView,setSettings,batchFacts,normalizeRequirements,feedbackDocument,lifeError,normalizePlan,applyReward,normalizeSettings,saveRequirements,patchRequirements,lifeQuery,ledgerDocument,normalizeLedger,assertLedgerExtension,assertLegacyFeedback,restoreLedger} from './contract.mjs';
+import {applyPlan,applyAction,applyCheckIn,lifeView,setSettings,batchFacts,normalizeRequirements,feedbackDocument,lifeError,normalizePlan,applyReward,normalizeSettings,saveRequirements,patchRequirements,lifeQuery,ledgerDocument,normalizeLedger,assertLedgerExtension,assertLegacyFeedback,restoreLedger} from './contract.mjs';
+import {editPlan,editTask,savePreferences,historyPage,taskStatistics} from './product.mjs';
+import {syncPreview,beginSync,finishSync,abandonSync,syncStatus,localFingerprint} from './sync.mjs';
 import {isQuietTime} from '../companions/dialogue.mjs';
 import {localizedProfile} from '../companions/profiles.mjs';
 const KEY='life-check-in';
@@ -25,6 +27,46 @@ export class LifeService {
   preview(input){return normalizePlan(input);}
   import(input){this.store.mutate(s=>applyPlan(s,input));this.arm();}
   action(input){const r=this.store.mutate(s=>applyAction(s,input,this.now(),this.uuid()));if(r.changed)this.trace(input.type==='complete'?'eligible':'undo');this.arm();return r;}
+  importChecked(input){
+    fields(input,['expectedRevision','plan']);
+    this.store.mutate(s=>{
+      if(input.expectedRevision!==(s.plan?.revision??0))fail('LIFE_PLAN_CONFLICT');
+      applyPlan(s,input.plan);
+    });this.arm();
+  }
+  editPlan(input){const r=this.store.mutate(s=>editPlan(s,input));this.arm();return r;}
+  editTask(input){const r=this.store.mutate(s=>editTask(s,input));this.arm();return r;}
+  checkIn(input){const r=this.store.mutate(s=>applyCheckIn(s,input,this.now(),this.uuid()));if(r.changed)this.trace(input.type==='complete'?'eligible':'undo');this.arm();return r;}
+  preferences(input){return this.store.mutate(s=>savePreferences(s,input));}
+  history(input){return historyPage(this.store.read(),input,this.now());}
+  statistics(input){return taskStatistics(this.store.read(),input,this.now());}
+  syncStatus(input){fields(input,['repo_id']);return syncStatus(this.store.read(),input.repo_id);}
+  syncPreview(input){
+    const preview=syncPreview(this.store.read(),input,this.now()),preview_id=this.uuid();
+    this.syncCandidate={preview_id,preview,expires:this.now()+600000};
+    // No token, local fingerprint, write payloads or persistent receipt before user confirms.
+    const {expected,writes,baseline,next_plan,next_requirements,...visible}=preview;
+    return {...visible,preview_id,write_count:Object.keys(writes).length,proposed_plan:next_plan,proposed_requirements:next_requirements};
+  }
+  syncCandidateFor(input){
+    const c=this.syncCandidate;
+    if(!c||c.preview_id!==input.preview_id||c.expires<=this.now()||!c.preview.ready||
+      c.preview.repo_id!==input.repo_id||c.preview.head!==input.head||
+      c.preview.expected!==localFingerprint(this.store.read()))fail('LIFE_SYNC_CONFLICT');
+    return c.preview;
+  }
+  syncPrepare(input){
+    fields(input,['preview_id','repo_id','head']);
+    const p=this.syncCandidateFor(input);return {writes:p.writes};
+  }
+  syncBegin(input){
+    fields(input,['preview_id','repo_id','head','target']);
+    const p=this.syncCandidateFor(input);
+    const r=this.store.mutate(s=>beginSync(s,p,input.target,this.now()));
+    this.syncCandidate=null;return r;
+  }
+  syncFinish(input){const r=this.store.mutate(s=>finishSync(s,input,this.now()));this.arm();return r;}
+  syncAbandon(input){return this.store.mutate(s=>abandonSync(s,input,this.now()));}
   async settings(input){
     const next=normalizeSettings(input),profiles=await this.runtime.store.profiles();
     if(next.companion_ids.some(id=>!profiles.some(p=>p.id===id)))fail('LIFE_COMPANION_NOT_FOUND');
@@ -90,7 +132,7 @@ export class LifeService {
       this.arm();
     }catch{this.runtime.ctx.logger.warn('LIFE_CHECK_IN_SCHEDULE_FAILED');}
   }
-  reward(input){this.store.mutate(s=>applyReward(s,input,this.now()));}
+  reward(input){return this.store.mutate(s=>applyReward(s,input,this.now()));}
   feedback(revision){return feedbackDocument(this.store.read(),revision);}
   validBatch(id,batchId){
     if(this.closed||!this.hookReady||typeof batchId!=='string')return false;
