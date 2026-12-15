@@ -54,9 +54,18 @@ class NativeRootNavigationDeviceTest {
         assertEquals(session, work.state.value.selectedSessionId)
         fixture.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         assertMessages()
+        compose.onNodeWithTag("native-tab-check-in").performClick()
+        compose.onNodeWithTag("native-check-in").assertIsDisplayed()
+        compose.onNodeWithTag("native-tab-check-in").assertIsSelected()
+        compose.onNodeWithTag("native-root-navigation").assertIsDisplayed()
         compose.onNodeWithTag("native-tab-settings").performClick()
+        compose.onNodeWithTag("native-tab-settings").assertIsSelected()
+        compose.onNodeWithTag("native-tab-check-in").performClick()
+        compose.onNodeWithTag("native-check-in").assertIsDisplayed()
         compose.onNodeWithTag("native-tab-messages").performClick()
         assertMessages()
+        assertEquals(session, work.state.value.selectedSessionId)
+        assertEquals(unsent, work.state.value.draft)
         fixture.capture("root-tabs-after-external-tasks")
     }
 
@@ -77,6 +86,7 @@ class NativeRootNavigationDeviceTest {
         compose.onNodeWithTag("native-tab-messages").assertIsSelected()
         compose.onNodeWithTag("native-add-companion").assertIsDisplayed()
         compose.onNodeWithTag("native-task-assistant").assertIsDisplayed()
+        compose.onNodeWithTag("native-tab-check-in").assertIsDisplayed()
         compose.onNodeWithTag("native-tab-workbench").assertDoesNotExist()
     }
 }

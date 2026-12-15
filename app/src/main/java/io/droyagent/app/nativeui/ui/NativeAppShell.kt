@@ -85,7 +85,7 @@ data class NativeShellMedia(
     val dismissNotice: () -> Unit = {},
 )
 
-private val rootRoutes = setOf("messages", "settings")
+private val rootRoutes = setOf("messages", "check-in", "settings")
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -585,6 +585,7 @@ fun NativeAppShell(
                 }) {
                 val tabs = listOf(
                     Triple("messages", R.string.native_shell_messages, R.drawable.native_ui_chat_bubble),
+                    Triple("check-in", R.string.native_shell_check_in, R.drawable.native_ui_check),
                     Triple("settings", R.string.native_shell_settings, R.drawable.native_settings_settings),
                 )
                 tabs.forEach { (id, title, icon) ->
@@ -614,6 +615,9 @@ fun NativeAppShell(
                 CompanionMessagesScreen(companions, companionModel, onOpenChat = ::openCompanion,
                     onOpenUserProfile = { open("user-profile") }, onAddCompanion = { open("new-companion") },
                     onOpenTasks = { open("workbench") }, taskUnreadCount = taskUnreadCount)
+            }
+            composable("check-in") {
+                NativeCheckInScreen()
             }
             composable("new-companion") {
                 ObserveNativePage(creationModel::startObserving, creationModel::stopObserving)
