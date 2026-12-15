@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { registerHooks } from 'node:module';
 import { CompanionStore } from '../companions/store.mjs';
 import { openLegacyCompanionStore } from './fixtures/legacy-companion-db.mjs';
-import { CompanionLearning, learningProtocols, rankMemoryCandidates } from '../companions/learning.mjs';
+import { CompanionLearning, learningProtocols, rankMemoryCandidates, learningLimits, learningSourceGroups } from '../companions/learning.mjs';
+import { jsonEstimate, textEstimate } from '../companions/context-budget.mjs';
 import { dialoguePrompts } from '../companions/dialogue-prompts.mjs';
 import { withMemoryEvidence } from './fixtures/memory-evidence.mjs';
 
@@ -608,7 +609,8 @@ test('event revision reconciles a committed memory after the state write fails w
   const update=f.store.updateState.bind(f.store);
   let failOnce=true;
   f.store.updateState=async(id,patch)=>{
-    if(failOnce&&patch.events?.some(entry=>entry.status==='completed')) {
+    const proposed=typeof patch==='function'?patch(await f.store.getState(id)):patch;
+    if(failOnce&&proposed.events?.some(entry=>entry.status==='completed')) {
       failOnce=false;
       throw new Error('Fictional interrupted state persistence');
     }
@@ -711,8 +713,8 @@ test('events require direct statement evidence before they can affect proactive 
 test('a canonical source larger than a memory summary is retained without silent truncation',async t=>{
   const source='My fictional favorite drink is tea.\n'+'Fictional contextual detail. '.repeat(700);
   assert.ok(Buffer.byteLength(source)>16384);
-  const f=await fixture(t,{respond:()=>JSON.stringify({...emptyLearning(),memories:[{kind:'preference',text:'Fictional user prefers tea',
-    sourceIds:['long-source'],claimType:'statement',evidence:[{sourceId:'long-source',quote:'My fictional favorite drink is tea.'}]}]})});
+  const f=await fixture(t,{respond:({input})=>JSON.stringify({...emptyLearning(),memories:input.messages.some(message=>message.text.includes('My fictional favorite drink is tea.'))?[{kind:'preference',text:'Fictional user prefers tea',
+    sourceIds:['long-source'],claimType:'statement',evidence:[{sourceId:'long-source',quote:'My fictional favorite drink is tea.'}]}]:[]})});
   await f.append('long-source',source);
   await f.learning.maintain('kaka');
   const memory=await f.memoryFor('kaka'),record=(await memory.query()).items[0];
@@ -863,4 +865,142 @@ test('soft foreground summary defers remaining batches after one validated pass 
   assert.ok(calls.length>beforeHard,'uncapped hard/background path finishes remaining summary batches');
   assert.ok(hard.messages.length<soft.messages.length);
   assert.equal((await f.store.listMessages('kaka',{after:'seq:0'})).messages.length,10,'raw durable history stays intact');
+});
+
+
+// V8 synthetic admission/truncation: real store/memory, no provider or Android.
+const budgetFailure=code=>Object.assign(new Error(code),{code});
+const budgetAnswer=options=>options.learningStage==='learn_style'||options.learningStage==='learn_jargon'?'[]':JSON.stringify(emptyLearning());
+
+test('V8 long Chinese backlog advances both cursors after bounded truncation retries',async t=>{
+  const f=await fixture(t,{locale:'zh',options:{batchMessages:80,compactAfter:48,retainMessages:20,maxBatches:2}});
+  const accepted=new Set(),calls=[];
+  f.learning.generate=async(_profile,system,input,options)=>{
+    const estimated=textEstimate(system)+jsonEstimate(input)+64,limits=learningLimits(options.learningScope);
+    assert.ok(estimated<=limits.inputTokens);
+    assert.ok(options.learningMaxTokens<=limits.outputTokens);
+    calls.push({scope:options.learningScope,estimated,count:input.messages?.length??0});
+    if(options.learningScope==='facts'&&input.messages.length>2)throw budgetFailure('COMPANION_MODEL_MAX_TOKENS');
+    if(options.learningScope==='facts')for(const message of input.messages)accepted.add(message.id);
+    return budgetAnswer(options);
+  };
+  for(let i=0;i<18;i++)await f.append('large-backlog-'+i,'合成历史材料'.repeat(240)+i);
+  let result,rounds=0;
+  do {
+    result=await f.learning.maintain('kaka',{compact:false});
+    assert.ok(++rounds<=20);
+  }while(result.hasMore);
+  const state=await f.store.getState('kaka');
+  assert.equal(state.factsThroughMessageId,'large-backlog-17');
+  assert.equal(state.learnedThroughMessageId,'large-backlog-17');
+  assert.equal(accepted.size,18);
+  assert.ok(calls.some(call=>call.scope==='facts'&&call.count>2));
+  assert.ok(calls.length<=45);
+  assert.equal((await f.store.listMessages('kaka',{after:'seq:0',limit:80})).messages.length,18);
+});
+
+test('V8 fact retry survives new learner instance and cannot skip facts after language advances',async t=>{
+  const f=await fixture(t,{locale:'zh'});
+  let broken=true,calls=0;
+  const generate=async(_profile,_system,_input,options)=>{
+    calls++;
+    if(broken&&options.learningScope==='facts')throw budgetFailure('COMPANION_MODEL_MAX_TOKENS');
+    return budgetAnswer(options);
+  };
+  f.learning.generate=generate;
+  await f.append('retry-fact','合成事实：我喜欢蓝色');
+  const first=await f.learning.maintain('kaka',{compact:false});
+  let state=await f.store.getState('kaka');
+  assert.equal(first.learningFailures.facts.code,'COMPANION_MODEL_MAX_TOKENS');
+  assert.equal(first.factsThrough,null);
+  assert.equal(state.factLearningCursor,'seq:0');
+  assert.equal(state.factsThroughMessageId,undefined);
+  assert.equal(state.learnedThroughMessageId,'retry-fact');
+  assert.ok(state.learningRetry.facts.until>Date.now());
+  assert.equal(calls,5);
+  const resumed=new CompanionLearning({store:f.store,memoryFor:f.memoryFor,generate,getLocale:()=> 'zh',options:f.learning.options});
+  const before=calls;
+  const deferred=await resumed.maintain('kaka',{compact:false});
+  assert.equal(calls,before);
+  assert.equal(deferred.factsThrough,null);
+  assert.equal(deferred.learningFailures.facts.code,'COMPANION_MODEL_MAX_TOKENS');
+  broken=false;
+  await resumed.maintain('kaka',{compact:false,force:true});
+  state=await f.store.getState('kaka');
+  assert.equal(state.factsThroughMessageId,'retry-fact');
+  assert.equal(state.learningRetry?.facts,undefined);
+});
+
+test('V8 oversized source retains exact canonical evidence through cancellation and concurrent input',async t=>{
+  const f=await fixture(t,{locale:'zh',options:{learningUserMessages:6,maxBatches:1,batchMessages:80,compactAfter:48,retainMessages:20}});
+  const head='合成首段事实是喜欢蓝色。',tail='合成末段事实是喜欢绿色。';
+  const source=' '+head+'合成中间材料'.repeat(3300)+'🙂'+tail+' ';
+  const controller=new AbortController();
+  let cancel=true,fragmentCalls=0,added=false;
+  f.learning.generate=async(_profile,system,input,options)=>{
+    assert.ok(textEstimate(system)+jsonEstimate(input)+64<=learningLimits(options.learningScope).inputTokens);
+    if(options.learningScope!=='facts')return budgetAnswer(options);
+    fragmentCalls++;
+    if(cancel&&fragmentCalls===2){controller.abort();return JSON.stringify(emptyLearning());}
+    if(!cancel&&!added){added=true;await f.append('concurrent-new','合成并发新消息');}
+    const memories=[];
+    for(const message of input.messages)for(const quote of [head,tail])if(message.text.includes(quote))
+      memories.push({kind:'fact',text:quote,sourceIds:[message.id],claimType:'statement',evidence:[{sourceId:message.id,quote}]});
+    return JSON.stringify({...emptyLearning(),memories});
+  };
+  const groups=learningSourceGroups([{id:'oversize',role:'user',type:'text',text:source,
+    attachments:[{id:'fixture-image',name:'synthetic.png',mediaType:'image/png'}]}],learningLimits('facts').sourceTokens);
+  assert.ok(groups.length>1);
+  assert.ok(groups.every(group=>group[0].id==='oversize'&&group[0].attachments[0].id==='fixture-image'));
+  assert.ok(groups[0][0].text.includes(head)&&groups.at(-1)[0].text.includes(tail));
+  await f.append('oversize',source);
+  await assert.rejects(f.learning.maintain('kaka',{compact:false,signal:controller.signal}),error=>error.name==='AbortError');
+  assert.equal((await f.store.getState('kaka')).factLearningCursor,undefined);
+  assert.equal((await(await f.memoryFor('kaka')).query()).total,0);
+  cancel=false;
+  await f.learning.maintain('kaka',{compact:false});
+  let state=await f.store.getState('kaka');
+  assert.equal(state.factsThroughMessageId,'oversize');
+  const memory=await f.memoryFor('kaka'),records=(await memory.query()).items;
+  assert.equal(records.length,2);
+  for(const record of records)assert.equal((await memory.get(record.recordId)).evidence[0].text,source);
+  await f.learning.maintain('kaka',{compact:false});
+  state=await f.store.getState('kaka');
+  assert.equal(state.factsThroughMessageId,'concurrent-new');
+  assert.equal((await f.store.getMessage('kaka','oversize')).text,source);
+});
+
+test('V8 summary retries using issued aliases then stores durable source IDs',async t=>{
+  const f=await fixture(t,{locale:'zh',options:{maxBatches:1}});
+  const calls=[];
+  f.learning.generate=async(_profile,_system,input,options)=>{
+    calls.push(input.messages.map(message=>message.id));
+    const id=options.summaryAttempt===0?'1':input.messages[0].id;
+    return JSON.stringify({topics:[{text:'合成摘要',sourceIds:[id],quote:input.messages[0].text}],background:[],progress:[],pending:[],agreements:[]});
+  };
+  for(let i=0;i<6;i++)await f.append('durable-summary-'+i,'合成历史源'+i);
+  await f.learning.maintain('kaka',{learn:false});
+  assert.equal(calls.length,2);
+  assert.ok(calls[1][0].startsWith('@source:'));
+  const state=await f.store.getState('kaka');
+  assert.deepEqual(state.summaryState.topics[0].sourceIds,['durable-summary-0']);
+  assert.equal(state.summaryState.topics[0].quote,'合成历史源0');
+  assert.equal(state.summaryThrough,'durable-summary-3');
+});
+
+test('V8 acknowledgements defer without loss and forgotten source is excluded',async t=>{
+  const f=await fixture(t,{locale:'zh',options:{learningUserMessages:6}});
+  const inputs=[];
+  f.learning.generate=async(_profile,_system,input,options)=>{inputs.push(input.messages.map(message=>message.id));return budgetAnswer(options);};
+  await f.append('forgotten-ack','合成已遗忘内容');
+  await f.store.excludeDerivedMessages('kaka',['forgotten-ack']);
+  await f.append('ack-1','嗯');
+  await f.learning.maintain('kaka',{compact:false});
+  await f.append('ack-2','好');
+  await f.learning.maintain('kaka',{compact:false});
+  assert.equal(inputs.length,0);
+  await f.append('ack-3','收到');
+  await f.learning.maintain('kaka',{compact:false});
+  assert.deepEqual(inputs,[['ack-1','ack-2','ack-3']]);
+  assert.equal((await f.store.getState('kaka')).factsThroughMessageId,'ack-3');
 });
