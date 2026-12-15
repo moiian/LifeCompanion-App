@@ -10,7 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 
-/** The launch intent must not make Messages restore the Tasks stack that it just popped. */
+/** External Tasks and the message-list entry share a secondary destination and preserve drafts. */
 class NativeRootNavigationDeviceTest {
     @get:Rule(order = 0) val compose = createEmptyComposeRule()
     @get:Rule(order = 1) val fixture = NativeIsolatedRuntimeFixture("workbench")
@@ -26,15 +26,15 @@ class NativeRootNavigationDeviceTest {
             external.state.value.restored && external.state.value.request == null
                 && work.state.value.runtime.ready && work.state.value.workspaceResolved && work.state.value.selectedModel != null
         }
-        compose.onNodeWithTag("native-tab-workbench").assertIsSelected()
+        assertTasksPage()
         assertNull(work.state.value.selectedSessionId)
         val blankDraft = work.state.value.draftId
         val unsent = "Fictional task draft retained across root tabs"
         fixture.scenario.onActivity { work.setDraft(unsent) }
 
         openMessages()
-        compose.onNodeWithTag("native-tab-workbench").performClick()
-        compose.onNodeWithTag("native-tab-workbench").assertIsSelected()
+        compose.onNodeWithTag("native-task-assistant").assertIsDisplayed().performClick()
+        assertTasksPage()
         compose.onNodeWithTag("native-composer").assertTextContains(unsent)
         assertEquals(blankDraft, work.state.value.draftId)
         assertNull(work.state.value.selectedSessionId)
@@ -47,19 +47,36 @@ class NativeRootNavigationDeviceTest {
         val session = requireNotNull(work.state.value.selectedSessionId)
         fixture.scenario.onActivity { work.setDraft(unsent) }
         openMessages()
-        compose.onNodeWithTag("native-tab-workbench").performClick()
-        compose.onNodeWithTag("native-tab-workbench").assertIsSelected()
+        compose.onNodeWithTag("native-task-assistant").assertIsDisplayed().performClick()
+        assertTasksPage()
         compose.onNodeWithTag("native-composer").assertTextContains(unsent)
         compose.onNodeWithText("Native DSH reply received.").assertIsDisplayed()
         assertEquals(session, work.state.value.selectedSessionId)
-        openMessages()
+        fixture.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        assertMessages()
+        compose.onNodeWithTag("native-tab-settings").performClick()
+        compose.onNodeWithTag("native-tab-messages").performClick()
+        assertMessages()
         fixture.capture("root-tabs-after-external-tasks")
     }
 
+    private fun assertTasksPage() {
+        compose.onNodeWithTag("native-task-workbench").assertIsDisplayed()
+        compose.onNodeWithTag("native-workbench-back").assertIsDisplayed()
+        compose.onNodeWithTag("native-root-navigation").assertDoesNotExist()
+        compose.onNodeWithTag("native-tab-workbench").assertDoesNotExist()
+    }
+
     private fun openMessages() {
-        compose.onNodeWithTag("native-tab-messages").performClick()
+        compose.onNodeWithTag("native-workbench-back").performClick()
+        assertMessages()
+    }
+
+    private fun assertMessages() {
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("native-add-companion").fetchSemanticsNodes(false).isNotEmpty() }
         compose.onNodeWithTag("native-tab-messages").assertIsSelected()
         compose.onNodeWithTag("native-add-companion").assertIsDisplayed()
+        compose.onNodeWithTag("native-task-assistant").assertIsDisplayed()
+        compose.onNodeWithTag("native-tab-workbench").assertDoesNotExist()
     }
 }

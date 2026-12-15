@@ -42,6 +42,7 @@ class NativePresentationDeviceTest {
             fixture.scenario.onActivity { settings.setLanguage(language) }
             compose.waitUntil(20_000) { settings.state.value.locale == language && NativeLocale.active() == language && !settings.state.value.saving }
             assertFixedPresentation()
+            compose.onNodeWithTag("native-workbench-back").performClick()
             compose.onNodeWithTag("native-tab-settings").performClick()
             compose.onNodeWithTag("native-settings-general").performScrollTo().performClick()
             awaitTag("native-product-body:general")
@@ -56,7 +57,8 @@ class NativePresentationDeviceTest {
                 compose.onNodeWithTag("native-product-field:$tag").assertDoesNotExist()
             fixture.capture("native-presentation-general-$language")
             compose.onNodeWithTag("native-product-back").performClick()
-            compose.onNodeWithTag("native-tab-workbench").performClick()
+            compose.onNodeWithTag("native-tab-messages").performClick()
+            compose.onNodeWithTag("native-task-assistant").performClick()
         }
         assertEquals("Legacy Aster", preferences.getString("assistantName", null))
         assertEquals(permissionValues, preferences.all.filterKeys { it.startsWith("allow") || it == "toolsStopped" })
@@ -84,8 +86,7 @@ class NativePresentationDeviceTest {
     private fun start() {
         fixture.startRuntime(); bindModels()
         compose.waitUntil(20_000) { settings.state.value.loaded && presentation.state.value.logo != null && !presentation.state.value.loading }
-        awaitTag("native-tab-workbench")
-        compose.onNodeWithTag("native-tab-workbench").performClick()
+        awaitTag("native-task-workbench")
         awaitTag("native-workbench")
     }
     private fun bindModels() { fixture.scenario.onActivity {
