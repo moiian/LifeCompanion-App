@@ -2,7 +2,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {join,dirname} from 'node:path';
 import {LifeStore} from './store.mjs';
 import {applyPlan,applyAction,applyCheckIn,lifeView,setSettings,batchFacts,normalizeRequirements,feedbackDocument,lifeError,normalizePlan,applyReward,normalizeSettings,saveRequirements,patchRequirements,lifeQuery,ledgerDocument,normalizeLedger,assertLedgerExtension,assertLegacyFeedback,restoreLedger} from './contract.mjs';
-import {editPlan,editTask,savePreferences,historyPage,taskStatistics} from './product.mjs';
+import {editPlan,editTask,savePreferences,historyPage,taskStatistics,upgradePlan} from './product.mjs';
 import {syncPreview,beginSync,finishSync,abandonSync,syncStatus,localFingerprint} from './sync.mjs';
 import {isQuietTime} from '../companions/dialogue.mjs';
 import {localizedProfile} from '../companions/profiles.mjs';
@@ -27,12 +27,16 @@ export class LifeService {
   preview(input){return normalizePlan(input);}
   import(input){this.store.mutate(s=>applyPlan(s,input));this.arm();}
   action(input){const r=this.store.mutate(s=>applyAction(s,input,this.now(),this.uuid()));if(r.changed)this.trace(input.type==='complete'?'eligible':'undo');this.arm();return r;}
-  importChecked(input){
+  checkedImport(state,input){
     fields(input,['expectedRevision','plan']);
-    this.store.mutate(s=>{
-      if(input.expectedRevision!==(s.plan?.revision??0))fail('LIFE_PLAN_CONFLICT');
-      applyPlan(s,input.plan);
-    });this.arm();
+    if(input.expectedRevision!==(state.plan?.revision??0))fail('LIFE_PLAN_CONFLICT');
+    let plan=normalizePlan(input.plan);
+    if(state.plan?.schema_version===2&&plan.schema_version===1&&state.plan.sample===plan.sample)plan=upgradePlan(plan);
+    applyPlan(state,plan);return state.plan;
+  }
+  previewChecked(input){return this.checkedImport(this.store.read(),input);}
+  importChecked(input){
+    this.store.mutate(s=>this.checkedImport(s,input));this.arm();
   }
   editPlan(input){const r=this.store.mutate(s=>editPlan(s,input));this.arm();return r;}
   editTask(input){const r=this.store.mutate(s=>editTask(s,input));this.arm();return r;}
@@ -44,9 +48,10 @@ export class LifeService {
   syncPreview(input){
     const preview=syncPreview(this.store.read(),input,this.now()),preview_id=this.uuid();
     this.syncCandidate={preview_id,preview,expires:this.now()+600000};
-    // No token, local fingerprint, write payloads or persistent receipt before user confirms.
+    // No token, local fingerprint or persistent receipt before user confirms.
+    // Exact proposed upload documents are visible for user review; confirm uses the server-side candidate.
     const {expected,writes,baseline,next_plan,next_requirements,...visible}=preview;
-    return {...visible,preview_id,write_count:Object.keys(writes).length,proposed_plan:next_plan,proposed_requirements:next_requirements};
+    return {...visible,preview_id,write_count:Object.keys(writes).length,upload_documents:writes,proposed_plan:next_plan,proposed_requirements:next_requirements};
   }
   syncCandidateFor(input){
     const c=this.syncCandidate;
