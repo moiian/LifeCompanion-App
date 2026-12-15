@@ -36,6 +36,8 @@ internal class NativeLifeClient {
         .put("mode", mode).put("remote", remote ?: JSONObject.NULL).put("feedback", feedback ?: JSONObject.NULL))
     suspend fun ledgerRestore(document: JSONObject, expected: String) = call("/ledger-restore", JSONObject()
         .put("document", document).put("expected", expected))
+    suspend fun previewPlanChecked(plan: JSONObject, expectedRevision: Long) = call("/preview-checked",
+        JSONObject().put("plan", plan).put("expectedRevision", expectedRevision))
     suspend fun importPlanChecked(plan: JSONObject, expectedRevision: Long) = call("/import-checked",
         JSONObject().put("plan", plan).put("expectedRevision", expectedRevision))
     suspend fun editPlan(plan: JSONObject, expectedRevision: Long) = call("/edit-plan",
@@ -311,9 +313,18 @@ internal class LifeGitClient(private val fixtureRequest: ((LifeGitConfig, String
         val newTask = taskEntries(config, newRoot)
         val changed = blobs.keys.map { it.path.substringAfter('/') }.toSet()
         if (oldTask.filterKeys { it !in changed } != newTask.filterKeys { it !in changed }) syncFail("LIFE_GIT_UNCONFIRMED")
-        // Verify every proposed path against the immutable commit before publishing.
-        for ((file, blob) in blobs) if (optionalPinned(config, file, target, newTask)?.sha != blob)
-            syncFail("LIFE_GIT_UNCONFIRMED")
+        // Verify the immutable commit and direct blob content, without relying
+        // on Contents resolving a commit that is not yet reachable from main.
+        if (commitTree(config, target) != tree) syncFail("LIFE_GIT_UNCONFIRMED")
+        for ((file, blob) in blobs) {
+            val entry = newTask[file.path.substringAfter('/')]
+            if (entry == null || entry.sha != blob || entry.type != "blob" || entry.mode != "100644") syncFail("LIFE_GIT_UNCONFIRMED")
+            val raw = request(config, "/git/blobs/" + blob, "GET")
+            if (raw.optString("sha") != blob || raw.optString("encoding") != "base64" ||
+                raw.optLong("size", -1) !in 1..DOC_LIMIT.toLong()) syncFail("LIFE_GIT_UNCONFIRMED")
+            val bytes = GitBase64.getMimeDecoder().decode(raw.getString("content"))
+            if (bytes.size != raw.getInt("size") || gitBlobSha(bytes) != blob) syncFail("LIFE_GIT_UNCONFIRMED")
+        }
         LifePreparedCommit(config.id, snapshot.head, target)
     }
     suspend fun publish(config: LifeGitConfig, prepared: LifePreparedCommit): LifePublishProof = withContext(Dispatchers.IO) {
