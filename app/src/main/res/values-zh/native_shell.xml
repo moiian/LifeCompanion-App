@@ -9,4 +9,5 @@
     <string name="native_shell_discard_space_draft">舍弃%1$s的草稿？</string>
     <string name="native_shell_task_assistant">任务助手</string>
     <string name="native_shell_task_assistant_description">工作会话与定时任务</string>
+    <string name="native_shell_check_in">打卡</string>
 </resources>

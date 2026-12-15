@@ -9,4 +9,5 @@
     <string name="native_shell_discard_space_draft">Discard the draft in %1$s?</string>
     <string name="native_shell_task_assistant">Task assistant</string>
     <string name="native_shell_task_assistant_description">Work sessions and scheduled tasks</string>
+    <string name="native_shell_check_in">Check-in</string>
 </resources>
