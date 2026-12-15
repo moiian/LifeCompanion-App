@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { jsonEstimate } from './context-budget.mjs';
+import { jsonEstimate, textEstimate } from './context-budget.mjs';
 import { dialoguePrompts } from './dialogue-prompts.mjs';
 import { renderMaiBotPrompt } from './maibot-prompts.mjs';
 import { stickerContext } from './media.mjs';
@@ -45,6 +45,43 @@ export const learningProtocols = Object.freeze({
 const defaults = Object.freeze({ factLearningUserMessages: 1, learningUserMessages: 6, compactAfter: 48, retainMessages: 20, batchMessages: 80,
   maxBatches: 4, inputBytes: 196608, summaryBytes: 16384, memoryCandidates: 48, memoryBytes: 65536,
   recallLimit: 12, recallTerms: 6, stateBytes: 131072, semanticRecall: true });
+// Background learning is deliberately budgeted independently from interactive
+// completion. The runtime may supply the resolved model's real window.
+export function learningLimits(scope, contextWindow=16384) {
+  const window=Number.isSafeInteger(contextWindow)&&contextWindow>0?contextWindow:16384;
+  const outputTokens=Math.max(1,Math.min(scope==='summary'?4096:3072,Math.floor(window/4)));
+  const inputTokens=Math.max(1,Math.min(10500,window-outputTokens-512));
+  const sourceTokens=Math.max(1,Math.min(scope==='language'?3500:scope==='summary'?6500:7600,
+    Math.floor(inputTokens*(scope==='language'?0.35:0.73))));
+  return {inputTokens,outputTokens,sourceTokens};
+}
+const learningBudgetErrors=new Set(['COMPANION_MODEL_MAX_TOKENS','COMPANION_CONTEXT_WINDOW_EXCEEDED','COMPANION_LEARNING_INPUT_BUDGET']);
+const learningCost=(system,input)=>textEstimate(system)+jsonEstimate(input)+64;
+
+// Keep the original message ID and exact source text. A large individual
+// message is covered by contiguous, slightly overlapping excerpts, not
+// truncated or treated as a new user message. No durable cursor moves until
+// the entire source has passed extraction and validation.
+export function learningSourceGroups(messages,limit) {
+  if(jsonEstimate(messages)<=limit)return [messages];
+  if(messages.length!==1)fail('COMPANION_LEARNING_INPUT_BUDGET');
+  const message=messages[0],chars=[...message.text],groups=[];
+  let start=0;
+  while(start<chars.length) {
+    let low=start+1,high=chars.length,best=start;
+    while(low<=high) {
+      const end=Math.floor((low+high)/2);
+      const item={...message,text:chars.slice(start,end).join(''),sourcePart:groups.length+1,sourcePartial:true};
+      if(jsonEstimate([item])<=limit){best=end;low=end+1;}else high=end-1;
+    }
+    if(best===start||groups.length>=32)fail('COMPANION_LEARNING_SOURCE_TOO_LARGE');
+    groups.push([{...message,text:chars.slice(start,best).join(''),sourcePart:groups.length+1,sourcePartial:true}]);
+    if(best===chars.length)break;
+    start=Math.max(start+1,best-Math.min(64,Math.floor((best-start)/4)));
+  }
+  if(!groups.length)fail('COMPANION_LEARNING_SOURCE_TOO_LARGE');
+  return groups;
+}
 const learnedFields = { impressions: ['text'], expressions: ['situation', 'expression'], jargon: ['term', 'meaning'] };
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -113,7 +150,7 @@ function summaryPrefix(page,state,options,maxContextTokens,locale,stickers,prote
   // Bound each source batch separately. A single impossible source is not
   // silently truncated; the caller can report the failure and preserve data.
   while(desired>0&&price(page.messages.slice(0,desired))>maxContextTokens*1.5)desired--;
-  if(!desired)fail('COMPANION_CONTEXT_SOURCE_TOO_LARGE');
+  if(!desired)return safeLimit>0?1:0; // an oversized source is summarized in exact excerpts
   return desired;
 }
 function entryId(category, entry) {
@@ -229,7 +266,7 @@ function applyEvents(previous, operations, messages) {
   }
   return [...entries.values()];
 }
-function structuredSummary(raw, messages, previous, maximum, legacySummary = '') {
+function structuredSummary(raw, messages, previous, maximum, legacySummary = '', aliases = new Map()) {
   const value = parseJson(raw);
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('COMPANION_INVALID_LEARNING');
   const sources = new Set(messages.map(message=>message.id));
@@ -242,8 +279,10 @@ function structuredSummary(raw, messages, previous, maximum, legacySummary = '')
   const state = Object.fromEntries(summaryFields.map(field=>{
     if (!Array.isArray(value[field]) || value[field].length > 40) fail('COMPANION_INVALID_LEARNING');
     return [field,value[field].map(entry=>{
-      if (!entry || !Array.isArray(entry.sourceIds) || !entry.sourceIds.length&&!allowUnsourced || entry.sourceIds.some(id=>!sources.has(id))) fail('COMPANION_LEARNING_SOURCE_REQUIRED');
-      const text=safeText(entry.text), sourceIds=[...new Set(entry.sourceIds)];
+      if (!entry || !Array.isArray(entry.sourceIds) || !entry.sourceIds.length&&!allowUnsourced) fail('COMPANION_LEARNING_SOURCE_REQUIRED');
+      const sourceIds=[...new Set(entry.sourceIds.map(id=>aliases.get(id)??id))];
+      if(sourceIds.some(id=>!sources.has(id)))fail('COMPANION_LEARNING_SOURCE_REQUIRED');
+      const text=safeText(entry.text);
       const quote=entry.quote === undefined ? undefined : safeText(entry.quote);
       if (quote && !sourceIds.some(id=>(quotes.get(id) ?? []).some(source=>source?.includes(quote)))) fail('COMPANION_LEARNING_SOURCE_REQUIRED');
       return {text,sourceIds,...(quote ? {quote} : {})};
@@ -276,10 +315,10 @@ export function rankMemoryCandidates(records,messages,{limit=12}={}) {
 }
 
 export class CompanionLearning {
-  constructor({store,memoryFor,generate,getProfile=id=>store.getProfile(id),getLocale=()=> 'zh',getStickers=()=>undefined,options={}}) {
+  constructor({store,memoryFor,generate,getProfile=id=>store.getProfile(id),getLocale=()=> 'zh',getStickers=()=>undefined,getLearningWindow=async()=>16384,options={}}) {
     if (!store || typeof memoryFor !== 'function' || typeof generate !== 'function' || typeof getProfile !== 'function') fail('COMPANION_LEARNING_CONFIGURATION');
     this.store=store; this.memoryFor=memoryFor; this.generate=generate; this.getLocale=getLocale;
-    this.getProfile=getProfile; this.getStickers=getStickers;
+    this.getProfile=getProfile; this.getStickers=getStickers; this.getLearningWindow=getLearningWindow;
     this.options={...defaults,...options}; this.running=new Map(); this.transientContexts=new Map(); this.summaryFailures=new Map();
     for (const key of Object.keys(defaults)) if (key!=='semanticRecall'&&(!Number.isSafeInteger(this.options[key]) || this.options[key]<1)) fail('COMPANION_LEARNING_CONFIGURATION');
     if(typeof this.options.semanticRecall!=='boolean')fail('COMPANION_LEARNING_CONFIGURATION');
@@ -321,7 +360,67 @@ export class CompanionLearning {
     if(!count&&page.messages.length)fail('COMPANION_LEARNING_SOURCE_TOO_LARGE');
     return count<page.messages.length ? {...await this.store.listMessages(id,{after,limit:count}),hasMore:true}:page;
   }
-  async learnLanguage(profile,messages,entries,state,operations,{locale,expected,signal}) {
+  async limits(profile,scope,signal) {
+    checkSignal(signal);
+    return learningLimits(scope,await this.getLearningWindow(profile,signal));
+  }
+  async budgetedGenerate(profile,system,input,options,scope,limits) {
+    if(learningCost(system,input)>limits.inputTokens)fail('COMPANION_LEARNING_INPUT_BUDGET');
+    return this.generate(profile,system,input,{...options,learningScope:scope,learningMaxTokens:limits.outputTokens});
+  }
+  async learningPage(id,after,state,limits,maxMessages) {
+    const page=await this.page(id,after);
+    let count=Math.min(page.messages.length,maxMessages);
+    while(count>1&&jsonEstimate(activeMessages(page.messages.slice(0,count),state,this.getLocale(),this.getStickers()))>limits.sourceTokens)count--;
+    return count<page.messages.length?{...await this.store.listMessages(id,{after,limit:count}),hasMore:true}:page;
+  }
+  // A failed generation never advances a cursor. Only admission/truncation
+  // failures change the next attempt's batch size. Persist retry metadata,
+  // not prompt text or uncommitted model outputs; expiry survives restart.
+  async prepareLearningBatch(id,profile,state,after,scope,{signal,force,expected,locale},prepare) {
+    const base=await this.limits(profile,scope,signal),model=fingerprint(profile.model);
+    const saved=state.learningRetry?.[scope];
+    const prior=saved?.after===after&&saved.revision===expected&&saved.model===model?saved:null;
+    if(prior&&!force&&prior.until>Date.now())return {blocked:true,code:prior.code,retryAt:prior.until};
+    let maxMessages=Math.max(1,Math.min(this.options.batchMessages,12,prior?.maxMessages??12));
+    let limits={...base,sourceTokens:Math.max(1,Math.min(base.sourceTokens,prior?.sourceTokens??base.sourceTokens))};
+    for(let attempt=0;attempt<2;attempt++) {
+      await this.guard(id,expected,signal);
+      const page=await this.learningPage(id,after,state,limits,maxMessages);
+      const messages=activeMessages(page.messages,state,this.getLocale(),this.getStickers());
+      const users=messages.filter(message=>message.role==='user'&&message.text.trim());
+      const threshold=scope==='facts'?this.options.factLearningUserMessages:this.options.learningUserMessages;
+      if(!page.messages.length||users.length&&users.length<threshold&&!force&&!page.hasMore)return {waiting:true};
+      try {
+        const data=users.length?await prepare(messages,limits,page):null;
+        return {page,messages,data};
+      }catch(error) {
+        checkSignal(signal);await this.guard(id,expected,signal);
+        if(!learningBudgetErrors.has(error.code)&&error.code!=='COMPANION_LEARNING_SOURCE_TOO_LARGE')throw error;
+        maxMessages=Math.max(1,Math.floor(Math.min(maxMessages,page.messages.length)/2));
+        limits={...limits,sourceTokens:Math.max(Math.min(512,base.sourceTokens),Math.floor(limits.sourceTokens/2))};
+        if(attempt===1) {
+          const attempts=(prior?.attempts??0)+1,until=Date.now()+Math.min(900000,30000*2**Math.min(attempts,5));
+          const failure={after,revision:expected,model,maxMessages,sourceTokens:limits.sourceTokens,until,attempts,code:error.code};
+          await this.store.updateState(id,current=>{
+            if(revision(current)!==expected)fail('COMPANION_LEARNING_STALE');
+            return {learningRetry:{...current.learningRetry,[scope]:failure}};
+          });
+          return {blocked:true,code:error.code,retryAt:until};
+        }
+      }
+    }
+  }
+  async commitLearningPage(id,expected,signal,scope,patch) {
+    await this.guard(id,expected,signal);
+    await this.store.updateState(id,current=>{
+      if(revision(current)!==expected)fail('COMPANION_LEARNING_STALE');
+      if(!current.learningRetry?.[scope])return patch;
+      const learningRetry={...current.learningRetry};delete learningRetry[scope];
+      return {...patch,learningRetry};
+    });
+  }
+  async learnLanguage(profile,messages,entries,state,operations,{locale,expected,signal,limits}) {
     const id=profile.id,copy=maiBotLearningCopy[locale],sources=new Map(),messageIds=new Map();
     const chat=messages.map((message,index)=>{
       const number=String(index+1);
@@ -330,8 +429,8 @@ export class CompanionLearning {
     }).join('\n');
     const stage=async(name,variables,input={})=>{
       await this.guard(id,expected,signal);
-      const raw=await this.generate(profile,renderMaiBotPrompt(name,locale,variables)+'\n'+copy.boundary,
-        {stage:name,...input},{signal,learningStage:name});
+      const raw=await this.budgetedGenerate(profile,renderMaiBotPrompt(name,locale,variables)+'\n'+copy.boundary,
+        {stage:name,...input},{signal,learningStage:name},'language',limits);
       await this.guard(id,expected,signal);
       return parseJson(raw);
     };
@@ -408,8 +507,16 @@ export class CompanionLearning {
       for(const sourceId of [...candidate.sourceIds].reverse()) {
         const source=await this.store.getMessage(id,sourceId);
         if(!source)continue;
-        const projected=project(source,this.getLocale()),bytes=Buffer.byteLength(JSON.stringify(projected));
-        if(evidenceBytes+bytes>this.options.inputBytes)continue;
+        let projected=project(source,this.getLocale());
+        // Jargon inference samples genuine excerpts; the candidate still
+        // retains every durable source ID. Never cite a fabricated phrase.
+        if(jsonEstimate([projected])>Math.floor(limits.sourceTokens/2)) {
+          const at=projected.text.indexOf(candidate.term);
+          if(at<0)continue;
+          projected={...projected,text:projected.text.slice(Math.max(0,at-256),at+candidate.term.length+256),sourcePartial:true};
+        }
+        const bytes=jsonEstimate(projected);
+        if(evidenceBytes+bytes>Math.floor(limits.sourceTokens/2))continue;
         evidence.unshift(projected);evidenceBytes+=bytes;
       }
       if(!evidence.length)fail('COMPANION_LEARNING_SOURCE_TOO_LARGE');
@@ -432,9 +539,40 @@ export class CompanionLearning {
     }
     return {expressions,jargon,jargonCandidates:[...pending.values()]};
   }
-  async extract(id,profile,messages,state,{locale,expected,signal,scope='facts'}) {
-    const memory=await this.memoryFor(id), candidates=await memory.query({limit:this.options.memoryCandidates,maxBytes:this.options.memoryBytes});
-    const associated=await this.recall(id,messages,{signal,limit:this.options.memoryCandidates});
+  async extract(id,profile,messages,state,{locale,expected,signal,scope='facts',limits}) {
+    const groups=learningSourceGroups(messages,limits.sourceTokens);
+    if(groups.length===1&&!groups[0][0]?.sourcePartial)return this.extractBatch(id,profile,messages,state,{locale,expected,signal,scope,limits});
+    let merged;
+    const canonical=new Map(messages.map(message=>[message.id,message]));
+    for(const group of groups) {
+      const data=await this.extractBatch(id,profile,group,state,{locale,expected,signal,scope,limits});
+      // The exact quote was checked against the supplied excerpt. Persist
+      // canonical full evidence, never the excerpt as if it were full text.
+      for(const key of ['memories','events'])for(const operation of data.operations[key])for(const evidence of operation.evidence??[]) {
+        evidence.text=safeText(canonical.get(evidence.sourceId).text,196608);
+      }
+      if(!merged)merged={...data,raw:null,providedEntries:null};
+      else {
+        for(const key of Object.keys(merged.operations))merged.operations[key]=[...new Map([...merged.operations[key],...data.operations[key]].map(item=>[fingerprint(item),item])).values()];
+        merged.records=[...new Map([...merged.records,...data.records].map(record=>[record.recordId,record])).values()];
+      }
+    }
+    // Contradictory revisions within a single source need a later coherent
+    // extraction; do not commit only the first half of a contradictory batch.
+    const revisions=new Map();
+    for(const operation of merged.operations.memories)if(operation.action==='revise') {
+      const key=operation.recordId,old=revisions.get(key);
+      if(old&&old!==operation.text)fail('COMPANION_INVALID_LEARNING');
+      revisions.set(key,operation.text);
+    }
+    return merged;
+  }
+  async extractBatch(id,profile,messages,state,{locale,expected,signal,scope='facts',limits}) {
+    const memory=scope==='facts'?await this.memoryFor(id):null;
+    const candidates=memory?await memory.query({limit:this.options.memoryCandidates,maxBytes:this.options.memoryBytes}):{};
+    // Reuse deterministic retrieval and semantic index matches, not an extra
+    // model selection call for every background extraction.
+    const associated=memory?await this.recall(id,messages,{signal,limit:this.options.memoryCandidates,semanticSelection:false}):{items:[]};
     const unique=new Map([...associated.items,...(candidates.items ?? candidates.records ?? [])].map(record=>[record.recordId,record]));
     const records=[];let candidateBytes=0;
     for(const record of unique.values()) {
@@ -449,12 +587,53 @@ export class CompanionLearning {
       for(const entry of entries[category])if(!await this.hasExcludedSources(id,entry.sourceIds,state))valid.push(entry);
       entries[category]=valid;
     }
-    const events=await this.activeEvents(id,{signal,includeClosed:true});
-    const raw=await this.generate(profile,dialoguePrompts[locale].learning+'\n'+learningProtocols[locale].learning+'\n'+maiBotLearningCopy[locale].maintenance+'\n'+learningProtocols[locale].events+'\n'+learningProtocols[locale].evidence,
-      {messages,existing:{...entries,events,summary:state.summary || ''},suppliedMemories:records.map(record=>({recordId:record.recordId,revisionId:record.revisionId,kind:record.kind,text:record.payload?.text,sourceIds:record.sourceRefs,
-        state:record.state,assertion:record.assertion,validFrom:record.validFrom,validUntil:record.validUntil}))},{signal});
+    const events=scope==='facts'?await this.activeEvents(id,{signal,includeClosed:true}):[];
+    const instruction=locale==='en'
+      ? 'Return complete JSON directly, without analysis. Copy sourceIds and evidence.sourceId exactly from messages[].id; never use array indices or attachment IDs. Excerpts marked sourcePartial are portions of the same real message. Use only directly supported claims; keep arrays concise.'
+      : '直接输出完整JSON，不输出分析。sourceIds与evidence.sourceId必须逐字复制messages[].id，不能用序号或附件ID。sourcePartial标记的是同一条真实消息的原文片段。只保留证据直接支持的有价值内容，各数组精简。';
+    const scopeInstruction=scope==='language'?(locale==='en'?'Maintain expressions and jargon only; return other arrays empty.':'只维护表达和黑话，其他数组返回空。'):'';
+    const system=dialoguePrompts[locale].learning+'\n'+learningProtocols[locale].learning+'\n'+maiBotLearningCopy[locale].maintenance+'\n'+learningProtocols[locale].events+'\n'+learningProtocols[locale].evidence+'\n'+instruction+'\n'+scopeInstruction;
+    const providedEntries=Object.fromEntries(Object.keys(entries).map(key=>[key,[]])),providedEvents=[],providedRecords=[];
+    const input={messages,existing:{...providedEntries,events:providedEvents,summary:''},suppliedMemories:[]};
+    if(learningCost(system,input)>limits.inputTokens)fail('COMPANION_LEARNING_INPUT_BUDGET');
+    const include=(list,item)=>{
+      list.push(item);if(learningCost(system,input)>limits.inputTokens){list.pop();return false;}return true;
+    };
+    // Candidates are already ordered by association then recency. Omitted
+    // context is not deleted: validation uses only supplied targets, while
+    // applying operations uses the full existing state.
+    for(const record of records) {
+      const value={recordId:record.recordId,revisionId:record.revisionId,kind:record.kind,text:record.payload?.text,sourceIds:record.sourceRefs,
+        state:record.state,assertion:record.assertion,validFrom:record.validFrom,validUntil:record.validUntil};
+      if(include(input.suppliedMemories,value))providedRecords.push(record);
+    }
+    for(const category of Object.keys(entries)) {
+      if(scope==='language'&&category==='impressions')continue;
+      for(const entry of entries[category])include(providedEntries[category],entry);
+    }
+    for(const event of events)include(providedEvents,event);
+    input.existing.summary=state.summary||'';
+    if(learningCost(system,input)>limits.inputTokens)input.existing.summary='';
+    const raw=await this.budgetedGenerate(profile,system,input,{signal},scope,limits);
     await this.guard(id,expected,signal);
-    return {memory,records,entries,events,raw,operations:parseLearning(raw,messages,entries,records,events,scope)};
+    return {memory,records,entries,events,raw,providedEntries,providedRecords,providedEvents,
+      operations:parseLearning(raw,messages,providedEntries,providedRecords,providedEvents,scope)};
+  }
+  async languageBatch(id,profile,messages,state,{locale,expected,signal,limits,reused}) {
+    const groups=learningSourceGroups(messages,limits.sourceTokens);
+    let current=state,learned;
+    for(const group of groups) {
+      const data=groups.length===1&&reused?.raw?reused:await this.extractBatch(id,profile,group,current,{locale,expected,signal,scope:'language',limits});
+      const entries=existingEntries(current);
+      const operations=parseLearning(data.raw,group,data.providedEntries,data.providedRecords,data.providedEvents,'language');
+      const language=await this.learnLanguage(profile,group,entries,current,operations,{locale,expected,signal,limits});
+      const expressions=applyEntries(entries.expressions,language.expressions,'expressions');
+      const changed=new Set(language.expressions.filter(item=>item.action!=='remove').map(item=>item.targetId??entryId('expressions',item)));
+      learned={expressions:expressions.map(entry=>changed.has(entry.id)?{...entry,personaRevision:profile.personaRevision??1}:entry),
+        jargon:applyEntries(entries.jargon,language.jargon,'jargon'),jargonCandidates:language.jargonCandidates};
+      current={...current,...learned};
+    }
+    return learned;
   }
   async activeEvents(id,{signal,includeClosed=false}={}) {
     checkSignal(signal);
@@ -467,15 +646,22 @@ export class CompanionLearning {
     await this.guard(id,expected,signal);
     return events;
   }
-  async summarize(profile,messages,state,{locale,signal,attempt=0,pressure=false}) {
+  async summarize(profile,messages,state,{locale,signal,attempt=0,pressure=false,sourceRetry=false,limits}) {
     const concise=locale==='en'
       ? 'Produce complete JSON directly, without analysis or Markdown. Merge related points, use only necessary source IDs and quote only when indispensable. Aim for 6–12 short entries in total and roughly 900 tokens of JSON. Preserve concrete facts, corrections and open commitments; finish every array.'
       : '直接输出完整JSON，不输出分析或Markdown。合并相关要点，每项只列必要来源，非关键不逐字引用。目标总共6–12条短项、约900 tokens的JSON；保留具体事实、纠正、未完成约定，务必闭合全部数组。';
     const retry=attempt?(locale==='en'?'\nRetry: prioritize essential details and finish the object.':'\n重试：优先核心细节，完整结束JSON对象。'):'';
-    const input={summary:state.summaryState?'':state.summary || '',summaryState:state.summaryState ?? null,messages};
-    const raw=await this.generate(profile,dialoguePrompts[locale].summary+'\n'+learningProtocols[locale].summary+'\n'+concise+retry,
-      input,{signal,kind:'conversation-summary',summaryAttempt:attempt});
-    const result=structuredSummary(raw,messages,state.summaryState,this.options.summaryBytes,state.summary);
+    let input={summary:state.summaryState?'':state.summary || '',summaryState:state.summaryState ?? null,messages};
+    const aliases=new Map(),reverse=new Map();
+    if(sourceRetry) {
+      const alias=id=>{if(!reverse.has(id)){const key='@source:'+String(reverse.size+1);reverse.set(id,key);aliases.set(key,id);}return reverse.get(id);};
+      input={...input,messages:messages.map(message=>({...message,id:alias(message.id)})),
+        summaryState:state.summaryState?Object.fromEntries(summaryFields.map(field=>[field,(state.summaryState[field]??[]).map(entry=>({...entry,sourceIds:(entry.sourceIds??[]).map(alias)}))])):null};
+    }
+    const mapping=locale==='en'?' Copy IDs exactly from messages[].id or summaryState entries’ sourceIds. Never use row numbers or attachment IDs.':' 逐字复制messages[].id或summaryState条目的sourceIds，禁止使用消息序号或附件ID。';
+    const raw=await this.budgetedGenerate(profile,dialoguePrompts[locale].summary+'\n'+learningProtocols[locale].summary+'\n'+concise+retry+mapping,
+      input,{signal,kind:'conversation-summary',summaryAttempt:attempt},'summary',limits);
+    const result=structuredSummary(raw,messages,state.summaryState,this.options.summaryBytes,state.summary,aliases);
     if(pressure&&(!result.summary||jsonEstimate({summary:'',summaryState:result.summaryState,messages:[]})>=jsonEstimate(input)))
       fail('COMPANION_CONTEXT_COMPACTION_STALLED');
     return result;
@@ -486,22 +672,38 @@ export class CompanionLearning {
   async summarizePrefix(id,profile,page,after,count,state,previous,{locale,signal,maxContextTokens}) {
     const prefix=async n=>n===page.messages.length?page:await this.store.listMessages(id,{after,limit:n});
     let selected=await prefix(count),messages=activeMessages(selected.messages,state,locale,this.getStickers());
-    const key=fingerprint([profile.model,maxContextTokens,revision(state),after,previous.summaryState??previous.summary,messages]);
+    const limits=await this.limits(profile,'summary',signal);
+    while(selected.messages.length>1&&jsonEstimate(messages)>limits.sourceTokens) {
+      selected=await prefix(Math.max(1,Math.floor(selected.messages.length/2)));
+      messages=activeMessages(selected.messages,state,locale,this.getStickers());
+    }
+    const key=fingerprint([profile.model,maxContextTokens,revision(state),after,previous.summaryState??previous.summary]);
     const cached=this.summaryFailures.get(id);
     if(cached?.key===key&&cached.until>Date.now())fail('COMPANION_SUMMARY_RETRY_LATER');
-    const retryable=new Set(['COMPANION_MODEL_MAX_TOKENS','COMPANION_CONTEXT_WINDOW_EXCEEDED','COMPANION_INVALID_LEARNING','COMPANION_LEARNING_STATE_LIMIT','COMPANION_CONTEXT_COMPACTION_STALLED']);
+    const retryable=new Set([...learningBudgetErrors,'COMPANION_INVALID_LEARNING','COMPANION_LEARNING_STATE_LIMIT','COMPANION_CONTEXT_COMPACTION_STALLED','COMPANION_LEARNING_SOURCE_REQUIRED','COMPANION_LEARNING_SOURCE_TOO_LARGE']);
+    let sourceRetry=false;
     for(let attempt=0;attempt<2;attempt++) {
       checkSignal(signal);
       try {
-        const summary=messages.length?await this.summarize(profile,messages,previous,{locale,signal,attempt,pressure:!!maxContextTokens})
-          :{summary:previous.summary||'',summaryState:previous.summaryState??null};
+        let summary={summary:previous.summary||'',summaryState:previous.summaryState??null};
+        const sourceLimit=attempt?Math.max(Math.min(512,limits.sourceTokens),Math.floor(limits.sourceTokens/2)):limits.sourceTokens;
+        if(messages.length) {
+          const groups=learningSourceGroups(messages,sourceLimit);
+          for(const group of groups) {
+            await this.guard(id,revision(state),signal,profile.settings.memoryEnabled);
+            summary=await this.summarize(profile,group,summary,{locale,signal,attempt,sourceRetry,limits,pressure:false});
+          }
+          const input={summary:previous.summaryState?'':previous.summary||'',summaryState:previous.summaryState??null,messages};
+          if(maxContextTokens&&(!summary.summary||jsonEstimate({summary:'',summaryState:summary.summaryState,messages:[]})>=jsonEstimate(input)))fail('COMPANION_CONTEXT_COMPACTION_STALLED');
+        }
         this.summaryFailures.delete(id);
         return {page:selected,summary};
       } catch(error) {
         checkSignal(signal);
         if(!retryable.has(error.code))throw error;
         if(attempt===1){this.summaryFailures.set(id,{key,until:Date.now()+60000});throw error;}
-        if(selected.messages.length>1)selected=await prefix(Math.max(1,Math.floor(selected.messages.length/2)));
+        sourceRetry=error.code==='COMPANION_LEARNING_SOURCE_REQUIRED';
+        if(!sourceRetry&&selected.messages.length>1)selected=await prefix(Math.max(1,Math.floor(selected.messages.length/2)));
         messages=activeMessages(selected.messages,state,locale,this.getStickers());
       }
     }
@@ -514,17 +716,20 @@ export class CompanionLearning {
     if(!profile.model)return {...result,skipped:'model_required'};
     const locale=this.getLocale()==='en'?'en':'zh',extracted=new Map();
     let languageError;
+    result.learningFailures={};
     try {
       // Facts have their own cursor: an expression parser failure must not
       // discard a valid fact or prevent later messages from being remembered.
       for(let batch=0;learn&&batch<this.options.maxBatches;batch++) {
-        const state=await this.guard(id,expected,signal),after=baselineCursor(state,state.factLearningCursor ?? state.learningCursor),page=await this.page(id,after);
-        if(!page.messages.length)break;
-        const messages=activeMessages(page.messages,state,this.getLocale(),this.getStickers()),users=messages.filter(message=>message.role==='user'&&message.text.trim());
-        if(users.length&&users.length<this.options.factLearningUserMessages&&!force&&!page.hasMore)break;
-        if(users.length) {
-          const data=await this.extract(id,profile,messages,state,{locale,expected,signal});
-          extracted.set(after+'|'+page.nextAfter,data);
+        const state=await this.guard(id,expected,signal),after=baselineCursor(state,state.factLearningCursor??state.learningCursor);
+        const prepared=await this.prepareLearningBatch(id,profile,state,after,'facts',{locale,expected,signal,force},
+          (messages,limits)=>this.extract(id,profile,messages,state,{locale,expected,signal,limits}));
+        if(prepared.blocked){result.learningFailures.facts={code:prepared.code,retryAt:prepared.retryAt};break;}
+        if(prepared.waiting)break;
+        const {page,messages,data}=prepared;
+        let learnedPatch={};
+        if(data) {
+          if(data.raw)extracted.set(after+'|'+page.nextAfter,data);
           const {memory,records,entries,events,operations}=data;
           const impressions=applyEntries(entries.impressions,operations.impressions,'impressions').map(entry=>({
             ...entry,assertion:'companion_impression',updatedAt:messages.filter(message=>entry.sourceIds.includes(message.id)).at(-1)?.createdAt ?? entry.updatedAt ?? null}));
@@ -584,37 +789,32 @@ export class CompanionLearning {
             }
             if(saved && operation.action!=='remove')event.memoryRecordId=saved.recordId;
           }
-          await this.guard(id,expected,signal);
-          await this.store.updateState(id,learned);result.learned=true;
+          learnedPatch=learned;
         }
-        await this.guard(id,expected,signal);
         const last=page.messages.at(-1);
-        await this.store.updateState(id,{factLearningCursor:page.nextAfter,factsThroughMessageId:last.id});
+        await this.commitLearningPage(id,expected,signal,'facts',{...learnedPatch,factLearningCursor:page.nextAfter,factsThroughMessageId:last.id});
+        if(data)result.learned=true;
         result.factsThrough=last.id;
         if(!page.hasMore)break;
         if(batch===this.options.maxBatches-1)result.hasMore=true;
       }
       try {
         for(let batch=0;learn&&batch<this.options.maxBatches;batch++) {
-          const state=await this.guard(id,expected,signal),after=baselineCursor(state,state.learningCursor),page=await this.page(id,after);
-          if(!page.messages.length)break;
-          const messages=activeMessages(page.messages,state,this.getLocale(),this.getStickers()),users=messages.filter(message=>message.role==='user'&&message.text.trim());
-          if(users.length&&users.length<this.options.learningUserMessages&&!force&&!page.hasMore)break;
-          if(users.length) {
-            const data=extracted.get(after+'|'+page.nextAfter) ?? await this.extract(id,profile,messages,state,{locale,expected,signal,scope:'language'});
-            const entries=existingEntries(state),operations=parseLearning(data.raw,messages,entries,data.records,data.events,'language');
-            const language=await this.learnLanguage(profile,messages,entries,state,operations,{locale,expected,signal});
-            const expressions=applyEntries(entries.expressions,language.expressions,'expressions');
-            const changed=new Set(language.expressions.filter(item=>item.action!=='remove').map(item=>item.targetId ?? entryId('expressions',item)));
-            const learned={expressions:expressions.map(entry=>changed.has(entry.id)?{...entry,personaRevision:profile.personaRevision ?? 1}:entry),
-              jargon:applyEntries(entries.jargon,language.jargon,'jargon'),jargonCandidates:language.jargonCandidates};
-            if(Buffer.byteLength(JSON.stringify({...existingEntries(state),events:state.events ?? [],jargonCandidates:state.jargonCandidates ?? [],...learned}))>this.options.stateBytes)fail('COMPANION_LEARNING_STATE_LIMIT');
+          const state=await this.guard(id,expected,signal),after=baselineCursor(state,state.learningCursor);
+          const prepared=await this.prepareLearningBatch(id,profile,state,after,'language',{locale,expected,signal,force},
+            (messages,limits,page)=>this.languageBatch(id,profile,messages,state,{locale,expected,signal,limits,reused:extracted.get(after+'|'+page.nextAfter)}));
+          if(prepared.blocked){
+            result.learningFailures.language={code:prepared.code,retryAt:prepared.retryAt};
             await this.guard(id,expected,signal);
-            await this.store.updateState(id,learned);result.learned=true;
+            await this.store.updateState(id,{languageLearningStatus:{status:'failed',code:prepared.code}});
+            break;
           }
-          await this.guard(id,expected,signal);
+          if(prepared.waiting)break;
+          const {page,data:learned}=prepared;
+          if(learned&&Buffer.byteLength(JSON.stringify({...existingEntries(state),events:state.events??[],jargonCandidates:state.jargonCandidates??[],...learned}))>this.options.stateBytes)fail('COMPANION_LEARNING_STATE_LIMIT');
           const last=page.messages.at(-1);
-          await this.store.updateState(id,{learningCursor:page.nextAfter,learnedThroughMessageId:last.id,languageLearningStatus:{status:'ready',through:last.id}});
+          await this.commitLearningPage(id,expected,signal,'language',{...(learned??{}),learningCursor:page.nextAfter,learnedThroughMessageId:last.id,languageLearningStatus:{status:'ready',through:last.id}});
+          if(learned)result.learned=true;
           result.processedThrough=last.id;
           if(!page.hasMore)break;
           if(batch===this.options.maxBatches-1)result.hasMore=true;
@@ -687,7 +887,7 @@ export class CompanionLearning {
       foregroundBatches++;
     }
   }
-  async recall(id,messages,{signal,limit=this.options.recallLimit,query,from,to}={}) {
+  async recall(id,messages,{signal,limit=this.options.recallLimit,query,from,to,semanticSelection=this.options.semanticRecall}={}) {
     checkSignal(signal);
     if(!Number.isInteger(limit)||limit<1||limit>100)fail('COMPANION_INVALID_INPUT');
     if(query !== undefined) {
@@ -717,7 +917,7 @@ export class CompanionLearning {
       }
     }
     let plan={terms:[],kinds:[]};
-    if(query && this.options.semanticRecall && (recent.total ?? records.size)) {
+    if(query && semanticSelection && (recent.total ?? records.size)) {
       if(!profile.model)fail('COMPANION_MODEL_REQUIRED');
       await this.guard(id,expected,signal);
       const raw=await this.generate(profile,learningProtocols[this.getLocale()==='en'?'en':'zh'].query,
@@ -763,7 +963,7 @@ export class CompanionLearning {
       await this.guard(id,expected,signal);
       return current;
     };
-    if(this.options.semanticRecall&&candidates.length) {
+    if(semanticSelection&&candidates.length) {
       if(!profile.model)fail('COMPANION_MODEL_REQUIRED');
       const supplied=new Map(),inputRecords=[];let bytes=2;
       const ordered=[...new Map([...semanticMatches,...matched,...candidates.filter(record=>plan.kinds.includes(record.kind)),...candidates]
