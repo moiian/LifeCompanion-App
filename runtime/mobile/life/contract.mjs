@@ -335,7 +335,7 @@ export function lifeQuery(state,input,epoch) {
       goal_count:d.goals.length,constraint_count:d.constraints.length}:null};
   }
   if(input.section==='plan')return {plan:p?{revision:p.revision,sample:p.sample,title:p.title,zone:p.zone,start_date:p.start_date,end_date:p.end_date,
-    goals:page(p.goals).map(({id,title})=>({id,title})),tasks:page(p.tasks).map(({id,goal_id,title,repeat,weekdays,date,time_window,completion})=>({id,goal_id,title,repeat,weekdays,date,time_window,completion})),
+    goals:page(p.goals).map(({id,title})=>({id,title})),tasks:page(p.tasks).map(({id,goal_id,title,repeat,weekdays,date,time_window,completion,target,enabled})=>({id,goal_id,title,repeat,weekdays,date,time_window,completion,target:target??1,enabled:enabled??true})),
     goal_count:p.goals.length,task_count:p.tasks.length}:null};
   const day=p?dayAt(epoch,p.zone):null;
   if(input.section==='today'){
