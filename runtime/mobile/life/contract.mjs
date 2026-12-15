@@ -5,30 +5,30 @@ export const EXPIRY_MS=300000;
 export function lifeError(code='LIFE_INVALID_DOCUMENT') { return Object.assign(new Error(code),{code}); }
 const fail=code=>{throw lifeError(code);};
 const invalid=()=>fail();
-function shape(o,required,optional=[]) {
+export function shape(o,required,optional=[]) {
   if(!o||typeof o!=='object'||Array.isArray(o)||Object.keys(o).some(k=>![...required,...optional].includes(k))
     ||required.some(k=>!Object.hasOwn(o,k)))invalid();
 }
-function list(x,max){if(!Array.isArray(x)||x.length>max)invalid();return x;}
-function str(x,max,empty=false) {
+export function list(x,max){if(!Array.isArray(x)||x.length>max)invalid();return x;}
+export function str(x,max,empty=false) {
   if(typeof x!=='string'||x.length>max||(!empty&&!x.trim())||/[\x00-\x08\x0b-\x1f\x7f]/.test(x))invalid();
   return x.trim();
 }
-function id(x){if(typeof x!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(x))invalid();return x;}
-function int(x,min,max){if(!Number.isSafeInteger(x)||x<min||x>max)invalid();return x;}
-function bool(x){if(typeof x!=='boolean')invalid();return x;}
-function date(x) {
+export function id(x){if(typeof x!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(x))invalid();return x;}
+export function int(x,min,max){if(!Number.isSafeInteger(x)||x<min||x>max)invalid();return x;}
+export function bool(x){if(typeof x!=='boolean')invalid();return x;}
+export function date(x) {
   if(typeof x!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(x)||!Number.isFinite(Date.parse(x+'T00:00:00Z'))
     ||new Date(x+'T00:00:00Z').toISOString().slice(0,10)!==x)invalid();return x;
 }
-function timestamp(x){if(typeof x!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(x)||!Number.isFinite(Date.parse(x)))invalid();return new Date(x).toISOString();}
+export function timestamp(x){if(typeof x!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(x)||!Number.isFinite(Date.parse(x)))invalid();return new Date(x).toISOString();}
 function time(x){if(typeof x!=='string'||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(x))invalid();return x;}
-function zone(x){if(typeof x!=='string'||x.length>80||!/^[A-Za-z0-9_+/-]+$/.test(x))invalid();try{new Intl.DateTimeFormat('en',{timeZone:x});}catch{invalid();}return x;}
+export function zone(x){if(typeof x!=='string'||x.length>80||!/^[A-Za-z0-9_+/-]+$/.test(x))invalid();try{new Intl.DateTimeFormat('en',{timeZone:x});}catch{invalid();}return x;}
 const unique=rows=>{if(new Set(rows.map(r=>r.id)).size!==rows.length)invalid();return rows;};
-const rev=x=>int(x,1,Number.MAX_SAFE_INTEGER);
+export const rev=x=>int(x,1,Number.MAX_SAFE_INTEGER);
 export function normalizePlan(o) {
   shape(o,['schema_version','plan_id','revision','requirements_revision','sample','title','zone','start_date','end_date','goals','tasks']);
-  if(o.schema_version!==1||o.plan_id!=='life')invalid();
+  if(![1,2].includes(o.schema_version)||o.plan_id!=='life')invalid();
   const start_date=date(o.start_date),end_date=date(o.end_date);
   if(end_date<start_date||Date.parse(end_date)-Date.parse(start_date)>365*86400000)invalid();
   const sample=bool(o.sample);
@@ -37,7 +37,7 @@ export function normalizePlan(o) {
     return {id:id(g.id),title:str(g.title,120),description:str(g.description,1200,true)};
   }));
   const tasks=unique(list(o.tasks,64).map(t=>{
-    shape(t,['id','goal_id','title','description','completion','repeat','points'],['weekdays','date','time_window']);
+    shape(t,['id','goal_id','title','description','completion','repeat','points',...(o.schema_version===2?['icon','category','target','enabled']:[])],['weekdays','date','time_window']);
     const task={id:id(t.id),goal_id:id(t.goal_id),title:str(t.title,120),description:str(t.description,1200,true),
       completion:str(t.completion,500),repeat:t.repeat,points:int(t.points,0,1000)};
     if(!goals.some(g=>g.id===task.goal_id)||(!sample&&task.id.startsWith('demo_')))invalid();
@@ -52,9 +52,10 @@ export function normalizePlan(o) {
       shape(t.time_window,['start','end']);const start=time(t.time_window.start),end=time(t.time_window.end);
       if(start>=end)invalid();task.time_window={start,end};
     }
+    if(o.schema_version===2)Object.assign(task,{icon:id(t.icon),category:id(t.category),target:int(t.target,1,99),enabled:bool(t.enabled)});
     return task;
   }));
-  return {schema_version:1,plan_id:'life',revision:rev(o.revision),requirements_revision:rev(o.requirements_revision),
+  return {schema_version:o.schema_version,plan_id:'life',revision:rev(o.revision),requirements_revision:rev(o.requirements_revision),
     sample,title:str(o.title,160),zone:zone(o.zone),start_date,end_date,goals,tasks};
 }
 export function normalizeRequirements(o) {
@@ -71,9 +72,9 @@ export function dayAt(epoch,zoneName) {
 export function tasksOn(plan,day) {
   if(!plan||day<plan.start_date||day>plan.end_date)return [];
   const weekday=(new Date(day+'T00:00:00Z').getUTCDay()+6)%7+1;
-  return plan.tasks.filter(t=>t.repeat==='daily'||t.repeat==='once'&&t.date===day||t.repeat==='weekly'&&t.weekdays.includes(weekday));
+  return plan.tasks.filter(t=>t.enabled!==false&&(t.repeat==='daily'||t.repeat==='once'&&t.date===day||t.repeat==='weekly'&&t.weekdays.includes(weekday)));
 }
-export function initialState(){return {version:1,plan:null,events:[],settings:{companion_ids:[],enabled:false},batches:[],requirements:null,rewards:[],redemptions:[]};}
+export function initialState(){return {version:1,plan:null,events:[],settings:{companion_ids:[],enabled:false},batches:[],requirements:null,rewards:[],redemptions:[],refunds:[],sync:{},preferences:{layout:'grid',sound:true,haptic:true,animation:true}};}
 export function applyPlan(state,input) {
   const next=normalizePlan(input),old=state.plan;
   if(old) {
@@ -85,7 +86,12 @@ export function applyPlan(state,input) {
     if(next.zone!==old.zone)fail('LIFE_ZONE_CONFLICT');
     if(old.sample!==next.sample&&next.tasks.some(t=>old.tasks.some(o=>o.id===t.id)))fail('LIFE_SAMPLE_ID_CONFLICT');
   }
-  if(old&&old.sample!==next.sample)for(const b of state.batches)if(['pending','claimed','sent'].includes(b.status))b.status='suppressed';
+  if(next.tasks.some(t=>state.events.some(e=>e.task_id===t.id&&e.sample!==next.sample)))fail('LIFE_SAMPLE_ID_CONFLICT');
+  if(old)for(const b of state.batches)if(['pending','claimed','sent'].includes(b.status)&&(
+    old.sample!==next.sample||b.event_ids.some(key=>{
+      const event=state.events.find(e=>e.event_id===key);
+      return event&&!next.tasks.some(t=>t.id===event.task_id&&t.enabled!==false);
+    })))b.status='suppressed';
   state.plan=next;return true;
 }
 export function activeCompletions(events) {
@@ -134,7 +140,7 @@ export function batchFacts(state,b,epoch) {
 export function applyAction(state,input,epoch,batchId) {
   shape(input,['event_id','instance_id','revision','type']);
   const event_id=id(input.event_id),revision=rev(input.revision),type=input.type;
-  if(!['complete','undo'].includes(type)||typeof input.instance_id!=='string'||input.instance_id.length>80)invalid();
+  if(!['complete','undo'].includes(type)||typeof input.instance_id!=='string'||input.instance_id.length>96)invalid();
   const prior=state.events.find(e=>e.event_id===event_id);
   if(prior){
     if(prior.instance_id!==input.instance_id||prior.revision!==revision||prior.type!==type)fail('LIFE_EVENT_CONFLICT');
@@ -142,14 +148,21 @@ export function applyAction(state,input,epoch,batchId) {
   }
   const plan=state.plan;if(!plan||revision!==plan.revision)fail('LIFE_STALE_PLAN');
   const day=dayAt(epoch,plan.zone),instance_id=input.instance_id,parts=instance_id.split('@');
-  if(parts.length!==2||parts[1]!==day)fail('LIFE_STALE_DAY');
+  if(parts.length!==2||parts[1].split('#')[0]!==day)fail('LIFE_STALE_DAY');
   const task_id=id(parts[0]),task=tasksOn(plan,day).find(t=>t.id===task_id);
+  if(!validInstance(instance_id,task_id,day,plan.schema_version===2||type==='undo'))invalid();
   const active=activeCompletions(state.events).get(instance_id);
   if(type==='complete'&&!task)fail('LIFE_TASK_NOT_FOUND');
+  if(type==='complete'&&plan.schema_version===2&&!active){
+    if([...activeCompletions(state.events).values()].filter(e=>e.sample===plan.sample&&e.task_id===task_id&&e.day===day).length>=(task.target??1))fail('LIFE_TASK_FULL');
+    if(instance_id!==nextInstance(state,task_id,day))fail('LIFE_EVENT_CONFLICT');
+  }
   if(type==='undo'&&!active||type==='complete'&&active)return {changed:false,event:null};
   if(state.events.length>=MAX_EVENTS)fail('LIFE_HISTORY_FULL');
   const base=type==='complete'?{title:task.title,points:task.points,sample:plan.sample}:{title:active.title,points:-active.points,sample:active.sample};
-  const event={event_id,instance_id,task_id,day,type,revision,at:new Date(epoch).toISOString(),...base};
+  const event={event_id,instance_id,task_id,day,type,revision,at:new Date(epoch).toISOString(),...base,
+    ...(type==='complete'&&plan.schema_version===2?{icon:task.icon}:type==='undo'&&active.icon?{icon:active.icon}:{}),
+    ...(type==='undo'&&(plan.schema_version===2||instance_id.includes('#'))?{undo_of:active.event_id}:{})};
   state.events.push(event);
   if(type==='complete')batchAdd(state,event,epoch,batchId);
   else {
@@ -163,11 +176,55 @@ export function applyAction(state,input,epoch,batchId) {
   return {changed:true,event};
 }
 
+export function validInstance(value,task,day,v2){
+  const base=task+'@'+day;
+  if(value===base)return true;
+  if(!v2||typeof value!=='string'||!value.startsWith(base+'#'))return false;
+  const slot=value.slice(base.length+1);
+  return /^[1-9][0-9]{0,4}$/.test(slot)&&Number(slot)>=2&&Number(slot)<=MAX_EVENTS+1;
+}
+export function nextInstance(state,task,day){
+  const base=task+'@'+day;
+  let max=0;
+  for(const e of state.events)if(e.task_id===task&&e.day===day){
+    const n=e.instance_id===base?1:Number(e.instance_id.split('#')[1]);
+    if(Number.isSafeInteger(n))max=Math.max(max,n);
+  }
+  return max?base+'#'+(max+1):base;
+}
+// Product endpoint: caller gives task/date, not a fabricated occurrence.
+// The generated occurrence is fixed by its durable event receipt.
+export function applyCheckIn(state,input,epoch,batchId){
+  shape(input,['event_id','task_id','day','revision','type'],['target_event_id']);
+  const key=id(input.event_id),task=id(input.task_id),day=date(input.day),revision=rev(input.revision);
+  if(!['complete','undo'].includes(input.type)||input.type==='complete'&&Object.hasOwn(input,'target_event_id'))invalid();
+  const prior=state.events.find(e=>e.event_id===key);
+  if(prior){
+    if(prior.task_id!==task||prior.day!==day||prior.revision!==revision||prior.type!==input.type||
+      input.target_event_id&&prior.undo_of!==input.target_event_id&&!(
+        !prior.undo_of&&state.events.slice(0,state.events.indexOf(prior)).findLast(e=>e.instance_id===prior.instance_id)?.event_id===input.target_event_id))fail('LIFE_EVENT_CONFLICT');
+    return {changed:false,event:prior};
+  }
+  const p=state.plan;if(!p||p.revision!==revision)fail('LIFE_STALE_PLAN');
+  if(dayAt(epoch,p.zone)!==day)fail('LIFE_STALE_DAY');
+  let instance;
+  if(input.type==='undo'){
+    const active=[...activeCompletions(state.events).values()].filter(e=>e.sample===p.sample&&e.task_id===task&&e.day===day);
+    const chosen=input.target_event_id?active.find(e=>e.event_id===id(input.target_event_id)):active.at(-1);
+    if(!chosen)return {changed:false,event:null};
+    instance=chosen.instance_id;
+  }else{
+    const t=tasksOn(p,day).find(t=>t.id===task);if(!t)fail('LIFE_TASK_NOT_FOUND');
+    if([...activeCompletions(state.events).values()].filter(e=>e.sample===p.sample&&e.task_id===task&&e.day===day).length>=(t.target??1))return {changed:false,event:null};
+    instance=p.schema_version===2?nextInstance(state,task,day):task+'@'+day;
+  }
+  return applyAction(state,{event_id:key,instance_id:instance,revision,type:input.type},epoch,batchId);
+}
 // Rewards are local, user-defined and purely virtual receipts. No payment,
 // purchase, network or model action follows from redemption.
 export function rewardBalance(state,sample) {
   const earned=state.events.filter(e=>e.sample===sample).reduce((n,e)=>n+e.points,0);
-  return earned-(state.redemptions??[]).filter(r=>r.sample===sample).reduce((n,r)=>n+r.cost,0);
+  return earned-(state.redemptions??[]).filter(r=>r.sample===sample).reduce((n,r)=>n+r.cost,0)+(state.refunds??[]).filter(r=>r.sample===sample).reduce((n,r)=>n+r.cost,0);
 }
 export function applyReward(state,input,epoch) {
   if(!state.plan)fail('LIFE_TASK_NOT_FOUND');
@@ -237,24 +294,29 @@ export function lifeQuery(state,input,epoch) {
   const day=p?dayAt(epoch,p.zone):null;
   if(input.section==='today'){
     const rows=lifeView(state,epoch).rows.filter(r=>!r.archived);
-    return {sample,day,total:rows.length,done:rows.filter(r=>r.done).length,rows:page(rows).map(({id,title,done,completion})=>({id,title,done,completion}))};
+    return {sample,day,total:rows.length,done:rows.filter(r=>r.done).length,rows:page(rows).map(({id,title,done,completion,count,target})=>({id,title,done,completion,count,target}))};
   }
   if(input.section==='history')return {sample,events:page(state.events.filter(e=>e.sample===sample).reverse()).map(({title,day,type,at})=>({title,day,type,at}))};
   invalid();
 }
 export function lifeView(state,epoch) {
-  const p=state.plan,active=activeCompletions(state.events);
+  const p=state.plan,active=activeCompletions(state.events.filter(e=>e.sample===(p?.sample===true)));
   const day=p?dayAt(epoch,p.zone):null;
   const rows=tasksOn(p,day).map(t=>{
-    const instance_id=t.id+'@'+day,e=active.get(instance_id);
-    return {...t,instance_id,done:!!e,earned:e?.points??0,archived:false};
+    const instance_id=t.id+'@'+day,entries=[...active.values()].filter(e=>e.task_id===t.id&&e.day===day);
+    return {...t,icon:t.icon??'task',category:t.category??'general',target:t.target??1,enabled:true,instance_id,
+      count:entries.length,done:entries.length>=(t.target??1),earned:entries.reduce((n,e)=>n+e.points,0),active_event_ids:entries.map(e=>e.event_id),archived:false};
   });
-  for(const e of active.values())if(e.day===day&&!rows.some(r=>r.instance_id===e.instance_id)){
-    rows.push({id:e.task_id,title:e.title,description:'',completion:'',instance_id:e.instance_id,done:true,earned:e.points,points:e.points,archived:true});
+  for(const e of active.values())if(e.day===day&&!rows.some(r=>r.id===e.task_id)){
+    const entries=[...active.values()].filter(x=>x.day===day&&x.task_id===e.task_id);
+    rows.push({id:e.task_id,title:e.title,description:'',completion:'',icon:e.icon??'task',category:'general',target:1,enabled:false,
+      instance_id:e.task_id+'@'+day,count:entries.length,done:true,earned:entries.reduce((n,x)=>n+x.points,0),points:e.points,
+      active_event_ids:entries.map(x=>x.event_id),archived:true});
   }
   const sample=p?.sample===true,balance=rewardBalance(state,sample);
-  return {plan:p,day,rows,points:Math.max(0,balance),balance,history:state.events.slice(-100).reverse(),
+  return {plan:p,day,rows,points:Math.max(0,balance),balance,history:state.events.filter(e=>e.sample===sample).slice(-100).reverse(),
     rewards:(state.rewards??[]).filter(r=>r.sample===sample&&r.enabled),redemptions:(state.redemptions??[]).filter(r=>r.sample===sample).slice(-100).reverse(),
+    preferences:state.preferences??{layout:'grid',sound:true,haptic:true,animation:true},
     settings:normalizeSettings(state.settings),requirements:state.requirements,pending:state.batches.filter(b=>b.status==='pending').length,
     last_batch:state.batches.at(-1)?.status??null};
 }
@@ -262,7 +324,7 @@ export function feedbackDocument(state,revision) {
   const p=state.plan;if(!p)fail('LIFE_TASK_NOT_FOUND');
   const events=state.events.filter(e=>e.sample===p.sample);
   if(events.length>1000)fail('LIFE_FEEDBACK_TOO_LARGE');
-  return {schema_version:1,revision:rev(revision),sample:p.sample,plan_id:p.plan_id,plan_revision:p.revision,
+  return {schema_version:events.some(e=>e.instance_id.includes('#'))||p.schema_version===2?2:1,revision:rev(revision),sample:p.sample,plan_id:p.plan_id,plan_revision:p.revision,
     events:events.map(({event_id,instance_id,task_id,day,type,at,points})=>({event_id,instance_id,task_id,day,type,at,points}))};
 }
 
