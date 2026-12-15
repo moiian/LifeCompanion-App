@@ -85,7 +85,9 @@ fun NativeCheckInScreen() {
     val total = active.size
     val settings = view?.optJSONObject("settings")
     val profiles = view?.rows("companions").orEmpty()
-    val target = settings?.nullable("companion_id")
+    val selected = settings?.optJSONArray("companion_ids")?.let { a ->
+        (0 until a.length()).map { a.optString(it) }.filter { id -> profiles.any { it.optString("id") == id } }.toSet()
+    }.orEmpty()
     val hookReady = view?.optBoolean("hook_ready") == true
     val tabs = listOf(R.string.life_today, R.string.life_plan, R.string.life_history, R.string.life_rewards, R.string.life_sync)
 
@@ -261,16 +263,25 @@ fun NativeCheckInScreen() {
                 profiles.forEach { p ->
                     val id = p.getString("id")
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = target == id, onClick = { launchAction {
-                            view = local.settings(JSONObject().put("companion_id", id).put("enabled", false))
-                        } }, enabled = !busy)
-                        Text(p.optString("name"), Modifier.weight(1f))
+                        Checkbox(checked = id in selected, onCheckedChange = { checked -> launchAction {
+                            val next = if (checked) selected + id else selected - id
+                            view = local.settings(JSONObject().put("companion_ids", org.json.JSONArray(next.toList()))
+                                .put("enabled", settings?.optBoolean("enabled") == true && next.isNotEmpty()))
+                        } }, enabled = !busy, modifier = Modifier.testTag("life-notify-" + id))
+                        Column(Modifier.weight(1f)) {
+                            Text(p.optString("name"))
+                            if (!p.optBoolean("proactive")) Text(stringResource(R.string.life_notify_proactive_off),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.life_enable_encouragement), Modifier.weight(1f))
-                    Switch(checked = settings?.optBoolean("enabled") == true, enabled = !busy && hookReady && profiles.any { it.optString("id") == target && it.optBoolean("proactive") },
-                        onCheckedChange = { enabled -> launchAction { view = local.settings(JSONObject().put("companion_id", target ?: JSONObject.NULL).put("enabled", enabled)) } })
+                    Switch(checked = settings?.optBoolean("enabled") == true,
+                        enabled = !busy && (settings?.optBoolean("enabled") == true || hookReady && selected.isNotEmpty()),
+                        onCheckedChange = { enabled -> launchAction {
+                            view = local.settings(JSONObject().put("companion_ids", org.json.JSONArray(selected.toList())).put("enabled", enabled))
+                        } }, modifier = Modifier.testTag("life-notify-enabled"))
                 }
                 Text(stringResource(R.string.life_encouragement_hint), style = MaterialTheme.typography.bodySmall)
                 HorizontalDivider()

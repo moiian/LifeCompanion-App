@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { initialState,lifeError } from './contract.mjs';
+import { initialState,lifeError,normalizeSettings } from './contract.mjs';
 export class LifeStore {
   constructor(directory) {
     mkdirSync(directory,{recursive:true,mode:0o700});
@@ -19,6 +19,7 @@ export class LifeStore {
   read(){
     const s=JSON.parse(this.db.prepare('SELECT json FROM life_state WHERE id=1').get().json);
     if(s.version!==1||!Array.isArray(s.events)||!Array.isArray(s.batches))throw lifeError('LIFE_SCHEMA_UNSUPPORTED');
+    s.settings=normalizeSettings(s.settings);
     s.rewards??=[];s.redemptions??=[];
     if(!Array.isArray(s.rewards)||!Array.isArray(s.redemptions))throw lifeError('LIFE_SCHEMA_UNSUPPORTED');
     return s;

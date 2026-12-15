@@ -73,7 +73,7 @@ export function tasksOn(plan,day) {
   const weekday=(new Date(day+'T00:00:00Z').getUTCDay()+6)%7+1;
   return plan.tasks.filter(t=>t.repeat==='daily'||t.repeat==='once'&&t.date===day||t.repeat==='weekly'&&t.weekdays.includes(weekday));
 }
-export function initialState(){return {version:1,plan:null,events:[],settings:{companion_id:null,enabled:false},batches:[],requirements:null,rewards:[],redemptions:[]};}
+export function initialState(){return {version:1,plan:null,events:[],settings:{companion_ids:[],enabled:false},batches:[],requirements:null,rewards:[],redemptions:[]};}
 export function applyPlan(state,input) {
   const next=normalizePlan(input),old=state.plan;
   if(old) {
@@ -93,27 +93,39 @@ export function activeCompletions(events) {
   for(const e of events){if(e.type==='complete')active.set(e.instance_id,e);else active.delete(e.instance_id);}
   return active;
 }
-export function setSettings(state,input) {
-  shape(input,['companion_id','enabled']);
-  const companion_id=input.companion_id,enabled=bool(input.enabled);
-  if(companion_id!==null&&(typeof companion_id!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(companion_id)))invalid();
-  if(enabled&&!companion_id)invalid();
-  if(state.settings.companion_id!==companion_id||state.settings.enabled!==enabled){
-    for(const b of state.batches)if(['pending','claimed'].includes(b.status))b.status='suppressed';
+// Accept old local single-recipient settings on read, but write canonical arrays.
+export function normalizeSettings(input) {
+  if(input&&Object.hasOwn(input,'companion_id')){
+    shape(input,['companion_id','enabled']);
+    input={companion_ids:input.companion_id===null?[]:[input.companion_id],enabled:input.enabled};
   }
-  state.settings={companion_id,enabled};
+  shape(input,['companion_ids','enabled']);
+  const companion_ids=[...new Set(list(input.companion_ids,128).map(value=>{
+    if(typeof value!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(value))invalid();
+    return value;
+  }))];
+  return {companion_ids,enabled:bool(input.enabled)&&companion_ids.length>0};
+}
+export function setSettings(state,input) {
+  const next=normalizeSettings(input);
+  for(const b of state.batches)if(['pending','claimed','sent'].includes(b.status)
+    &&(!next.enabled||!next.companion_ids.includes(b.companion_id)))b.status='suppressed';
+  state.settings=next;
 }
 function batchAdd(state,event,epoch,batchId) {
-  if(!state.settings.enabled||!state.settings.companion_id)return;
-  const target=state.settings.companion_id;
-  let b=state.batches.find(x=>x.status==='pending'&&x.companion_id===target&&x.expires>epoch);
-  if(!b){b={id:batchId,companion_id:target,status:'pending',first:epoch,due:epoch+DEBOUNCE_MS,expires:epoch+EXPIRY_MS,event_ids:[]};state.batches.push(b);}
-  b.event_ids.push(event.event_id);
-  b.due=Math.min(b.first+MAX_DEBOUNCE_MS,epoch+DEBOUNCE_MS);
+  const settings=normalizeSettings(state.settings);
+  if(!settings.enabled)return;
+  for(const [index,target] of settings.companion_ids.entries()){
+    let b=state.batches.find(x=>x.status==='pending'&&x.companion_id===target&&x.expires>epoch&&epoch<x.first+MAX_DEBOUNCE_MS);
+    if(!b){b={id:batchId+':'+index,companion_id:target,status:'pending',first:epoch,due:epoch+DEBOUNCE_MS,expires:epoch+EXPIRY_MS,event_ids:[]};state.batches.push(b);}
+    b.event_ids.push(event.event_id);
+    b.due=Math.min(b.first+MAX_DEBOUNCE_MS,epoch+DEBOUNCE_MS);
+  }
 }
 export function batchFacts(state,b,epoch) {
+  const settings=normalizeSettings(state.settings);
   if(!b||!['pending','claimed','sent'].includes(b.status)||epoch>=b.expires
-    ||!state.settings.enabled||state.settings.companion_id!==b.companion_id)return [];
+    ||!settings.enabled||!settings.companion_ids.includes(b.companion_id))return [];
   const active=activeCompletions(state.events),events=new Map([...active.values()].map(e=>[e.event_id,e]));
   return b.event_ids.map(key=>events.get(key)).filter(Boolean).map(e=>({event_id:e.event_id,title:e.title,completed_at:e.at,sample:e.sample}));
 }
@@ -197,7 +209,7 @@ export function lifeView(state,epoch) {
   const sample=p?.sample===true,balance=rewardBalance(state,sample);
   return {plan:p,day,rows,points:Math.max(0,balance),balance,history:state.events.slice(-100).reverse(),
     rewards:(state.rewards??[]).filter(r=>r.sample===sample&&r.enabled),redemptions:(state.redemptions??[]).filter(r=>r.sample===sample).slice(-100).reverse(),
-    settings:state.settings,requirements:state.requirements,pending:state.batches.filter(b=>b.status==='pending').length,
+    settings:normalizeSettings(state.settings),requirements:state.requirements,pending:state.batches.filter(b=>b.status==='pending').length,
     last_batch:state.batches.at(-1)?.status??null};
 }
 export function feedbackDocument(state,revision) {

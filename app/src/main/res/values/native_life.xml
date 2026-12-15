@@ -31,7 +31,7 @@
     <string name="life_encouragement">Companion encouragement</string>
     <string name="life_hook_pending">Core wake hook not integrated; check-ins are recorded only.</string>
     <string name="life_enable_encouragement">Contact after completion</string>
-    <string name="life_encouragement_hint">Select a companion with proactive contact enabled. Nearby check-ins are grouped; quiet hours, stop and undo are respected.</string>
+    <string name="life_encouragement_hint">Choose recipients in advance (one or more). Choices are saved automatically for future check-ins. Each selected companion gets a grouped contact, subject to its own proactive setting, quiet hours, stop and undo.</string>
     <string name="life_requirements">Requirements draft</string>
     <string name="life_requirements_hint">Ask a companion to organize requirements or paste contract JSON. Save a draft; review before upload.</string>
     <string name="life_reload_draft">Load draft</string>
@@ -58,4 +58,5 @@
     <string name="life_reward_cost">Points cost</string>
     <string name="life_redemptions">Redemption history</string>
     <string name="life_redeem_confirm">Redeem %1$s for %2$d points?</string>
+    <string name="life_notify_proactive_off">Proactive contact is off; this companion will not contact you.</string>
 </resources>
