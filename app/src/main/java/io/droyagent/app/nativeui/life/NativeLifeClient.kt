@@ -27,6 +27,7 @@ internal class NativeLifeClient {
     suspend fun action(value: JSONObject) = call("/action", value)
     suspend fun settings(value: JSONObject) = call("/settings", value)
     suspend fun requirements(value: JSONObject) = call("/requirements", value)
+    suspend fun reward(value: JSONObject) = call("/reward", value)
     suspend fun feedback(revision: Long) = call("/feedback", JSONObject().put("revision", revision))
     private suspend fun call(path: String, body: JSONObject? = null): JSONObject {
         val envelope = transport.json("/droy/native/life" + path, if (body == null) "GET" else "POST", body)

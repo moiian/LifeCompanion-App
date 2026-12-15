@@ -16,7 +16,7 @@ async function body(req){
   try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{fail('LIFE_INVALID_DOCUMENT');}
 }
 const codes=new Set(['LIFE_INVALID_DOCUMENT','LIFE_STALE_PLAN','LIFE_PLAN_CONFLICT','LIFE_ZONE_CONFLICT','LIFE_SAMPLE_ID_CONFLICT','LIFE_EVENT_CONFLICT',
-  'LIFE_STALE_DAY','LIFE_TASK_NOT_FOUND','LIFE_HISTORY_FULL','LIFE_FEEDBACK_TOO_LARGE','LIFE_SCHEMA_UNSUPPORTED','LIFE_COMPANION_NOT_FOUND','LIFE_HOOK_NOT_READY','LIFE_SOURCE_REQUIRED','LIFE_NOT_READY']);
+  'LIFE_STALE_DAY','LIFE_TASK_NOT_FOUND','LIFE_HISTORY_FULL','LIFE_FEEDBACK_TOO_LARGE','LIFE_SCHEMA_UNSUPPORTED','LIFE_COMPANION_NOT_FOUND','LIFE_HOOK_NOT_READY','LIFE_SOURCE_REQUIRED','LIFE_NOT_READY','LIFE_REWARD_CONFLICT','LIFE_REWARD_LIMIT','LIFE_REWARD_NOT_FOUND','LIFE_REWARD_BALANCE']);
 /** Called only after the shared native API's requireMobileSession succeeds. */
 export function createNativeLife(ctx){
   let service;
@@ -47,6 +47,7 @@ export function createNativeLife(ctx){
             case '/action':s.action(input);result=await s.view();break;
             case '/settings':await s.settings(input);result=await s.view();break;
             case '/requirements':s.requirements(input);result=await s.view();break;
+            case '/reward':s.reward(input);result=await s.view();break;
             case '/feedback':
               if(!input||Object.keys(input).length!==1||!Object.hasOwn(input,'revision'))fail('LIFE_INVALID_DOCUMENT');
               result=s.feedback(input.revision);break;
