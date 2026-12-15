@@ -31,7 +31,7 @@
     <string name="life_encouragement">完成后的伙伴鼓励</string>
     <string name="life_hook_pending">核心唤醒接口尚未集成，当前仅记录打卡。</string>
     <string name="life_enable_encouragement">启用完成后主动联系</string>
-    <string name="life_encouragement_hint">选定伙伴并启用其主动联系。短时间连续打卡合并一次思考，尊重免打扰、停止与撤销。</string>
+    <string name="life_encouragement_hint">提前勾选一个或多个伙伴，选择自动保存，之后打卡无需再次选择。每位已选伙伴分别合并思考，遵守各自的主动联系、免打扰、停止和撤销设置。</string>
     <string name="life_requirements">生活需求草稿</string>
     <string name="life_requirements_hint">让伙伴整理需求，或粘贴统一 JSON。先保存草稿，审核后才上传。</string>
     <string name="life_reload_draft">读取草稿</string>
@@ -58,4 +58,5 @@
     <string name="life_reward_cost">兑换所需积分</string>
     <string name="life_redemptions">兑换记录</string>
     <string name="life_redeem_confirm">确定消耗 %2$d 积分兑换「%1$s」吗？</string>
+    <string name="life_notify_proactive_off">主动联系已关闭，暂不会主动发消息。</string>
 </resources>

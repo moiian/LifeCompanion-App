@@ -65,3 +65,21 @@ test('reward redemption is atomic with balance and idempotency; undo is not bloc
  applyReward(s,{type:'disable',reward_id:'r1'},epoch);assert.equal(lifeView(s,epoch).rewards.length,0);
  assert.equal(lifeView(s,epoch).redemptions.length,1);
 });
+
+test('multi-recipient preference is durable data; each event earns once, each selected recipient gets its own batch',()=>{
+ const s=fixture();setSettings(s,{companion_ids:['a','b','a'],enabled:true});
+ act(s,'one');act(s,'two','b','complete',epoch+8000);act(s,'three','c','complete',epoch+15000);
+ assert.equal(s.events.length,3);assert.equal(lifeView(s,epoch).points,6);
+ assert.deepEqual(lifeView(s,epoch).settings,{companion_ids:['a','b'],enabled:true});
+ assert.equal(s.batches.length,2);assert.equal(new Set(s.batches.map(b=>b.id)).size,2);
+ for(const b of s.batches)assert.equal(batchFacts(s,b,epoch+35000).length,3);
+ // Only the removed recipient loses its pending/claimed/sent permission.
+ s.batches[0].status='claimed';s.batches[1].status='sent';
+ setSettings(s,{companion_ids:['a','c'],enabled:true});
+ assert.equal(s.batches[0].status,'claimed');assert.equal(s.batches[1].status,'suppressed');
+ assert.equal(s.batches.some(b=>b.companion_id==='c'),false);
+ act(s,'undo-c','c','undo',epoch+36000);
+ assert.equal(batchFacts(s,s.batches[0],epoch+36000).length,0);
+ setSettings(s,{companion_ids:[],enabled:true});
+ assert.equal(lifeView(s,epoch).settings.enabled,false);
+});
