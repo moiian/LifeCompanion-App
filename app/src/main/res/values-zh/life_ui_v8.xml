@@ -38,7 +38,7 @@
     <string name="life_u_1de502ca" formatted="false">"记录未变化"</string>
     <string name="life_u_1deda090" formatted="false">"先处理生活计划或需求冲突。"</string>
     <string name="life_u_1e6722ca" formatted="false">"操作未完成，请刷新核对状态。"</string>
-    <string name="life_u_1f7b0eec" formatted="false">"音效：本应用原创短合成音，无第三方音频素材。"</string>
+    <string name="life_u_1f7b0eec" formatted="false">"音效：Kenney Interface Sounds 1.0（CC0），内置两段短确认音效。"</string>
     <string name="life_u_206a88fe" formatted="false">"冲突"</string>
     <string name="life_u_212c4b4a" formatted="false">"未连接"</string>
     <string name="life_u_2133ae29" formatted="false">"健康"</string>
