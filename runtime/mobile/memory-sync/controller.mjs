@@ -3,12 +3,12 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {profileName} from '../companions/profiles.mjs';
 import {githubClient,hash,validId,fail,syncDirection} from './github.mjs';
-import {captureCompanion,restoreCompanion,validateSnapshot,recoverCloudRestores} from './snapshot.mjs';
+import {captureCompanion,restoreCompanion,validateSnapshot,recoverCloudRestores,checkRetainedSnapshot} from './snapshot.mjs';
 
 const errorCode=e=>typeof e?.code==='string'&&/^(?:SYNC|COMPANION|MEMORY)_[A-Z0-9_]{1,100}$/.test(e.code)?e.code:'SYNC_OPERATION_FAILED';
 const receiptPath=runtime=>join(runtime.directory,'memory-sync-receipts.json');
 const receiptKey=(repository,id)=>repository.toLowerCase()+'|'+id;
-const repositoryKey=repository=>hash(repository.toLowerCase());
+const repositoryKey=(repository,repoId)=>hash([repository.toLowerCase(),repoId]);
 const trace=(runtime,stage,finish,error)=>runtime.contextTrace?.emit('memory-sync',null,{stage,finish,...(error?{error:errorCode(error)}:{})});
 function receipts(runtime){
   const path=receiptPath(runtime);
@@ -22,8 +22,8 @@ function saveReceipts(runtime,value){
   try{writeFileSync(temp,JSON.stringify({version:1,entries:value})+'\n',{flag:'wx',mode:0o600});renameSync(temp,path);}
   finally{rmSync(temp,{force:true});}
 }
-export function restoreChoiceToken(repository,remoteHash,binding) {
-  return hash([repositoryKey(repository),remoteHash,binding.memorySpaceId,binding.revision,binding.state]);
+export function restoreChoiceToken(repository,repoId,remoteHash,binding) {
+  return hash([repositoryKey(repository,repoId),remoteHash,binding?.memorySpaceId??null,binding?.revision??null,binding?.state??'empty']);
 }
 async function list(runtime,remote,repository,known,{github,preview=false}={}) {
   const local=new Map((await runtime.store.profiles()).map(p=>[p.id,p]));
@@ -40,19 +40,20 @@ async function list(runtime,remote,repository,known,{github,preview=false}={}) {
     if(state==='recovering')code='SYNC_RESTORE_RECOVERY_CONFLICT';
     if(binding?.restoreOperation&&state!=='active')code='SYNC_RESTORE_NATIVE_PENDING';
     if(binding?.sourceCaptureBoundary&&binding.sourceCaptureBoundary!=='seq:0'&&state!=='active')code='SYNC_RESTORE_PURGE_FENCE';
-    if(binding?.cloudRestore&&row&&(binding.cloudRestore.remoteHash!==row.hash||binding.cloudRestore.repositoryKey!==repositoryKey(repository)))code='SYNC_RESTORE_PENDING_OTHER';
+    if(binding?.cloudRestore&&row&&(binding.cloudRestore.remoteHash!==row.hash||binding.cloudRestore.repositoryKey!==repositoryKey(repository,remote.repositoryId)))code='SYNC_RESTORE_PENDING_OTHER';
     if(state==='retained'||state==='partial'){
-      if(legacy&&row&&known[receiptKey(repository,id)]?.remoteHash!==row.hash)code='SYNC_RESTORE_LEGACY_UNVERIFIED';
+      if(legacy&&row&&(known[receiptKey(repository,id)]?.remoteHash!==row.hash||known[receiptKey(repository,id)]?.localHash!==row.hash))code='SYNC_RESTORE_LEGACY_UNVERIFIED';
       if(binding.state==='retained'&&!legacy&&row&&binding.archiveFence!==row.hash)code='SYNC_RESTORE_ARCHIVE_DIVERGED';
       if(preview&&row&&!code){
         try{const snapshot=validateSnapshot(await github.read(remote,row),id);
           counts={messages:snapshot.messages.length,records:snapshot.memory.records.length};
+          if(binding.state==='retained')await checkRetainedSnapshot(runtime.memorySpaces,binding,snapshot,{receipt:known[receiptKey(repository,id)],allowLegacy:legacy});
         }catch(error){code=errorCode(error);}
       }
     }
     const name=local.has(id)?profileName(local.get(id),runtime.locale()):row?.name??(typeof binding?.displayName==='string'?binding.displayName:id);
     items.push({id,name,local:local.has(id),remote:!!row,state,legacy,code,counts,
-      ...(row&&binding&&['retained','partial'].includes(state)&&!code?{restoreChoice:restoreChoiceToken(repository,row.hash,binding)}:{})});
+      ...(row&&['empty','retained','partial'].includes(state)&&!code?{restoreChoice:restoreChoiceToken(repository,remote.repositoryId,row.hash,binding)}:{})});
   }
   return items;
 }
@@ -74,8 +75,9 @@ export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=c
     busy=true;
     try{
       const github=clientFactory({repository:input.repository,token:input.token,signal});
-      await recoverCloudRestores(runtime);
+      await recoverCloudRestores(runtime,{resumeRuntime:true});
       const remote=await github.inspect(),known=receipts(runtime);
+      if(!Number.isSafeInteger(remote.repositoryId)||remote.repositoryId<1)fail('SYNC_REMOTE_INVALID');
       const items=await list(runtime,remote,input.repository,known,{github,preview:input.operation==='inspect'});
       if(input.operation==='inspect')return {items};
       const local=new Map(items.filter(x=>x.local).map(x=>[x.id,x]));
@@ -86,15 +88,17 @@ export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=c
         try{
           const item=byId.get(id),row=cloud.get(id);
           if(item?.code)fail(item.code);
+          if(input.restoreChoices?.[id]!==undefined&&input.restoreChoices[id]!==item?.restoreChoice)fail('SYNC_RESTORE_REFRESH');
           if(item?.restoreChoice&&input.restoreChoices?.[id]!==item.restoreChoice)fail('SYNC_RESTORE_CONFIRM_REQUIRED');
           if(item?.state==='retained'&&!row)fail('SYNC_RESTORE_NATIVE_ARCHIVE_ONLY');
           const binding=await runtime.memorySpaces.current(id);
+          if(item?.restoreChoice&&restoreChoiceToken(input.repository,remote.repositoryId,row.hash,binding)!==item.restoreChoice)fail('SYNC_RESTORE_REFRESH');
           const value=local.has(id)?await capture(runtime,id):null;
           if(local.has(id)&&!value)fail('SYNC_LOCAL_CHANGED');
           const localHash=value?hash(value):null,remoteHash=row?.hash??null,key=receiptKey(input.repository,id);
           // Durable registry receipt repairs a failed controller receipt write.
           const durable=binding?.cloudReceipt;
-          if(durable?.repositoryKey===repositoryKey(input.repository)&&durable.remoteHash===remoteHash&&(!known[key]||known[key].remoteHash===remoteHash))known[key]={localHash:durable.localHash,remoteHash:durable.remoteHash};
+          if(durable?.repositoryKey===repositoryKey(input.repository,remote.repositoryId)&&durable.remoteHash===remoteHash&&(!known[key]||known[key].remoteHash===remoteHash))known[key]={localHash:durable.localHash,remoteHash:durable.remoteHash};
           const direction=syncDirection({localHash,remoteHash,receipt:known[key]});
           if(row&&['upload','unchanged','restore'].includes(direction)) {
             const snapshot=await github.read(remote,row);
@@ -125,8 +129,9 @@ export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=c
         try{
           signal?.throwIfAborted();
           trace(runtime,'restore-import','completed');
-          const result=await restore(runtime,item.snapshot,{repositoryKey:repositoryKey(input.repository),receipt:known[item.key],expectedSpace:item.expectedSpace,allowLegacy:item.allowLegacy});
+          const result=await restore(runtime,item.snapshot,{repositoryKey:repositoryKey(input.repository,remote.repositoryId),receipt:known[item.key],expectedSpace:item.expectedSpace,allowLegacy:item.allowLegacy});
           const localHash=result.localHash;
+          trace(runtime,'restore-committed','completed');
           if(localHash)known[item.key]={localHash,remoteHash:item.remoteHash};
           results.push({id:item.id,status:result.restartRequired?'restored-restart':'restored',
             ...(result.renamed?{renamed:true}:{}),...(!localHash?{code:'SYNC_RECEIPT_UNCONFIRMED'}:{})});

@@ -147,13 +147,23 @@ export function validateSnapshot(value,companionId){
   if(Buffer.byteLength(canonical(value)+'\n')>LIMIT)fail('SYNC_LIMIT');
   return value;
 }
-// Only a missing identity can be restored. Do not merge a persona into an
-// existing local identity, even if the names look identical.
+// Inspect retained content without opening it for writes. Match all known
+// local memory revisions, suppression/forget sources and persona fields.
+export async function checkRetainedSnapshot(spaces,binding,value,{receipt,allowLegacy=false}={}) {
+  const remoteHash=hash(value);
+  if(Object.hasOwn(binding,'archiveFence')) {
+    if(binding.archiveFence!==remoteHash)fail('SYNC_RESTORE_ARCHIVE_DIVERGED');
+  } else if(!allowLegacy||receipt?.remoteHash!==remoteHash||receipt?.localHash!==remoteHash)fail('SYNC_RESTORE_LEGACY_UNVERIFIED');
+  const archived=await spaces.persona(binding.memorySpaceId);
+  if(Object.entries(archived).some(([key,v])=>!Object.hasOwn(value.persona,key)||canonical(value.persona[key])!==canonical(v)))fail('SYNC_RESTORE_PERSONA_DIVERGED');
+  if(hash(readCompanionMemorySnapshot(binding,{retained:true}))!==hash(value.memory))fail('SYNC_RESTORE_MEMORY_DIVERGED');
+}
+// Only a missing identity can be restored. Never merge into an active profile.
 export async function restoreCompanion(runtime,value,{repositoryKey,receipt,allowLegacy=false,expectedSpace}={}){
   const companionId=value.id;validateSnapshot(value,companionId);
-  if(runtime.memoryManagement.has(companionId))fail('SYNC_COMPANION_BUSY');
+  if(runtime.memoryManagement.has(companionId)||runtime.maintenance.active(companionId).length)fail('SYNC_COMPANION_BUSY');
   runtime.memoryManagement.add(companionId);
-  let renamed=false,localHash;
+  let renamed=false,localHash,profileCommitted=false,activated=false;
   try{
     let db=dbFor(runtime);
     try{if(getLocal(db,companionId))fail('SYNC_LOCAL_CONFLICT');}finally{db.close();}
@@ -170,12 +180,7 @@ export async function restoreCompanion(runtime,value,{repositoryKey,receipt,allo
       if(!['active','retained'].includes(binding.state)||binding.restoreOperation||binding.sourceCaptureBoundary&&binding.sourceCaptureBoundary!=='seq:0')fail('SYNC_RESTORE_PURGE_FENCE');
       if(binding.cloudRestore&&(binding.cloudRestore.remoteHash!==remoteHash||binding.cloudRestore.repositoryKey!==repositoryKey))fail('SYNC_RESTORE_PENDING_OTHER');
       if(binding.state==='retained') {
-        // Legacy deletion did not retain the complete chat/tombstone fence.
-        // Only explicitly selected, previously confirmed backups qualify.
-        if(Object.hasOwn(binding,'archiveFence')) {
-          if(binding.archiveFence!==remoteHash)fail('SYNC_RESTORE_ARCHIVE_DIVERGED');
-        } else if(!allowLegacy||receipt?.remoteHash!==remoteHash)fail('SYNC_RESTORE_LEGACY_UNVERIFIED');
-        if(hash(readCompanionMemorySnapshot(binding,{retained:true}))!==hash(value.memory))fail('SYNC_RESTORE_MEMORY_DIVERGED');
+        await checkRetainedSnapshot(spaces,binding,value,{receipt,allowLegacy});
       }
     } else {
       if(expectedSpace)fail('SYNC_RESTORE_REFRESH');
@@ -218,10 +223,10 @@ export async function restoreCompanion(runtime,value,{repositoryKey,receipt,allo
       // the product-store commit; startup can finish without fetching the cloud.
       localHash=hash(localProjection(runtime,companionId,binding,db));
       await spaces.setCloudRestoreHash(binding.memorySpaceId,{remoteHash,repositoryKey,localHash});
-      db.exec('COMMIT;');
+      db.exec('COMMIT;'); profileCommitted=true;
     }finally{if(db.isTransaction)db.exec('ROLLBACK');db.close();}
-    await spaces.finishCloudRestore(binding.memorySpaceId,{remoteHash,repositoryKey,localHash});
-  }finally{runtime.memoryManagement.delete(companionId);}
+    await spaces.finishCloudRestore(binding.memorySpaceId,{remoteHash,repositoryKey,localHash}); activated=true;
+  }finally{if(!profileCommitted||activated)runtime.memoryManagement.delete(companionId);}
   // Native runtime creates a new chat/work workspace, no historical DSH
   // execution event is replayed. Visible history and learning remain intact.
   let restartRequired=false;
@@ -233,17 +238,34 @@ export async function restoreCompanion(runtime,value,{repositoryKey,receipt,allo
 
 // C: invoke immediately after memorySpaces.open, before native management
 // recovery, prepareWorkspace or startInstance. No remote request or inference.
-export async function recoverCloudRestores(runtime) {
+export async function recoverCloudRestores(runtime,{resumeRuntime=false}={}) {
+  const results=[];
   for(const meta of await runtime.memorySpaces.list()) {
     if(!meta.cloudRestore)continue;
-    const binding=await runtime.memorySpaces.get(meta.memorySpaceId),pending=binding.cloudRestore;
-    const db=dbFor(runtime,true);
+    const binding=await runtime.memorySpaces.get(meta.memorySpaceId),pending=binding.cloudRestore,id=binding.companionId;
+    runtime.memoryManagement.add(id);
+    let committed=false,completed=false;
     try {
-      db.exec('BEGIN;');
-      const local=getLocal(db,binding.companionId);
-      if(!local)continue; // no profile commit: user may retry identical snapshot
-      if(!pending.localHash||hash(projectSnapshot(local,binding,binding.companionId))!==pending.localHash)fail('SYNC_RESTORE_RECOVERY_CONFLICT');
-    }finally{if(db.isTransaction)db.exec('ROLLBACK');db.close();}
-    await runtime.memorySpaces.finishCloudRestore(binding.memorySpaceId,pending);
+      const db=dbFor(runtime,true);
+      try {
+        db.exec('BEGIN;');
+        const local=getLocal(db,id);
+        if(!local)continue; // no profile commit: user may retry identical snapshot
+        committed=true;
+        if(!pending.localHash||hash(projectSnapshot(local,binding,id))!==pending.localHash)fail('SYNC_RESTORE_RECOVERY_CONFLICT');
+      }finally{if(db.isTransaction)db.exec('ROLLBACK');db.close();}
+      await runtime.memorySpaces.finishCloudRestore(binding.memorySpaceId,pending); completed=true;
+      results.push({id,status:'completed'});
+    }catch(error){
+      // Keep this identity fenced on an uncertain/corrupt commit. Other
+      // companions remain usable. Initialization must skip the locked ID.
+      committed=true;
+      results.push({id,status:'blocked',code:'SYNC_RESTORE_RECOVERY_CONFLICT'});
+    }finally{if(!committed||completed)runtime.memoryManagement.delete(id);}
+    if(completed&&resumeRuntime&&runtime.started){
+      try{await runtime.prepareWorkspace(id);await runtime.startInstance(id);runtime.emit(null,'profile');}
+      catch{results.push({id,status:'restart-required'});}
+    }
   }
+  return results;
 }
