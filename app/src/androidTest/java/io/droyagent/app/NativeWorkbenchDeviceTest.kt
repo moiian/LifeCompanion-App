@@ -212,9 +212,8 @@ class NativeWorkbenchDeviceTest {
     }
 
     @Test fun nativeChatTraversesDshAndRestoresWithoutDuplicateMessages() {
-        // Foreground entry starts the engine; use the actual product tab to select this surface.
-        awaitNode("native-tab-workbench")
-        compose.onNodeWithTag("native-tab-workbench").assertIsDisplayed().performClick()
+        // External Tasks entry opens the same secondary destination as the task assistant.
+        awaitNode("native-task-workbench")
         awaitNode("native-workbench")
         compose.onNodeWithTag("native-workbench").assertIsDisplayed()
         compose.waitUntil(20_000) { model.state.value.runtime.ready && model.state.value.workspaces.isNotEmpty() }
@@ -318,7 +317,7 @@ class NativeWorkbenchDeviceTest {
         compose.waitUntil(120_000) { RuntimeService.ready && File(home, "native-fixture-ready.json").isFile }
         compose.waitUntil(20_000) { companionModel.state.value.companions.any { it.templateId == "kaka" } }
         val kaka = companionModel.state.value.companions.first { it.templateId == "kaka" }.id
-        compose.onNodeWithTag("native-tab-messages").performClick()
+        compose.onNodeWithTag("native-workbench-back").performClick()
         awaitNode("native-companion-conversation:$kaka")
         compose.onNodeWithTag("native-companion-conversation:$kaka").performClick()
         awaitNode("native-companion-composer")
@@ -367,12 +366,12 @@ class NativeWorkbenchDeviceTest {
         compose.onNodeWithTag("native-companion-conversation:$kaka").performTouchInput { longClick() }
         compose.onNodeWithTag("native-companion-pin").performClick()
         compose.waitUntil(10_000) { companionModel.state.value.companions.first { it.id == kaka }.pinned }
-        compose.onNodeWithTag("native-tab-workbench").performClick()
+        compose.onNodeWithTag("native-task-assistant").performClick()
         awaitNode("native-composer")
         scenario!!.onActivity { model.setDraft("Retained workbench draft") }
-        compose.onNodeWithTag("native-tab-messages").performClick()
+        compose.onNodeWithTag("native-workbench-back").performClick()
         awaitNode("native-companion-messages")
-        compose.onNodeWithTag("native-tab-workbench").performClick()
+        compose.onNodeWithTag("native-task-assistant").performClick()
         awaitNode("native-composer")
         compose.onNodeWithTag("native-composer").assertTextContains("Retained workbench draft")
         scenario!!.onActivity { activity -> assertFalse(containsWebView(activity.window.decorView)) }
@@ -382,6 +381,7 @@ class NativeWorkbenchDeviceTest {
         compose.onNodeWithTag("native-start-runtime").performClick()
         compose.waitUntil(120_000) { RuntimeService.ready && File(home, "native-fixture-ready.json").isFile }
         compose.waitUntil(20_000) { settingsModel.state.value.loaded && settingsModel.state.value.writable }
+        compose.onNodeWithTag("native-workbench-back").performClick()
         compose.onNodeWithTag("native-tab-settings").performClick()
         awaitNode("native-settings-general")
         compose.onNodeWithTag("native-settings-general").performClick()
@@ -492,9 +492,9 @@ class NativeWorkbenchDeviceTest {
         compose.waitUntil(10_000) { model.state.value.readingPosition?.followingTail == false }
         compose.onNodeWithText(marker(5)).assertIsDisplayed()
         capture("native-history-reading")
-        compose.onNodeWithTag("native-tab-messages").performClick()
+        compose.onNodeWithTag("native-workbench-back").performClick()
         awaitNode("native-companion-messages")
-        compose.onNodeWithTag("native-tab-workbench").performClick()
+        compose.onNodeWithTag("native-task-assistant").performClick()
         awaitNode("native-history")
         compose.onNodeWithText(marker(5)).assertIsDisplayed()
         compose.onNodeWithTag("native-new-session").performClick()
@@ -537,6 +537,7 @@ class NativeWorkbenchDeviceTest {
         for (key in SetupManager.capabilityKeys(context).filterNot { it == "allowApps" })
             assertFalse("Only the requested capability is enabled: $key", ProductPermissions.allowed(preferences, key))
         awaitNode("native-workbench")
+        compose.onNodeWithTag("native-workbench-back").performClick()
         compose.onNodeWithTag("native-tab-settings").performClick()
         awaitNode("native-settings-permissions")
         compose.onNodeWithTag("native-settings-permissions").performClick()
@@ -552,8 +553,9 @@ class NativeWorkbenchDeviceTest {
         compose.onNode(paused).performClick()
         assertFalse("Resume operations explicitly before testing the prior-request guard", ProductPermissions.stopped(context))
         compose.onNodeWithTag("native-permissions-back").performClick()
-        awaitNode("native-tab-workbench")
-        compose.onNodeWithTag("native-tab-workbench").performClick()
+        compose.onNodeWithTag("native-tab-messages").performClick()
+        awaitNode("native-task-assistant")
+        compose.onNodeWithTag("native-task-assistant").performClick()
         awaitNode("native-workbench")
         sendMarker("NATIVE_FIRST_USE_APPS_REVOKED_REFUSED")
         awaitReply("Native first-use refused.")
@@ -741,7 +743,7 @@ class NativeWorkbenchDeviceTest {
         compose.waitUntil(120_000) { RuntimeService.ready && File(home, "native-fixture-ready.json").isFile }
         compose.waitUntil(20_000) { companionModel.state.value.companions.any { it.templateId == "kaka" } }
         val kaka = companionModel.state.value.companions.first { it.templateId == "kaka" }.id
-        compose.onNodeWithTag("native-tab-messages").performClick()
+        compose.onNodeWithTag("native-workbench-back").performClick()
         awaitNode("native-companion-conversation:$kaka")
         compose.onNodeWithTag("native-companion-conversation:$kaka").performClick()
         awaitNode("native-companion-composer")
@@ -919,6 +921,7 @@ class NativeWorkbenchDeviceTest {
             instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
             awaitNode(tag)
         }
+        compose.onNodeWithTag("native-workbench-back").performClick()
         compose.onNodeWithTag("native-tab-settings").performClick()
         for (language in listOf("en", "zh")) {
             scenario!!.onActivity { settingsModel.setLanguage(language) }
@@ -1037,6 +1040,7 @@ class NativeWorkbenchDeviceTest {
         compose.onNodeWithTag("native-start-runtime").performClick()
         compose.waitUntil(120_000) { RuntimeService.ready && File(home, "native-fixture-ready.json").isFile }
         compose.waitUntil(20_000) { model.state.value.runtime.ready && model.state.value.workspaces.isNotEmpty() }
+        compose.onNodeWithTag("native-workbench-back").performClick()
         compose.onNodeWithTag("native-tab-settings").performClick()
         awaitNode("native-settings-permissions")
         compose.onNodeWithTag("native-settings-permissions").performClick()
@@ -1044,8 +1048,9 @@ class NativeWorkbenchDeviceTest {
         compose.onNodeWithTag("native-permissions-first-use").assertIsEnabled().performClick()
         assertEquals(NativeAuthorizationPolicy.ON_FIRST_USE, NativePermissionPolicyStore(ProductPermissions.preferences(context)).selected())
         compose.onNodeWithTag("native-permissions-back").performClick()
-        awaitNode("native-tab-workbench")
-        compose.onNodeWithTag("native-tab-workbench").performClick()
+        compose.onNodeWithTag("native-tab-messages").performClick()
+        awaitNode("native-task-assistant")
+        compose.onNodeWithTag("native-task-assistant").performClick()
         awaitNode("native-workbench")
     }
 
