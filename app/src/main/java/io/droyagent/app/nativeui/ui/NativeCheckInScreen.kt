@@ -300,6 +300,7 @@ fun NativeCheckInScreen() {
                 Button(enabled = !busy && configured && draft.isNotBlank(), onClick = { launchAction {
                     view = local.requirements(JSONObject(draft))
                     val doc = JSONObject(view!!.getJSONObject("requirements").toString())
+                    draft = doc.toString(2)
                     val config = credentials.load()
                     val current = git.read(config, LifeFile.REQUIREMENTS)
                     if (current.json.optInt("schema_version") != 1 || !current.json.optBoolean("sample", true) && doc.optBoolean("sample")) throw LifeSyncException("LIFE_GIT_CONFLICT")
