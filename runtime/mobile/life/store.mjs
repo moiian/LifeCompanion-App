@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { initialState,lifeError,normalizeSettings } from './contract.mjs';
+import { initialState,lifeError,normalizeSettings,taskRegistry } from './contract.mjs';
 export class LifeStore {
   constructor(directory) {
     mkdirSync(directory,{recursive:true,mode:0o700});
@@ -25,8 +25,10 @@ export class LifeStore {
     // JSON v1 -> v2 is additive and committed only with the next normal transaction.
     // Preserve all original IDs, event/receipt fields and SQLite table format.
     s.version=2;s.rewards??=[];s.redemptions??=[];s.refunds??=[];
+    s.task_registry??=[...taskRegistry(s)].map(([id,sample])=>({id,sample}));
     s.sync??={baselines:[],pending:null,last:null};s.preferences??={layout:'grid',sound:true,haptic:true,animation:true};
-    if(!Array.isArray(s.rewards)||!Array.isArray(s.redemptions)||!Array.isArray(s.refunds))throw lifeError('LIFE_SCHEMA_UNSUPPORTED');
+    if(!Array.isArray(s.rewards)||!Array.isArray(s.redemptions)||!Array.isArray(s.refunds)||!Array.isArray(s.task_registry)||
+      !s.sync||typeof s.sync!=='object'||Array.isArray(s.sync)||!Array.isArray(s.sync.baselines))throw lifeError('LIFE_SCHEMA_UNSUPPORTED');
     return s;
   }
   mutate(fn){
