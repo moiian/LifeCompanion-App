@@ -119,7 +119,9 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         view=local.view()
     }
     suspend fun refreshConnection() {
+        val previous=connection?.connection?.repository
         connection=sync.status()
+        if(previous!=connection?.connection?.repository)syncResult=null
     }
     fun setDraftFromView() {
         draft=view?.optJSONObject("requirements")?.toString(2).orEmpty()
@@ -203,7 +205,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     }
     fun editRow(row:JSONObject) {
         val t=view?.optJSONObject("plan")?.objects("tasks")?.firstOrNull{it.optString("id")==row.optString("id")}
-        if(t!=null)openEditor(true,t) else {activeTask=null;detail=row}
+        if(t!=null)openEditor(true,t) else {activeTask=null;openStats(row)}
     }
     fun saveEditor() {
         val e=editor?:return
@@ -224,7 +226,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
             l("此操作保留历史记录；未保存的编辑不会一同提交。","History is retained. Unsaved edits are not included."),
             if(enabled)l("停用","Archive")else l("恢复","Restore")) {
             val result=if(e.task)local.editTask(normalizedTask(original).put("enabled",!enabled),e.revision)
-                else local.rewardAction(JSONObject().put("type",if(enabled)"disable"else"restore").put("reward_id",e.id).put("expectedVersion",e.rewardVersion))
+                else local.rewardAction(JSONObject().put("type",if(enabled)"disable" else "restore").put("reward_id",e.id).put("expectedVersion",e.rewardVersion))
             view=result.getJSONObject("view");editor=null;pop();notify(l("已更新","Updated"))
         }
     }
@@ -323,7 +325,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         launchAction{view=local.settings(JSONObject().put("companion_ids",JSONArray(ids.toList())).put("enabled",enabled&&ids.isNotEmpty()))}
     }
     fun openRequirements() {
-        if(page!="requirements"){setDraftFromView();rawDraft=false;go("requirements")}
+        if(page!="requirements"){setDraftFromView();rawDraft=false;go("requirements");launchAction{reload();setDraftFromView()}}
     }
     fun openSync() {
         go("sync");launchAction{refreshConnection()}
@@ -332,7 +334,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         refreshConnection()
         if(connection?.connection?.state!=DataRepositoryState.CONNECTED ||
             connection?.synchronization?.optJSONObject("pending")!=null) {
-            go("sync");return
+            syncPreview=null;choices=emptyMap();returnToSync();return
         }
         val payload=JSONObject()
         selected.forEach{(k,v)->payload.put(k,v)}
@@ -341,7 +343,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         if(page!="review")go("review")
     }
     fun startSync(scopeName:String="all") {
-        launchAction{previewSync(scopeName)}
+        launchAction{syncResult=null;previewSync(scopeName)}
     }
     suspend fun refreshAfterSync() {
         try{reload();refreshConnection()}catch(e:CancellationException){throw e}catch(e:Exception){error=lifeFailure(e)}
@@ -357,7 +359,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         }
     }
     fun recoverSync() {
-        launchAction{try{syncResult=sync.recover()}finally{refreshAfterSync()}}
+        launchAction{syncResult=null;try{syncResult=sync.recover()}finally{refreshAfterSync()}}
     }
     fun abandonSync(p:JSONObject) {
         confirm=LifeConfirmation(l("放弃待核验凭证","Abandon pending receipt"),
@@ -493,7 +495,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                         reload();if(page=="records")loadHistory(true);if(page=="stats")loadStats(weekOffset);if(page=="sync")refreshConnection()
                     }}){Text(l("刷新状态","Refresh state"))}
                 }
-                retryCheck?.let{req->
+                if(!busy)retryCheck?.let{req->
                     LifeNote(l("上一笔打卡尚未核验。可用相同操作编号安全重试，或刷新后查看真实进度。","The previous check-in is unverified. Retry with the same id, or refresh to inspect actual progress."))
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                         LifeButton(l("重试上一笔","Retry last"),!busy,modifier=Modifier.weight(1f)){executeCheck(req)}
@@ -556,10 +558,13 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                     }
                     "edit-task","edit-reward"->editor?.let {LifeEditorPage(it,busy,onIcons={go("icons")},onArchive=::archiveEditor)}
                     "icons"->editor?.let{e->LifeIconPicker(e.icon){key->e.icon=key;pop()}}
-                    "stats"->statData?.let{data->
+                    "stats"->{
+                        val data=statData
+                        if(data!=null){
                         LifeStatsPage(data,statEntries,busy,weekOffset,{offset->launchAction{loadStats(offset)}},{dateDetail=it},
                             {launchAction{loadMoreStats()}},statPage?.nextOffset()!=null)
-                    }?:if(!busy)LifeButton(l("读取统计","Load statistics"),modifier=Modifier.fillMaxWidth()){launchAction{loadStats(weekOffset)}}
+                    } else if(!busy)LifeButton(l("读取统计","Load statistics"),modifier=Modifier.fillMaxWidth()){launchAction{loadStats(weekOffset)}}
+                    }
                     "settings"->{
                         LifeHeading(l("计划与数据","Plan & data"))
                         LifePanel {
@@ -654,7 +659,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                         LifePanel {
                             Text(l("需求摘要","Requirements summary"),fontWeight=FontWeight.SemiBold)
                             if(doc!=null)LifeDocumentSummary("requirements",doc)else LifeSmall(if(draft.isBlank())l("暂无草稿","No draft")else l("JSON 格式不正确","Invalid JSON"))
-                            TextButton(onClick={rawDraft=!rawDraft}){Text(l("高级 · 编辑 requirements.json","Advanced · edit requirements.json")+" "+if(rawDraft)"▴"else"▾")}
+                            TextButton(onClick={rawDraft=!rawDraft}){Text(l("高级 · 编辑 requirements.json","Advanced · edit requirements.json")+" "+if(rawDraft)"▴" else "▾")}
                             if(rawDraft)LifeField("requirements.json",draft,{draft=it},!busy,true,262144)
                             if(draft.isBlank())LifeButton(l("新建空白草稿","New empty draft"),!busy,modifier=Modifier.fillMaxWidth()){
                                 draft=JSONObject().put("schema_version",1).put("revision",1).put("sample",plan?.optBoolean("sample")==true)
@@ -705,7 +710,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                 val groups=view?.objects("rows").orEmpty().map{it.optString("category","general")}.distinct()
                 (listOf("all" to l("全部","All"),"todo" to l("未完成","Incomplete"),"done" to l("已完成","Complete"))+
                     groups.map{"group:"+it to w.group(it)}).forEach{(key,label)->
-                    LifeRow(label,if(filter==key)"✓"else""){filter=key;filterDialog=false;activeTask=null}
+                    LifeRow(label,if(filter==key)"✓" else ""){filter=key;filterDialog=false;activeTask=null}
                 }
             }
         }
@@ -717,7 +722,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                 if(row.optString("completion").isNotBlank())Text(l("完成条件：","Completion: ")+row.optString("completion"))
                 row.optJSONObject("time_window")?.let{LifeSmall(it.optString("start")+"–"+it.optString("end"))}
             }},
-            confirmButton={TextButton(enabled=!busy,onClick={detail=null;editRow(row)}){Text(l("编辑","Edit"))}},
+            confirmButton={if(view?.optJSONObject("plan")?.objects("tasks")?.any{it.optString("id")==row.optString("id")}==true)TextButton(enabled=!busy,onClick={detail=null;editRow(row)}){Text(l("编辑","Edit"))} else TextButton(onClick={detail=null}){Text(l("关闭","Close"))}},
             dismissButton={TextButton(onClick={detail=null;openStats(row)},enabled=!busy){Text(l("统计","Statistics"))}})
     }
     confirm?.let{c->
