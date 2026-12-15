@@ -121,6 +121,7 @@ function batchAdd(state,event,epoch,batchId) {
     b.event_ids.push(event.event_id);
     // Pending facts can join an already eligible batch; never delay its due time.
     b.due=Math.min(b.due,epoch);
+    b.expires=Math.max(b.expires,epoch+EXPIRY_MS);
   }
 }
 export function batchFacts(state,b,epoch) {
@@ -128,7 +129,7 @@ export function batchFacts(state,b,epoch) {
   if(!b||!['pending','claimed','sent'].includes(b.status)||epoch>=b.expires
     ||!settings.enabled||!settings.companion_ids.includes(b.companion_id))return [];
   const active=activeCompletions(state.events),events=new Map([...active.values()].map(e=>[e.event_id,e]));
-  return b.event_ids.map(key=>events.get(key)).filter(Boolean).map(e=>({event_id:e.event_id,title:e.title,completed_at:e.at,sample:e.sample}));
+  return b.event_ids.map(key=>events.get(key)).filter(e=>e&&epoch<Date.parse(e.at)+EXPIRY_MS).map(e=>({event_id:e.event_id,title:e.title,completed_at:e.at,sample:e.sample}));
 }
 export function applyAction(state,input,epoch,batchId) {
   shape(input,['event_id','instance_id','revision','type']);
@@ -201,8 +202,8 @@ export function applyReward(state,input,epoch) {
 export function saveRequirements(state,input,epoch) {
   const next=normalizeRequirements(input),old=state.requirements;
   if(old&&next.revision!==old.revision||!old&&next.revision!==1)fail('LIFE_REQUIREMENTS_CONFLICT');
-  if(old&&old.sample!==next.sample)fail('LIFE_REQUIREMENTS_CONFLICT');
-  if(old&&JSON.stringify([old.goals,old.constraints])===JSON.stringify([next.goals,next.constraints]))return old;
+  // Only the manual full-document editor may explicitly change sample domain.
+  if(old&&old.sample===next.sample&&JSON.stringify([old.goals,old.constraints])===JSON.stringify([next.goals,next.constraints]))return old;
   next.revision=old?rev(old.revision+1):1;
   next.updated_at=new Date(epoch).toISOString();
   state.requirements=next;return next;
@@ -222,18 +223,23 @@ export function patchRequirements(state,input,epoch) {
   return saveRequirements(state,{...patch,goals:[...goals.values()],constraints},epoch);
 }
 export function lifeQuery(state,input,epoch) {
-  shape(input,['section'],['limit']);
-  const limit=int(input.limit??10,1,20),p=state.plan,sample=p?.sample===true;
-  if(input.section==='requirements')return {draft:state.requirements,revision:state.requirements?.revision??0};
+  shape(input,['section'],['limit','offset']);
+  const limit=int(input.limit??5,1,10),offset=int(input.offset??0,0,MAX_EVENTS),p=state.plan,sample=p?.sample===true;
+  const page=rows=>rows.slice(offset,offset+limit);
+  if(input.section==='requirements'){
+    const d=state.requirements;
+    return {revision:d?.revision??0,draft:d?{sample:d.sample,goals:page(d.goals),constraints:page(d.constraints),
+      goal_count:d.goals.length,constraint_count:d.constraints.length}:null};
+  }
   if(input.section==='plan')return {plan:p?{revision:p.revision,sample:p.sample,title:p.title,zone:p.zone,start_date:p.start_date,end_date:p.end_date,
-    goals:p.goals.slice(0,limit).map(({id,title})=>({id,title})),tasks:p.tasks.slice(0,limit).map(({id,goal_id,title,repeat,weekdays,date,time_window,completion})=>({id,goal_id,title,repeat,weekdays,date,time_window,completion})),
+    goals:page(p.goals).map(({id,title})=>({id,title})),tasks:page(p.tasks).map(({id,goal_id,title,repeat,weekdays,date,time_window,completion})=>({id,goal_id,title,repeat,weekdays,date,time_window,completion})),
     goal_count:p.goals.length,task_count:p.tasks.length}:null};
   const day=p?dayAt(epoch,p.zone):null;
   if(input.section==='today'){
     const rows=lifeView(state,epoch).rows.filter(r=>!r.archived);
-    return {sample,day,total:rows.length,done:rows.filter(r=>r.done).length,rows:rows.slice(0,limit).map(({id,title,done,completion})=>({id,title,done,completion}))};
+    return {sample,day,total:rows.length,done:rows.filter(r=>r.done).length,rows:page(rows).map(({id,title,done,completion})=>({id,title,done,completion}))};
   }
-  if(input.section==='history')return {sample,events:state.events.filter(e=>e.sample===sample).slice(-limit).reverse().map(({title,day,type,at})=>({title,day,type,at}))};
+  if(input.section==='history')return {sample,events:page(state.events.filter(e=>e.sample===sample).reverse()).map(({title,day,type,at})=>({title,day,type,at}))};
   invalid();
 }
 export function lifeView(state,epoch) {
@@ -334,8 +340,12 @@ export function restoreLedger(state,input) {
   // No replays from remote history; invalidate only live batches of this domain
   // if the completion history actually changed. Do not touch selection/plan.
   if(!same(local.events,remote.events))for(const b of state.batches)if(['pending','claimed','sent'].includes(b.status))b.status='suppressed';
-  state.events=[...otherEvents,...remote.events];
-  state.rewards=[...otherRewards,...remote.rewards];
-  state.redemptions=[...otherRedemptions,...remote.redemptions];
+  state.events.push(...remote.events.slice(local.events.length));
+  const catalog=new Map(remote.rewards.map(r=>[r.id,r]));
+  state.rewards=(state.rewards??[]).map(r=>r.sample===remote.sample?catalog.get(r.id):r);
+  const existing=new Set(state.rewards.map(r=>r.id));
+  state.rewards.push(...remote.rewards.filter(r=>!existing.has(r.id)));
+  state.redemptions??=[];
+  state.redemptions.push(...remote.redemptions.slice(local.redemptions.length));
   return rewardBalance(state,remote.sample);
 }
