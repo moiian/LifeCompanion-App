@@ -895,7 +895,9 @@ test('V8 long Chinese backlog advances both cursors after bounded truncation ret
   assert.equal(state.learnedThroughMessageId,'large-backlog-17');
   assert.equal(accepted.size,18);
   assert.ok(calls.some(call=>call.scope==='facts'&&call.count>2));
-  assert.ok(calls.length<=45);
+  assert.ok(calls.filter(call=>call.scope==='facts'&&call.count>2).length<=2,
+    'a proven smaller batch should not repeat the same truncation for each prefix');
+  assert.ok(calls.length<=30);
   assert.equal((await f.store.listMessages('kaka',{after:'seq:0',limit:80})).messages.length,18);
 });
 
@@ -959,6 +961,7 @@ test('V8 oversized source retains exact canonical evidence through cancellation 
   assert.equal((await(await f.memoryFor('kaka')).query()).total,0);
   cancel=false;
   await f.learning.maintain('kaka',{compact:false});
+  assert.ok(fragmentCalls<=2+groups.length-1,'validated first fragment is reused after an interruption');
   let state=await f.store.getState('kaka');
   assert.equal(state.factsThroughMessageId,'oversize');
   const memory=await f.memoryFor('kaka'),records=(await memory.query()).items;
@@ -1003,4 +1006,116 @@ test('V8 acknowledgements defer without loss and forgotten source is excluded',a
   await f.learning.maintain('kaka',{compact:false});
   assert.deepEqual(inputs,[['ack-1','ack-2','ack-3']]);
   assert.equal((await f.store.getState('kaka')).factsThroughMessageId,'ack-3');
+});
+
+
+test('V8 E2 maintenance quantum limits facts and language independently without losing backlog',async t=>{
+  const f=await fixture(t,{locale:'zh',options:{batchMessages:80,compactAfter:48,retainMessages:20,maxBatches:4,learningUserMessages:6}});
+  for(let i=0;i<36;i++)await f.append('quantum-'+i,'合成用户历史材料'+i);
+  const r=await f.learning.maintain('kaka',{compact:false,maxFactBatches:1,maxLanguageBatches:1});
+  const state=await f.store.getState('kaka');
+  assert.equal(state.factsThroughMessageId,'quantum-11');
+  assert.equal(state.learnedThroughMessageId,'quantum-11');
+  assert.equal(r.hasMore,true);
+  assert.equal(f.calls.length,3);
+});
+
+test('V8 E2 native language templates carry text once and identical reviews are reused across pages',async t=>{
+  const f=await fixture(t,{locale:'zh',options:{batchMessages:80,compactAfter:48,retainMessages:20,maxBatches:4,learningUserMessages:6}});
+  let reviews=0,styles=0,jargon=0;
+  f.learning.generate=async(_profile,system,input,options)=>{
+    if(options.learningStage==='learn_style'||options.learningStage==='learn_jargon') {
+      assert.ok(system.includes('使用合成表达'));
+      assert.ok(input.messages.every(message=>!Object.hasOwn(message,'text')));
+      if(options.learningStage==='learn_jargon'){jargon++;return '[]';}
+      styles++;return JSON.stringify([{id:'1',style:'使用合成表达',situation:'表示认可'}]);
+    }
+    if(options.learningStage==='expression_evaluation'){reviews++;return JSON.stringify({suitable:true});}
+    return JSON.stringify(emptyLearning());
+  };
+  for(let i=0;i<36;i++)await f.append('style-page-'+i,'使用合成表达。第'+i+'条测试。');
+  await f.learning.maintain('kaka',{compact:false});
+  assert.equal(styles,3);assert.equal(jargon,3);assert.equal(reviews,1);
+  const state=await f.store.getState('kaka');
+  assert.equal(state.learnedThroughMessageId,'style-page-35');
+  assert.deepEqual(state.expressions[0].sourceIds,['style-page-0','style-page-12','style-page-24']);
+});
+
+test('V8 E2 prior summary quote cannot be moved to a different cited message',async t=>{
+  const f=await fixture(t,{locale:'zh',options:{maxBatches:1}});
+  await f.append('quote-a','真实原文甲');await f.append('quote-b','真实原文乙');
+  const through=(await f.store.listMessages('kaka',{after:'seq:0'})).nextAfter;
+  await f.store.updateState('kaka',{summary:'合成旧话题',summaryState:{topics:[{text:'合成旧话题',sourceIds:['quote-a','quote-b'],quote:'真实原文甲'}],
+    background:[],progress:[],pending:[],agreements:[]},summaryCursor:through,summaryThrough:'quote-b',summaryRevision:0});
+  for(let i=0;i<6;i++)await f.append('quote-new-'+i,'合成新话题'+i);
+  let target=1,calls=0;
+  f.learning.generate=async(_profile,_system,input)=>{
+    calls++;
+    return JSON.stringify({topics:[{text:'合成旧话题',sourceIds:[input.summaryState.topics[0].sourceIds[target]],quote:'真实原文甲'}],
+      background:[],progress:[],pending:[],agreements:[]});
+  };
+  await assert.rejects(f.learning.maintain('kaka',{learn:false}),code('COMPANION_LEARNING_SOURCE_REQUIRED'));
+  assert.equal(calls,2);assert.equal((await f.store.getState('kaka')).summaryCursor,through);
+  target=0;f.learning.invalidate('kaka');
+  await f.learning.maintain('kaka',{learn:false});
+  assert.deepEqual((await f.store.getState('kaka')).summaryState.topics[0].sourceIds,['quote-a']);
+});
+
+test('V8 E2 forget-all fence excludes old/missing chat refs and foreign companion refs',async t=>{
+  const f=await fixture(t);
+  await f.append('before-fence','Synthetic old source');
+  const fence=await f.store.getMessageCursor('kaka','before-fence');
+  await f.store.updateState('kaka',{forgottenThrough:fence,memoryRevision:1});
+  await f.append('after-fence','Synthetic current source');
+  const state=await f.store.getState('kaka');
+  for(const ref of ['im:kaka:before-fence','im:kaka:missing-source','im:maimai:after-fence'])
+    assert.equal(await f.learning.hasExcludedSources('kaka',[ref],state,{memoryRefs:true}),true);
+  assert.equal(await f.learning.hasExcludedSources('kaka',['im:kaka:after-fence'],state,{memoryRefs:true}),false);
+});
+
+test('V8 E2 exact duplicate outside recent candidates retains one grounded record',async t=>{
+  const f=await fixture(t,{options:{memoryCandidates:1,learningUserMessages:6}});
+  const text='Fictional archived duplicate preference',memory=await f.memoryFor('kaka');
+  await f.append('archived-source','The archived fictional preference.');
+  const old=await memory.remember({kind:'fact',text,sourceRefs:['archived-source']});
+  for(let i=0;i<10;i++)await memory.remember({kind:'fact',text:'Unrelated fictional archive '+i});
+  const cursor=await f.store.getMessageCursor('kaka','archived-source');
+  await f.store.updateState('kaka',{factLearningCursor:cursor,learningCursor:cursor});
+  await f.append('new-confirmation','I confirm the prior detail.');
+  f.learning.generate=async()=>JSON.stringify({...emptyLearning(),memories:[{kind:'fact',text,sourceIds:['new-confirmation'],claimType:'statement',
+    evidence:[{sourceId:'new-confirmation',quote:'I confirm the prior detail.'}]}]});
+  await f.learning.maintain('kaka',{compact:false});
+  const matches=(await memory.query({text,limit:20})).items.filter(record=>record.payload?.text===text);
+  assert.equal(matches.length,1);assert.equal(matches[0].recordId,old.recordId);
+  assert.deepEqual(matches[0].sourceRefs,['im:kaka:archived-source','im:kaka:new-confirmation']);
+});
+
+test('V8 E2 inference cannot strengthen an already grounded record by adding a speculative source',async t=>{
+  const f=await fixture(t,{options:{learningUserMessages:6}}),memory=await f.memoryFor('kaka');
+  const text='Fictional user likes blue';
+  await f.append('grounded-source','I like blue.');
+  const old=await memory.remember({kind:'fact',text,sourceRefs:['grounded-source']});
+  const cursor=await f.store.getMessageCursor('kaka','grounded-source');
+  await f.store.updateState('kaka',{factLearningCursor:cursor,learningCursor:cursor});
+  await f.append('speculative-source','Maybe blue would look nice.');
+  f.learning.generate=async()=>JSON.stringify({...emptyLearning(),memories:[{kind:'fact',text,sourceIds:['speculative-source'],claimType:'inference',
+    evidence:[{sourceId:'speculative-source',quote:'Maybe blue would look nice.'}]}]});
+  await f.learning.maintain('kaka',{compact:false});
+  const current=await memory.get(old.recordId);
+  assert.equal(current.revisionId,old.revisionId);
+  assert.deepEqual(current.sourceRefs,['im:kaka:grounded-source']);
+});
+
+test('V8 E2 short answer after prior assistant question is not deferred or supplied as new old evidence',async t=>{
+  const f=await fixture(t,{locale:'zh',options:{learningUserMessages:6}});
+  await f.append('prior-question','明天继续合成任务，可以吗？',{role:'assistant'});
+  const cursor=await f.store.getMessageCursor('kaka','prior-question');
+  await f.store.updateState('kaka',{factLearningCursor:cursor,learningCursor:cursor});
+  await f.append('short-answer','好');
+  let observed;
+  f.learning.generate=async(_profile,_system,input)=>{observed=input;return JSON.stringify(emptyLearning());};
+  await f.learning.maintain('kaka',{compact:false});
+  assert.deepEqual(observed.messages.map(message=>message.id),['short-answer']);
+  assert.ok(observed.priorContext.some(message=>message.text==='明天继续合成任务，可以吗？'&&message.contextOnly&&!Object.hasOwn(message,'id')));
+  assert.equal((await f.store.getState('kaka')).factsThroughMessageId,'short-answer');
 });
