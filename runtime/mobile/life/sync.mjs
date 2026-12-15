@@ -1,6 +1,6 @@
 // Deterministic one-click sync planner and durable local receipt. No network or credentials here.
 import {shape,int,bool,id,rev,lifeError,normalizePlan,normalizeRequirements,normalizeLedger,
-  applyPlan,ledgerDocument,feedbackDocument,assertLedgerExtension,assertLegacyFeedback,MAX_DOCUMENT_BYTES} from './contract.mjs';
+  applyPlan,ledgerDocument,feedbackDocument,assertLedgerExtension,assertLegacyFeedback,validInstance,date,timestamp,MAX_DOCUMENT_BYTES} from './contract.mjs';
 import {hash,equal,upgradePlan} from './product.mjs';
 const fail=code=>{throw lifeError(code);};
 const keys=['plan','requirements','feedback','ledger'];
@@ -36,11 +36,13 @@ const normalizeFeedback=d=>{
   for(const e of d.events){
     shape(e,['event_id','instance_id','task_id','day','type','at','points']);
     id(e.event_id);id(e.task_id);
-    if(seen.has(e.event_id)||typeof e.instance_id!=='string'||typeof e.day!=='string'||typeof e.at!=='string'||
-      !['complete','undo'].includes(e.type)||!Number.isSafeInteger(e.points))fail('LIFE_INVALID_DOCUMENT');
+    const day=date(e.day),at=timestamp(e.at);int(e.points,-1000,1000);
+    if(seen.has(e.event_id)||!validInstance(e.instance_id,e.task_id,day,d.schema_version===2)||
+      !['complete','undo'].includes(e.type)||e.type==='complete'&&e.points<0||e.type==='undo'&&e.points>0||at!==e.at)fail('LIFE_INVALID_DOCUMENT');
     seen.add(e.event_id);
   }
-  return d;
+  return {schema_version:d.schema_version,revision:d.revision,sample:d.sample,plan_id:d.plan_id,plan_revision:d.plan_revision,
+    events:d.events.map(({event_id,instance_id,task_id,day,type,at,points})=>({event_id,instance_id,task_id,day,type,at,points}))};
 };
 function normalizeRemote(input){
   shape(input,['repo_id','head','sample','docs']);
@@ -137,6 +139,12 @@ function requirementChoice(local,remote,base,decision,epoch){
 function compatibleExtension(a,b){
   try{assertLedgerExtension(a,b);return true;}catch{return false;}
 }
+function verifyFeedbackPrefix(feedback,ledger){
+  assertLegacyFeedback(feedback,ledger);
+  if(!feedback)return;
+  if(feedback.plan_revision>ledger.plan_revision||feedback.events.length>ledger.events.length)fail('LIFE_LEDGER_CONFLICT');
+  for(let i=0;i<feedback.events.length;i++)if(feedback.events[i].event_id!==ledger.events[i].event_id)fail('LIFE_LEDGER_CONFLICT');
+}
 function ledgerSummary(d){
   if(!d)return null;
   return {revision:d.revision,events:d.events.length,rewards:d.rewards.map(({id,title,cost,enabled})=>({id,title,cost,enabled})),
@@ -180,6 +188,7 @@ export function syncPreview(state,input,epoch){
         draft.requirements=picked.local;result.next_requirements=picked.local;
       }
       if(picked.write){result.writes[name]=checked(picked.write);mark(name,decision.action==='download'?'download_publish':'upload');}
+      else if(decision.action==='unchanged'&&!equal(local,picked.local))mark(name,'download');
       result.items[name].remote_result=picked.remote?.revision??null;
     }catch(e){mark(name,'conflict',e?.code??'LIFE_SYNC_CONFLICT');}
   }
@@ -211,12 +220,12 @@ export function syncPreview(state,input,epoch){
     if(l&&l.plan_revision>localLedger.plan_revision)return 'sync_plan_first';
     if(l&&!compatibleExtension(l,localLedger)){
       if(compatibleExtension(localLedger,{...l,plan_revision:Math.max(localLedger.plan_revision,l.plan_revision)})){
-        try{assertLegacyFeedback(docs.feedback,l);}catch{return 'unknown_feedback';}
+        try{verifyFeedbackPrefix(docs.feedback,l);}catch{return 'unknown_feedback';}
         result.requires_restore=true;return null;
       }
       return 'ledger_diverged';
     }
-    try{assertLegacyFeedback(docs.feedback,localLedger);}catch{return 'unknown_feedback';}
+    try{verifyFeedbackPrefix(docs.feedback,localLedger);}catch{return 'unknown_feedback';}
     return null;
   };
   const problem=blockedLedger();
@@ -252,7 +261,8 @@ function publicPending(p){
   return p?{repo_id:p.repo_id,sample:p.sample,parent:p.parent,target:p.target,started_at:p.started_at}:null;
 }
 export function finishSync(state,input,epoch){
-  shape(input,['repo_id','target','head']);
+  shape(input,['repo_id','target','head'],['remote_changed']);
+  const remoteChanged=input.remote_changed===undefined?false:bool(input.remote_changed);
   const s=syncState(state),p=s.pending;sha(input.head);sha(input.target);
   if(!p||repo(input.repo_id)!==p.repo_id||input.target!==p.target)fail('LIFE_SYNC_CONFLICT');
   // Native coordinator has verified target is reachable from current main.
@@ -261,14 +271,14 @@ export function finishSync(state,input,epoch){
   if(current){
     if(p.next_plan&&!equal(state.plan,p.next_plan))applyPlan(state,p.next_plan);
     state.requirements=p.next_requirements;
-    const base={...p.baseline,head:p.target,last_success_at:p.scope==='all'&&!p.requires_restore?new Date(epoch).toISOString():baselineFor(state,p.repo_id,p.sample)?.last_success_at??null};
+    const base={...p.baseline,head:p.target,last_success_at:p.scope==='all'&&!p.requires_restore&&!remoteChanged?new Date(epoch).toISOString():baselineFor(state,p.repo_id,p.sample)?.last_success_at??null};
     s.baselines??=[];
     s.baselines=s.baselines.filter(x=>x.repo_id!==p.repo_id||x.sample!==p.sample);
     s.baselines.push(base);if(s.baselines.length>8)s.baselines.shift();
   }
-  const status=current&&!p.requires_restore?'success':'partial';
+  const status=current&&!p.requires_restore&&!remoteChanged?'success':'partial';
   s.last={repo_id:p.repo_id,sample:p.sample,head:p.target,at:new Date(epoch).toISOString(),status,
-    scope:p.scope,reason:!current?'local_changed':p.requires_restore?'restore_required':null,items:p.items};
+    scope:p.scope,reason:!current?'local_changed':remoteChanged?'remote_changed':p.requires_restore?'restore_required':null,items:p.items};
   s.pending=null;
   return s.last;
 }
@@ -282,7 +292,7 @@ export function abandonSync(state,input,epoch){
 }
 export function syncStatus(state,repoId){
   if(repoId!==null)repo(repoId);
-  const sample=domain(state),base=baselineFor(state,repoId,sample),s=state.sync??{};
+  const sample=domain(state)??false,base=baselineFor(state,repoId,sample),s=state.sync??{};
   return {repo_id:repoId,sample,pending:publicPending(s.pending),last:s.last?.repo_id===repoId?s.last:null,
     last_success_at:base?.last_success_at??null,dirty:!base||base.local_fingerprint!==localFingerprint(state)||
       s.last?.repo_id===repoId&&s.last.status!=='success'};
