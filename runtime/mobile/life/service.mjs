@@ -35,12 +35,12 @@ export class LifeService {
     return this.store.mutate(s=>saveRequirements(s,input,this.now()));
   }
   // Called only from the approved narrow companion tool. Stages locally, never uploads.
-  async stageRequirements(id,args,sourceIds){
+  async stageRequirements(id,args,sourceIds,stillCurrent=()=>true){
     const legacy=!Object.hasOwn(args??{},'expectedRevision');
     fields(args,legacy?['sourceMessageId','sample','goals','constraints']:['sourceMessageId','sample','expectedRevision','goals','cancelGoalIds','constraints','removeConstraints']);
     if(!sourceIds?.includes(args.sourceMessageId))fail('LIFE_SOURCE_REQUIRED');
     const m=await this.runtime.store.getMessage(id,args.sourceMessageId);
-    if(!m||m.role!=='user'||m.contextExcluded)fail('LIFE_SOURCE_REQUIRED');
+    if(!m||m.role!=='user'||m.contextExcluded||!stillCurrent())fail('LIFE_SOURCE_REQUIRED');
     const {sourceMessageId,...patch}=args;
     return this.store.mutate(s=>{
       if(legacy){
@@ -83,9 +83,12 @@ export class LifeService {
   // Called by C after normal chat/work/proactive turns become idle.
   // Keep the existing bounded maintenance retry as a fallback.
   onRuntimeIdle(){
-    if(this.closed||this.dispatching||!this.hookReady)return;
-    this.store.mutate(s=>{for(const b of s.batches)if(b.status==='pending')delete b.retry_at;});
-    this.arm();
+    if(this.closed||this.runtime.closed||this.dispatching||!this.hookReady)return;
+    try{
+      if(!this.store.read().batches.some(b=>b.status==='pending'))return;
+      this.store.mutate(s=>{for(const b of s.batches)if(b.status==='pending')delete b.retry_at;});
+      this.arm();
+    }catch{this.runtime.ctx.logger.warn('LIFE_CHECK_IN_SCHEDULE_FAILED');}
   }
   reward(input){this.store.mutate(s=>applyReward(s,input,this.now()));}
   feedback(revision){return feedbackDocument(this.store.read(),revision);}
@@ -119,7 +122,11 @@ export class LifeService {
     this.runtime.maintenance.cancelRecovery(KEY);
     if(!this.hookReady)return;
     const now=this.now(),pending=this.store.mutate(s=>{
-      for(const b of s.batches)if(b.status==='pending'&&!batchFacts(s,b,now).length)b.status='suppressed';
+      for(const b of s.batches)if(b.status==='pending'){
+        const facts=batchFacts(s,b,now);
+        if(!facts.length){b.status='suppressed';this.trace('suppressed','invalid_or_expired');}
+        else b.event_ids=facts.map(f=>f.event_id);
+      }
       return s.batches.filter(b=>b.status==='pending').sort((a,b)=>nextAt(a)-nextAt(b))[0]??null;
     });
     if(!pending)return;
@@ -165,6 +172,7 @@ export class LifeService {
         if(current?.status!=='pending'||current.due>this.now())return null;
         const facts=batchFacts(s,current,this.now());
         if(!facts.length){current.status='suppressed';return null;}
+        current.event_ids=facts.map(f=>f.event_id);
         current.status='claimed';
         return {id:current.id,facts};
       });
