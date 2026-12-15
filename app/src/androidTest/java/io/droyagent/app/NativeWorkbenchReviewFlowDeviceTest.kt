@@ -199,8 +199,7 @@ class NativeWorkbenchReviewFlowDeviceTest {
             settings = provider[NativeSettingsViewModel::class.java]
         }
         compose.waitUntil(30_000) { work.state.value.runtime.ready && work.state.value.models.isNotEmpty() && settings.state.value.loaded }
-        awaitTag("native-tab-workbench")
-        compose.onNodeWithTag("native-tab-workbench").assertIsDisplayed().performClick()
+        awaitTag("native-task-workbench")
         awaitTag("native-workbench")
         compose.onNodeWithTag("native-workbench").assertIsDisplayed()
     }

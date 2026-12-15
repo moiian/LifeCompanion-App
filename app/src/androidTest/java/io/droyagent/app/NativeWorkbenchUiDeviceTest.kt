@@ -88,7 +88,7 @@ class NativeWorkbenchUiDeviceTest {
     }
 
     @Test fun nativeColdUiRetainsDraftAcrossRecreationAndFollowsLocaleAndTheme() {
-        compose.onNodeWithTag("native-tab-workbench").assertIsDisplayed().performClick()
+        awaitTag("native-task-workbench")
         awaitWorkbench("zh")
         compose.onNodeWithTag("native-start-runtime").assertDoesNotExist()
         scenario.onActivity { activity ->
@@ -98,7 +98,7 @@ class NativeWorkbenchUiDeviceTest {
         assertTrue("Foreground entry must start the local engine automatically", RuntimeService.isStartingOrRunning())
         capture("cold-zh-light", expectedSurface = 0xFFFEF7FF.toInt())
 
-        compose.onNodeWithTag("native-tab-messages").performClick()
+        compose.onNodeWithTag("native-workbench-back").performClick()
         awaitTag("native-open-user-profile")
         compose.onNodeWithTag("native-open-user-profile").performClick()
         awaitTag("native-user-name")
@@ -107,7 +107,7 @@ class NativeWorkbenchUiDeviceTest {
         compose.onNodeWithTag("native-companion-start-runtime").assertDoesNotExist()
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         awaitTag("native-root-navigation")
-        compose.onNodeWithTag("native-tab-workbench").performClick()
+        compose.onNodeWithTag("native-task-assistant").performClick()
         awaitWorkbench("zh")
 
         val draft = "native-ui-fixture-draft"

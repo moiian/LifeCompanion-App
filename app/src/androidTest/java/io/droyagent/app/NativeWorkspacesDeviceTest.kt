@@ -69,7 +69,7 @@ class NativeWorkspacesDeviceTest {
             scrollTo("native-space-session:$source")
             compose.onNodeWithTag("native-space-session:$source").performClick()
             awaitHistory(source, marker)
-            compose.onNodeWithTag("native-tab-workbench").assertDoesNotExist()
+            compose.onNodeWithTag("native-task-workbench").assertDoesNotExist()
             fixture.capture("native-spaces-history-child-$locale")
             backToSpaces()
             assertExpanded(other, true)
@@ -126,7 +126,7 @@ class NativeWorkspacesDeviceTest {
             assertTrue(work.state.value.messages.any { it.role == "user" && it.text == hold })
             fixture.capture("native-spaces-restored-history-$locale")
             backToSpaces(); pressBack()
-            compose.waitUntil(10_000) { compose.onAllNodesWithTag("native-tab-workbench").fetchSemanticsNodes(false).isNotEmpty() }
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("native-task-workbench").fetchSemanticsNodes(false).isNotEmpty() }
             select(source)
         }
         assertEquals("Forking and reopening history must not resend its original prompt", 1,
@@ -196,7 +196,7 @@ class NativeWorkspacesDeviceTest {
             expectError("COMPANION_WORKSPACE_MANAGED") { mutate("workspace.rename", JSONObject().put("workspaceId", managedWorkspaceId).put("title", "Forbidden fixture edit")) }
             assertEquals(managedWorkspaceId, companions.state.value.selectedCompanion!!.workspaceId)
             pressBack()
-            compose.waitUntil(10_000) { compose.onAllNodesWithTag("native-tab-workbench").fetchSemanticsNodes(false).isNotEmpty() }
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("native-task-workbench").fetchSemanticsNodes(false).isNotEmpty() }
         }
     }
 
@@ -213,12 +213,12 @@ class NativeWorkspacesDeviceTest {
         scrollTo("native-space-session:$real")
         compose.onNodeWithTag("native-space-session:$real").performClick()
         compose.waitUntil(20_000) { work.state.value.selectedSessionId == real && work.state.value.selectedWorkspaceId == space && !work.state.value.loading }
-        compose.onNodeWithTag("native-tab-workbench").assertDoesNotExist()
+        compose.onNodeWithTag("native-task-workbench").assertDoesNotExist()
         fixture.scenario.onActivity { work.setDraft("NATIVE_REAL_R_UNSENT") }
         compose.onNodeWithTag("native-new-session").performClick()
         compose.waitUntil(10_000) { work.state.value.selectedSessionId == null && work.state.value.draftId == draftA
-            && compose.onAllNodesWithTag("native-tab-workbench").fetchSemanticsNodes(false).isNotEmpty() }
-        compose.onNodeWithTag("native-tab-workbench").assertIsDisplayed()
+            && compose.onAllNodesWithTag("native-task-workbench").fetchSemanticsNodes(false).isNotEmpty() }
+        compose.onNodeWithTag("native-task-workbench").assertIsDisplayed()
         assertNull(work.state.value.selectedSessionId)
         assertEquals(draftA, work.state.value.draftId)
         compose.onNodeWithTag("native-composer").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("NATIVE_BLANK_A_UNSENT")))
@@ -237,12 +237,12 @@ class NativeWorkspacesDeviceTest {
         scrollTo("native-space-session:$real")
         compose.onNodeWithTag("native-space-session:$real").performClick()
         compose.waitUntil(20_000) { work.state.value.selectedSessionId == real && work.state.value.selectedWorkspaceId == space && !work.state.value.loading }
-        compose.onNodeWithTag("native-tab-workbench").assertDoesNotExist()
+        compose.onNodeWithTag("native-task-workbench").assertDoesNotExist()
         assertEquals("NATIVE_REAL_R_UNSENT", work.state.value.draft)
         compose.onNodeWithTag("native-new-session").performClick()
         compose.waitUntil(10_000) { work.state.value.selectedSessionId == null && work.state.value.draftId == blankB
-            && compose.onAllNodesWithTag("native-tab-workbench").fetchSemanticsNodes(false).isNotEmpty() }
-        compose.onNodeWithTag("native-tab-workbench").assertIsDisplayed()
+            && compose.onAllNodesWithTag("native-task-workbench").fetchSemanticsNodes(false).isNotEmpty() }
+        compose.onNodeWithTag("native-task-workbench").assertIsDisplayed()
         assertTrue(work.state.value.draft.isEmpty())
         fixture.capture("native-spaces-blank-restored-then-explicitly-cleared")
         assertTrue("Local New actions never invoke the provider", fixtureCalls().none { !it.optBoolean("title") })
@@ -263,14 +263,14 @@ class NativeWorkspacesDeviceTest {
         scrollTo("native-space-session:$sessionA")
         compose.onNodeWithTag("native-space-session:$sessionA").performClick()
         awaitHistory(sessionA, markerA)
-        compose.onNodeWithTag("native-tab-workbench").assertDoesNotExist()
+        compose.onNodeWithTag("native-task-workbench").assertDoesNotExist()
         assertEquals(continuation, work.state.value.draft)
         compose.onNodeWithTag("native-new-session").performClick()
         compose.waitUntil(10_000) { work.state.value.selectedSessionId == null && work.state.value.selectedWorkspaceId == space
             && work.state.value.draftId != blankA && work.state.value.draftId != sessionA && work.state.value.draft.isEmpty()
-            && compose.onAllNodesWithTag("native-tab-workbench").fetchSemanticsNodes(false).isNotEmpty() }
+            && compose.onAllNodesWithTag("native-task-workbench").fetchSemanticsNodes(false).isNotEmpty() }
         val blankB = work.state.value.draftId
-        compose.onNodeWithTag("native-tab-workbench").assertIsDisplayed()
+        compose.onNodeWithTag("native-task-workbench").assertIsDisplayed()
         assertEquals(before + sessionA, ordinarySessionIds())
         val markerB = "NATIVE_MATERIALIZED_B_FIRST_SEND"
         sendCompleted(markerB)
@@ -328,7 +328,7 @@ class NativeWorkspacesDeviceTest {
         captureDialog("native-spaces-remove-blocked-by-unsent-draft")
         compose.onNodeWithTag("native-workspaces-open-draft").performClick()
         compose.waitUntil(10_000) { work.state.value.selectedSessionId == null && work.state.value.selectedWorkspaceId == space
-            && work.state.value.draftId == draftA && compose.onAllNodesWithTag("native-tab-workbench").fetchSemanticsNodes(false).isNotEmpty() }
+            && work.state.value.draftId == draftA && compose.onAllNodesWithTag("native-task-workbench").fetchSemanticsNodes(false).isNotEmpty() }
         compose.onNodeWithTag("native-composer").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(unsent)))
         assertEquals(removalsBefore, operationReceipts("workspace.remove"))
         assertEquals(sessionsBefore, ordinarySessionIds())
@@ -348,7 +348,7 @@ class NativeWorkspacesDeviceTest {
         assertEquals(sessionsBefore, ordinarySessionIds())
         assertTrue(catalog().getJSONArray("sessions").objects().any { it.getString("id") == history && it.isNull("workspaceId") })
         pressBack()
-        compose.onNodeWithTag("native-tab-workbench").assertIsDisplayed()
+        compose.onNodeWithTag("native-task-workbench").assertIsDisplayed()
         assertNull(work.state.value.selectedWorkspaceId)
         openSpacesDirectly()
         if (!spaceExpanded("ungrouped")) toggleSpace("ungrouped")
@@ -360,7 +360,7 @@ class NativeWorkspacesDeviceTest {
         scrollTo("native-space-new:$defaultSpace")
         compose.onNodeWithTag("native-space-new:$defaultSpace").performClick()
         compose.waitUntil(10_000) { work.state.value.selectedSessionId == null && work.state.value.selectedWorkspaceId == defaultSpace
-            && work.state.value.draftId == defaultDraft && compose.onAllNodesWithTag("native-tab-workbench").fetchSemanticsNodes(false).isNotEmpty() }
+            && work.state.value.draftId == defaultDraft && compose.onAllNodesWithTag("native-task-workbench").fetchSemanticsNodes(false).isNotEmpty() }
         assertEquals(otherDraftText, work.state.value.draft)
         assertEquals(1, fixtureCalls().count { !it.optBoolean("title") && it.optString("prompt") == marker })
         fixture.capture("native-spaces-removed-keeps-history-and-other-draft")
@@ -385,9 +385,9 @@ class NativeWorkspacesDeviceTest {
         compose.onNodeWithTag("native-new-session").assertIsEnabled().performClick()
         try {
             compose.waitUntil(10_000) { work.state.value.selectedSessionId == null && work.state.value.selectedWorkspaceId == space
-                && compose.onAllNodesWithTag("native-tab-workbench").fetchSemanticsNodes(false).isNotEmpty() }
+                && compose.onAllNodesWithTag("native-task-workbench").fetchSemanticsNodes(false).isNotEmpty() }
         } catch (error: Throwable) { throw AssertionError("Immediate New lost the fork's known space: ${forkState(space)}", error) }
-        compose.onNodeWithTag("native-tab-workbench").assertIsDisplayed()
+        compose.onNodeWithTag("native-task-workbench").assertIsDisplayed()
         assertTrue(work.state.value.draft.isEmpty())
         assertEquals(before + child, ordinarySessionIds())
         assertEquals(forksBefore.size + 1, operationReceipts("session.fork").size)
@@ -407,7 +407,7 @@ class NativeWorkspacesDeviceTest {
         scrollTo("native-space-session:$session")
         compose.onNodeWithTag("native-space-session:$session").performClick()
         awaitHistory(session, marker)
-        compose.onNodeWithTag("native-tab-workbench").assertDoesNotExist()
+        compose.onNodeWithTag("native-task-workbench").assertDoesNotExist()
         val draft = "NATIVE_ARCHIVED_CURRENT_UNSENT"
         fixture.scenario.onActivity { work.setDraft(draft) }
         val callsBefore = fixtureCalls().count { !it.optBoolean("title") && it.optString("sessionId") == session }

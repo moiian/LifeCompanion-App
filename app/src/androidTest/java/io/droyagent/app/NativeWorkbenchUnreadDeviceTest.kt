@@ -55,7 +55,7 @@ class NativeWorkbenchUnreadDeviceTest {
         badge().onFirst().assertIsDisplayed()
         fixture.capture("native-workbench-unread-background")
 
-        compose.onNodeWithTag("native-tab-workbench").performClick()
+        compose.onNodeWithTag("native-task-assistant").performClick()
         awaitStage("read_completed_result", 20_000) {
             model.state.value.let { it.sessionBaselineId == session && it.historyCursor >= projection.getLong("asOfSeq")
                 && session !in it.unreadSessionIds }
@@ -63,7 +63,8 @@ class NativeWorkbenchUnreadDeviceTest {
         compose.onNodeWithText("Native DSH reply received.").assertIsDisplayed()
         assertEquals(completedTurn, preferences().getInt("workReadTurn:$session", -1))
         fixture.capture("native-workbench-unread-read")
-        compose.onNodeWithTag("native-tab-messages").performClick()
+        compose.onNodeWithTag("native-workbench-back").performClick()
+        compose.onNodeWithTag("native-task-assistant").assertIsDisplayed()
         badge().assertCountEquals(0)
         assertFalse(session in model.state.value.unreadSessionIds)
 
@@ -104,7 +105,8 @@ class NativeWorkbenchUnreadDeviceTest {
         compose.onAllNodesWithTag("native-root-navigation").assertCountEquals(0)
         compose.onNodeWithTag("native-settings-back").performClick()
         compose.onNodeWithTag("native-settings-general").assertIsDisplayed()
-        compose.onNodeWithTag("native-tab-workbench").performClick()
+        compose.onNodeWithTag("native-tab-messages").performClick()
+        compose.onNodeWithTag("native-task-assistant").performClick()
         fixture.scenario.onActivity {
             model.setDraft("NATIVE_BACKGROUND_REPLY"); model.send()
             assertEquals("Sending consumes the composer synchronously", "", model.state.value.draft)
@@ -165,7 +167,7 @@ class NativeWorkbenchUnreadDeviceTest {
     }
     private fun preferences() = fixture.context.getSharedPreferences("native_workbench", 0)
     private fun badge() = compose.onAllNodes(
-        hasContentDescription("1 unread") and hasAnyAncestor(hasTestTag("native-tab-workbench")), useUnmergedTree = true)
+        hasContentDescription("1 unread") and hasAnyAncestor(hasTestTag("native-task-assistant")), useUnmergedTree = true)
     private fun calls(): List<JSONObject> = File(fixture.home, "native-fixture-calls.jsonl")
         .takeIf(File::isFile)?.readLines()?.filter(String::isNotBlank)?.map(::JSONObject).orEmpty()
 }

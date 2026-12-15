@@ -182,7 +182,7 @@ class NativeCameraMediaDeviceTest {
         val workDraft = "Workbench draft retained during synthetic companion camera"
         fixture.scenario.onActivity { work.setDraft(workDraft) }
         val workTarget = work.state.value.draftId
-        compose.onNodeWithTag("native-tab-messages").performClick()
+        compose.onNodeWithTag("native-workbench-back").performClick()
         awaitNode("native-companion-conversation:$owner")
         compose.onNodeWithTag("native-companion-conversation:$owner").performClick()
         awaitNode("native-companion-composer")
