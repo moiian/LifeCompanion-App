@@ -21,11 +21,11 @@ function fixture({ready=true,quiet=false,busy=false,wakeResult=true,multiple=fal
  return {s,rt,profile,store,calls,advance:ms=>{now+=ms;},get armed(){return armed;},
   complete:(key,task='a',type='complete')=>s.action({event_id:key,instance_id:'demo_'+task+'@2030-01-02',revision:1,type})};
 }
-test('three completions dispatch one bounded wake, record receipt, do not replay',async()=>{
+test('same pending completions naturally share immediate wake, record receipt, do not replay',async()=>{
  const f=fixture();await f.s.settings({companion_id:f.profile.id,enabled:true});
- f.complete('a');f.advance(8000);f.complete('b','b');f.advance(7000);f.complete('c','c');
- await f.s.dispatch();assert.equal(f.calls.length,0);
- f.advance(20000);await f.s.dispatch();
+ f.complete('a');const due=f.armed.at;f.complete('b','b');f.complete('c','c');
+ assert.equal(f.armed.at,due);assert.equal(due,Date.parse('2030-01-02T10:00:00+08:00'));
+ await f.s.dispatch();
  assert.equal(f.calls.length,1);const {id,intent}=f.calls[0];
  assert.equal(intent.completions.length,3);assert.equal(intent.sourceIds.length,0);
  assert.equal(f.s.validBatch(id,intent.lifeBatchId),true);
@@ -84,4 +84,49 @@ test('removing recipients cancels pending delivery for those recipients only; se
  await f.s.settings({companion_ids:ids,enabled:true});await f.s.dispatch();assert.equal(f.calls.length,1);
  await assert.rejects(f.s.settings({companion_ids:['missing'],enabled:true}));
  await f.s.settings({companion_ids:[],enabled:false});assert.equal(f.s.validBatch(ids[1],f.calls[0].intent.lifeBatchId),false);
+});
+
+test('sequential idle check-ins each admit immediately without a forced merging window',async()=>{
+ const f=fixture();await f.s.settings({companion_id:f.profile.id,enabled:true});
+ for(const key of ['a','b','c']){
+   f.complete(key,key);await f.s.dispatch();
+   const call=f.calls.at(-1);assert.deepEqual(call.intent.completions.map(e=>e.event_id),[key]);
+   f.s.recordDelivery(call.id,call.intent.lifeBatchId,['message-'+key]);
+ }
+ assert.equal(f.calls.length,3);
+});
+test('busy check-in is queued and idle callback advances retry without dropping events',async()=>{
+ let busy=true;const f=fixture({busy:()=>busy});await f.s.settings({companion_id:f.profile.id,enabled:true});
+ f.complete('a');const original=f.armed.at;await f.s.dispatch();assert.equal(f.calls.length,0);assert.equal(f.armed.at,original+15000);
+ f.advance(100);f.complete('b','b');busy=false;f.s.onRuntimeIdle();assert.equal(f.armed.at,original+100);
+ await f.s.dispatch();assert.equal(f.calls.length,1);assert.equal(f.calls[0].intent.completions.length,2);
+});
+test('pending expired fact does not invalidate newer completion; undo after partial send cancels remainder',async()=>{
+ const f=fixture();await f.s.settings({companion_id:f.profile.id,enabled:true});
+ f.complete('a');f.advance(299000);f.complete('b','b');f.advance(1100);
+ await f.s.dispatch();assert.equal(f.calls.length,1);const {id,intent}=f.calls[0];
+ assert.deepEqual(intent.completions.map(e=>e.event_id),['b']);assert.equal(f.s.validBatch(id,intent.lifeBatchId),true);
+ f.s.recordDelivery(id,intent.lifeBatchId,['msg']);f.complete('undo','b','undo');assert.equal(f.s.validBatch(id,intent.lifeBatchId),false);
+});
+test('draft source recheck and revision CAS prevent stale or unsolicited writes',async()=>{
+ const f=fixture();const args={sourceMessageId:'source',sample:true,expectedRevision:0,goals:[{id:'a',title:'A',details:''}],cancelGoalIds:[],constraints:[],removeConstraints:[]};
+ await assert.rejects(f.s.stageRequirements(f.profile.id,args,['source'],()=>false),/LIFE_SOURCE_REQUIRED/);
+ f.rt.store.getMessage=async()=>({role:'assistant'});await assert.rejects(f.s.stageRequirements(f.profile.id,args,['source']),/LIFE_SOURCE_REQUIRED/);
+ f.rt.store.getMessage=async()=>({role:'user'});await f.s.stageRequirements(f.profile.id,args,['source']);
+ await assert.rejects(f.s.stageRequirements(f.profile.id,args,['source']),/LIFE_REQUIREMENTS_CONFLICT/);
+ const update={...args,expectedRevision:1,goals:[{id:'b',title:'B',details:''}]};await f.s.stageRequirements(f.profile.id,update,['source']);
+ assert.deepEqual(f.s.query({section:'requirements'}).draft.goals.map(g=>g.id),['a','b']);
+});
+test('ledger preview is read-only, missing remote creates first revision, stale local restore rejects',()=>{
+ const f=fixture();f.complete('a');f.complete('b','b');f.complete('c','c');
+ f.s.reward({type:'add',reward_id:'r',title:'Reward',cost:2});f.s.reward({type:'redeem',reward_id:'r',redemption_id:'x'});
+ const upload=f.s.ledgerPreview({mode:'upload',remote:null,feedback:null});assert.equal(upload.document.revision,1);
+ assert.equal(f.s.ledgerPreview({mode:'upload',remote:upload.document,feedback:null}).unchanged,true);
+ const fresh=fixture();const preview=fresh.s.ledgerPreview({mode:'restore',remote:upload.document,feedback:null});
+ assert.equal(preview.balance,1);assert.equal(fresh.store.read().events.length,0);
+ fresh.s.ledgerRestore({document:preview.document,expected:preview.expected});assert.equal(fresh.store.read().redemptions.length,1);
+ assert.throws(()=>fresh.s.ledgerRestore({document:preview.document,expected:preview.expected}),/LIFE_LEDGER_CONFLICT/);
+ const stale=fixture(),pending=stale.s.ledgerPreview({mode:'restore',remote:upload.document,feedback:null});
+ stale.complete('different');assert.throws(()=>stale.s.ledgerRestore({document:pending.document,expected:pending.expected}),/LIFE_LEDGER_CONFLICT/);
+ assert.equal(stale.store.read().events.length,1);
 });
