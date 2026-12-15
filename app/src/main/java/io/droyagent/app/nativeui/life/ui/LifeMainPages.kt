@@ -1,0 +1,301 @@
+package io.droyagent.app.nativeui.life.ui
+
+import io.droyagent.app.R
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.json.JSONObject
+import java.time.LocalDate
+
+@Composable internal fun LifeTodayPage(
+    view:JSONObject,filter:String,activeTask:String?,busy:Boolean,onPlan:()->Unit,onShop:()->Unit,
+    onClose:()->Unit,onTask:(JSONObject)->Unit,onLong:(String)->Unit,onEdit:(JSONObject)->Unit,
+    onStats:(JSONObject)->Unit,onUndo:(JSONObject)->Unit,onClearFilter:()->Unit
+) {
+    val w=lifeWords();val l=w::r;val p=LocalLifePalette.current
+    val plan=view.optJSONObject("plan")
+    val rows=view.objects("rows")
+    val active=rows.filterNot { it.optBoolean("archived") }
+    val done=active.count { it.optBoolean("done") }
+    val list=view.optJSONObject("preferences")?.optString("layout")=="list"
+    LifePanel {
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).clickable(enabled=!busy,onClick=onPlan).padding(vertical=4.dp)) {
+                Text(w.date(view.textOrNull("day").orEmpty()).ifBlank{l(R.string.life_u_82433601)},fontWeight=FontWeight.SemiBold,fontSize=15.sp)
+                LifeSmall((plan?.optString("title") ?: l(R.string.life_u_2bf6cf44))+" ›")
+            }
+            Box(Modifier.heightIn(min=48.dp).clickable(enabled=!busy,onClick=onShop),contentAlignment=Alignment.Center) { LifeCoins(view.optInt("points"),true) }
+        }
+        LinearProgressIndicator(progress={ if(active.isEmpty())0f else done.toFloat()/active.size },modifier=Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+            color=p.primary,trackColor=p.line)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+            Text(l(R.string.life_u_cf00b0d4)+" "+done+"/"+active.size+" "+l(R.string.life_u_2df9c22e),fontSize=13.sp)
+            if(plan?.optBoolean("sample")==true) LifeSmall(l(R.string.life_u_92022371))
+        }
+    }
+    if(filter!="all") {
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            LifeSmall(l(R.string.life_u_81d552a7)+when(filter) {"todo"->l(R.string.life_u_cc19e09f);"done"->l(R.string.life_u_057deee0);else->w.group(filter.removePrefix("group:"))},Modifier.weight(1f))
+            TextButton(onClick=onClearFilter){Text(l(R.string.life_u_cfdc4471))}
+        }
+    }
+    val filtered=rows.filter { r -> when(filter) {
+        "all"->true;"todo"->!r.optBoolean("done");"done"->r.optBoolean("done")
+        else->r.optString("category")==filter.removePrefix("group:")
+    } }
+    if(filtered.isEmpty()) LifeNote(if(plan==null) l(R.string.life_u_4595fc46) else l(R.string.life_u_86a86e1e))
+    else BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns=LifeUiPolicy.gridColumns(maxWidth.value,androidx.compose.ui.platform.LocalDensity.current.fontScale,list)
+        Column(verticalArrangement=Arrangement.spacedBy(9.dp)) {
+        filtered.chunked(columns).forEach { group ->
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+            group.forEach { row -> LifeTaskCard(row,list,activeTask==row.optString("id"),busy,plan?.objects("tasks")?.any{it.optString("id")==row.optString("id")}==true,Modifier.weight(1f),
+                onClick={if(activeTask!=null)onClose() else onTask(row)},onLong={onLong(row.optString("id"))},
+                onEdit={onEdit(row)},onStats={onStats(row)},onUndo={onUndo(row)},onClose=onClose) }
+            repeat(columns-group.size){Spacer(Modifier.weight(1f))}
+        }
+    }
+        }
+    }
+    Box(Modifier.fillMaxWidth().heightIn(min=40.dp).clickable { onClose() },contentAlignment=Alignment.Center) {
+        LifeSmall(l(R.string.life_u_e778f38d))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable private fun LifeTaskCard(row:JSONObject,list:Boolean,expanded:Boolean,busy:Boolean,canEdit:Boolean,modifier:Modifier,
+    onClick:()->Unit,onLong:()->Unit,onEdit:()->Unit,onStats:()->Unit,onUndo:()->Unit,onClose:()->Unit) {
+    val w=lifeWords();val l=w::r;val p=LocalLifePalette.current
+    val done=row.optBoolean("done")
+    val archive=row.optBoolean("archived")
+    val canUndo=row.strings("active_event_ids").isNotEmpty()
+    val progress=l(R.string.life_u_765f0ea9)+" "+row.optInt("count")+"/"+row.optInt("target",1)
+    val actions=buildList {
+        add(CustomAccessibilityAction(l(R.string.life_u_f8a70bb6)){onLong();true})
+        add(CustomAccessibilityAction(l(R.string.life_u_c7df90e4)){onStats();true})
+        if(canEdit)add(CustomAccessibilityAction(l(R.string.life_u_24dfbf6c)){onEdit();true})
+        if(canUndo)add(CustomAccessibilityAction(l(R.string.life_u_34671017)){onUndo();true})
+    }
+    Surface(modifier.heightIn(min=if(list)78.dp else 132.dp).testTag("life-task-"+row.optString("id")),
+        color=if(done) p.done else p.card,shape=RoundedCornerShape(12.dp),border=androidx.compose.foundation.BorderStroke(1.dp,p.line),
+        shadowElevation=if(p.dark)0.dp else 1.dp) {
+        Box(Modifier.fillMaxWidth().heightIn(min=if(list)78.dp else 132.dp).combinedClickable(enabled=!busy,onClick=onClick,onLongClick=onLong)
+            .semantics { if(!busy)customActions=actions }) {
+            if(list) Row(Modifier.fillMaxWidth().align(Alignment.Center).padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                LifeArtwork(row.optString("icon"),38.dp)
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                    Text(row.optString("title"),fontSize=15.sp,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    LifeCoins(row.optInt("points"))
+                    row.optJSONObject("time_window")?.let { LifeSmall(it.optString("start")+"–"+it.optString("end")) }
+                }
+                Column(horizontalAlignment=Alignment.End) {
+                    Text(progress,fontSize=12.sp,color=if(done)p.green else p.muted)
+                    if(archive)LifeSmall(l(R.string.life_u_8e76d140))
+                }
+            } else Column(Modifier.fillMaxWidth().align(Alignment.Center).padding(horizontal=5.dp,vertical=12.dp),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                LifeArtwork(row.optString("icon"),34.dp)
+                Text(row.optString("title"),fontSize=14.sp,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis,
+                    textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                LifeCoins(row.optInt("points"))
+                Text(progress,fontSize=12.sp,color=if(done)p.green else p.muted)
+                if(archive)LifeSmall(l(R.string.life_u_8e76d140))
+            }
+            if(done) Text("✓",Modifier.align(Alignment.TopEnd).padding(7.dp),color=p.green,fontWeight=FontWeight.Bold)
+            if(expanded) {
+                Box(Modifier.matchParentSize().background(Color(0xF04279A6)).clickable(onClick=onClose),contentAlignment=Alignment.Center) {
+                    if(list) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        OverlayAction("⋯",l(R.string.life_u_24dfbf6c),!busy&&canEdit,onEdit)
+                        OverlayAction("▥",l(R.string.life_u_0142228a),!busy,onStats)
+                        OverlayAction("↶",l(R.string.life_u_75df9085),!busy&&canUndo,onUndo)
+                    } else Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                        Row { OverlayAction("⋯",l(R.string.life_u_24dfbf6c),!busy&&canEdit,onEdit);OverlayAction("▥",l(R.string.life_u_0142228a),!busy,onStats) }
+                        OverlayAction("↶",l(R.string.life_u_75df9085),!busy&&canUndo,onUndo)
+                    }
+                }
+            }
+        }
+    }
+}
+@Composable private fun OverlayAction(symbol:String,label:String,enabled:Boolean,onClick:()->Unit) {
+    IconButton(onClick=onClick,enabled=enabled,modifier=Modifier.size(48.dp).semantics { contentDescription = label }) {
+        Box(Modifier.size(34.dp).border(1.dp,Color.White.copy(alpha=if(enabled).85f else .35f),RoundedCornerShape(20.dp)),contentAlignment=Alignment.Center) {
+            Text(symbol,color=Color.White.copy(alpha=if(enabled)1f else .4f),fontSize=23.sp)
+        }
+    }
+}
+
+@Composable internal fun LifeShopPage(view:JSONObject,expanded:String?,busy:Boolean,onOpen:(String?)->Unit,
+    onRecords:()->Unit,onEdit:(JSONObject)->Unit,onRedeem:(JSONObject)->Unit,onRefund:(JSONObject)->Unit) {
+    val w=lifeWords();val l=w::r;val p=LocalLifePalette.current
+    LifePanel {
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { LifeSmall(l(R.string.life_u_b4332899));LifeCoins(view.optInt("points"),true) }
+            LifeButton(l(R.string.life_u_735d4642),!busy,onClick=onRecords)
+        }
+        if(view.optInt("balance")<0) LifeNote(l(R.string.life_u_300092bb)+view.optInt("balance")+
+            l(R.string.life_u_d10592ca))
+        if(view.optJSONObject("plan")?.optBoolean("sample")==true) LifeSmall(l(R.string.life_u_92022371))
+    }
+    val rewards=view.objects("rewards")
+    if(rewards.isEmpty())LifeNote(l(R.string.life_u_d7c903f3))
+    rewards.forEach { reward ->
+        val id=reward.optString("id");val open=expanded==id
+        val receipt=reward.optJSONObject("latest_redemption")
+        val canBuy=view.optInt("points")>=reward.optInt("cost")&&!busy
+        val x by animateDpAsState(if(open)(-124).dp else 0.dp)
+        Box(Modifier.fillMaxWidth().heightIn(min=92.dp).clip(RoundedCornerShape(12.dp))) {
+            Row(Modifier.matchParentSize().background(p.tint).padding(end=4.dp),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically) {
+                LifeTool("⋯",l(R.string.life_u_de0688cd),!busy){onEdit(reward)}
+                LifeTool("↶",l(R.string.life_u_a3e6ea56),!busy&&receipt!=null){receipt?.let(onRefund)}
+            }
+            Surface(Modifier.fillMaxWidth().offset(x=x).heightIn(min=92.dp).pointerInput(id,open,busy) {
+                if(!busy) {
+                    var drag=0f
+                    detectHorizontalDragGestures(onDragStart={drag=0f},onHorizontalDrag={change,dx->change.consume();drag+=dx},
+                        onDragEnd={if(drag < -40.dp.toPx())onOpen(id) else if(drag>40.dp.toPx())onOpen(null)})
+                }
+            }.testTag("life-reward-"+id),
+                shape=RoundedCornerShape(12.dp),color=p.card,border=androidx.compose.foundation.BorderStroke(1.dp,p.line),shadowElevation=if(p.dark)0.dp else 1.dp) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),verticalAlignment=Alignment.CenterVertically) {
+                    Row(Modifier.weight(3f).heightIn(min=92.dp).clickable(enabled=!busy){onOpen(if(open)null else id)}
+                        .semantics {
+                            if(!busy)customActions=buildList {
+                                add(CustomAccessibilityAction(l(R.string.life_u_de0688cd)){onEdit(reward);true})
+                                if(receipt!=null)add(CustomAccessibilityAction(l(R.string.life_u_3befa370)){onRefund(receipt);true})
+                            }
+                        }.padding(horizontal=10.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                        LifeArtwork(reward.optString("icon"),38.dp)
+                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            Text(reward.optString("title"),fontSize=16.sp,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            LifeCoins(reward.optInt("cost"))
+                            LifeSmall(l(R.string.life_u_69496027)+" "+reward.optInt("redeemed_count")+" "+l(R.string.life_u_74e0b4c2))
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight().heightIn(min=92.dp).background(if(canBuy)Color(0xFF578FC1) else p.line)
+                        .clickable(enabled=canBuy){onRedeem(reward)}.padding(5.dp),contentAlignment=Alignment.Center) {
+                        Text(if(view.optInt("points")<reward.optInt("cost"))l(R.string.life_u_366dab46) else l(R.string.life_u_e2dfedf6),
+                            color=if(canBuy)Color.White else p.muted,fontSize=14.sp,fontWeight=FontWeight.SemiBold,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }
+            }
+        }
+    }
+    Box(Modifier.fillMaxWidth().heightIn(min=40.dp).clickable { onOpen(null) },contentAlignment=Alignment.Center) {
+        LifeSmall(l(R.string.life_u_ba4d0783))
+    }
+}
+
+@Composable internal fun LifeRecordRows(entries:List<JSONObject>,zone:String,today:String,busy:Boolean,onRefund:((JSONObject)->Unit)?=null) {
+    val w=lifeWords();val l=w::r;val p=LocalLifePalette.current
+    if(entries.isEmpty()) {LifeNote(l(R.string.life_u_3ef922d3));return}
+    entries.groupBy { it.optString("day") }.forEach { (day,records) ->
+        LifeHeading((if(day==today)l(R.string.life_u_31d381d1) else "")+w.date(day))
+        LifePanel(padding=10) {
+            records.forEachIndexed { index,e ->
+                Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    LifeArtwork(e.optString("icon"),30.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(e.optString("title"),fontSize=14.sp,fontWeight=FontWeight.Medium)
+                        LifeSmall(w.action(e.optString("kind"))+" · "+w.time(e.optString("at"),zone))
+                        if(e.optBoolean("refunded"))LifeSmall(l(R.string.life_u_5b013458))
+                    }
+                    Text(signed(e.optInt("points")),color=if(e.optInt("points")>0)p.green else p.muted,fontWeight=FontWeight.SemiBold)
+                    if(onRefund!=null && e.optString("kind")=="redeem"&&!e.optBoolean("refunded"))LifeTool("↶",l(R.string.life_u_2fcfbfc7),!busy){onRefund(e)}
+                }
+                if(index<records.lastIndex) HorizontalDivider(color=p.line)
+            }
+        }
+    }
+}
+
+@Composable internal fun LifeStatsPage(data:JSONObject,entries:List<JSONObject>,busy:Boolean,weekOffset:Int,
+    onWeek:(Int)->Unit,onCell:(JSONObject)->Unit,onMore:()->Unit,more:Boolean) {
+    val w=lifeWords();val l=w::r;val p=LocalLifePalette.current
+    LifePanel {
+        Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(5.dp)) {
+            LifeArtwork(data.optString("icon"),42.dp)
+            Text(data.optString("title"),fontWeight=FontWeight.SemiBold,fontSize=18.sp)
+            if(!data.isNull("points_per_checkin")) LifeSmall(l(R.string.life_u_b6fa6e2c)+" "+data.optInt("points_per_checkin"))
+        }
+    }
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        LifePanel(Modifier.weight(1f)) {Text(data.optInt("total_count").toString(),fontWeight=FontWeight.Bold,fontSize=24.sp);LifeSmall(l(R.string.life_u_f05041a4))}
+        LifePanel(Modifier.weight(1f)) {Text(data.optInt("total_points").toString(),fontWeight=FontWeight.Bold,fontSize=24.sp);LifeSmall(l(R.string.life_u_7fde0307))}
+    }
+    LifeHeading(l(R.string.life_u_bef261c4))
+    LifePanel {
+        LifeSmall(l(R.string.life_u_06bf06f1))
+        val heat=data.objects("heatmap")
+        val lead=heat.firstOrNull()?.let{runCatching { LocalDate.parse(it.optString("day")).dayOfWeek.value-1 }.getOrDefault(0)}?:0
+        val cells=List<JSONObject?>(lead){null}+heat
+        val scroll=rememberScrollState()
+        LaunchedEffect(heat.firstOrNull()?.optString("day")) {scroll.scrollTo(scroll.maxValue)}
+        Row(Modifier.horizontalScroll(scroll),horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+            cells.chunked(7).forEach { col ->
+                Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                    col.forEach { cell ->
+                        val count=cell?.optInt("count")?:0
+                        val color=when {cell==null->Color.Transparent;count>0->p.green.copy(alpha=(.35f+.12f*count.coerceAtMost(5)).coerceAtMost(1f))
+                            cell.isNull("scheduled")->p.line.copy(alpha=.45f);cell.optBoolean("scheduled")->p.line;else->Color.Transparent}
+                        val label=cell?.optString("day").orEmpty()
+                        Box(Modifier.size(25.dp).clip(RoundedCornerShape(3.dp)).background(color)
+                            .then(if(cell!=null)Modifier.border(1.dp,p.line,RoundedCornerShape(3.dp)).clickable(enabled=!busy){onCell(cell)} else Modifier),
+                            contentAlignment=Alignment.Center) {
+                            if(cell!=null)Text(label.takeLast(2).trimStart('0'),fontSize=9.sp,color=if(count>0&&p.dark)Color(0xFF14271C) else p.text)
+                        }
+                    }
+                }
+            }
+        }
+        LifeSmall(l(R.string.life_u_cd20959a))
+    }
+    LifeHeading(l(R.string.life_u_4d850a4a))
+    LifePanel {
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            LifeTool("‹",l(R.string.life_u_2ee60d62),!busy&&weekOffset> -520){onWeek(weekOffset-1)}
+            Text(data.optString("week_start")+" "+l(R.string.life_u_731ff99a),Modifier.weight(1f),fontSize=13.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+            LifeTool("›",l(R.string.life_u_9199b811),!busy&&weekOffset<0){onWeek(weekOffset+1)}
+        }
+        val days=data.objects("week")
+        val max=days.maxOfOrNull{it.optInt("count")}?.coerceAtLeast(1)?:1
+        Row(Modifier.fillMaxWidth().height(128.dp),horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.Bottom) {
+            days.forEachIndexed { i,cell ->
+                val n=cell.optInt("count")
+                Column(Modifier.weight(1f).clickable(enabled=!busy){onCell(cell)},horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Bottom) {
+                    Text(n.toString(),fontSize=12.sp)
+                    Box(Modifier.fillMaxWidth(.65f).height(if(n==0)2.dp else (90f*n/max).dp).clip(RoundedCornerShape(topStart=4.dp,topEnd=4.dp)).background(p.primary))
+                    LifeSmall(if(w.chinese)listOf("一","二","三","四","五","六","日").getOrElse(i){""} else listOf("M","T","W","T","F","S","S").getOrElse(i){""})
+                }
+            }
+        }
+    }
+    LifeHeading(l(R.string.life_u_ba461df6))
+    val history=data.optJSONObject("history")
+    LifeRecordRows(entries,history?.optString("zone")?:"UTC",history?.optString("day").orEmpty(),busy)
+    if(more)LifeButton(l(R.string.life_u_1ad89e21),!busy,modifier=Modifier.fillMaxWidth(),onClick=onMore)
+}

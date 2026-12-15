@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { initialState,lifeError,normalizeSettings } from './contract.mjs';
+import { initialState,lifeError,normalizeSettings,taskRegistry } from './contract.mjs';
 export class LifeStore {
   constructor(directory) {
     mkdirSync(directory,{recursive:true,mode:0o700});
@@ -18,10 +18,17 @@ export class LifeStore {
   }
   read(){
     const s=JSON.parse(this.db.prepare('SELECT json FROM life_state WHERE id=1').get().json);
-    if(s.version!==1||!Array.isArray(s.events)||!Array.isArray(s.batches))throw lifeError('LIFE_SCHEMA_UNSUPPORTED');
+    if(![1,2].includes(s.version)||!Array.isArray(s.events)||!Array.isArray(s.batches))throw lifeError('LIFE_SCHEMA_UNSUPPORTED');
     s.settings=normalizeSettings(s.settings);
-    s.rewards??=[];s.redemptions??=[];
-    if(!Array.isArray(s.rewards)||!Array.isArray(s.redemptions))throw lifeError('LIFE_SCHEMA_UNSUPPORTED');
+    // Existing pending v7 batches are immediately eligible; retain expiry and claim fences.
+    for(const batch of s.batches)if(batch.status==='pending')batch.due=Math.min(batch.due,batch.first);
+    // JSON v1 -> v2 is additive and committed only with the next normal transaction.
+    // Preserve all original IDs, event/receipt fields and SQLite table format.
+    s.version=2;s.rewards??=[];s.redemptions??=[];s.refunds??=[];
+    s.task_registry??=[...taskRegistry(s)].map(([id,sample])=>({id,sample}));
+    s.sync??={baselines:[],pending:null,last:null};s.preferences??={layout:'grid',sound:true,haptic:true,animation:true};
+    if(!Array.isArray(s.rewards)||!Array.isArray(s.redemptions)||!Array.isArray(s.refunds)||!Array.isArray(s.task_registry)||
+      !s.sync||typeof s.sync!=='object'||Array.isArray(s.sync)||!Array.isArray(s.sync.baselines))throw lifeError('LIFE_SCHEMA_UNSUPPORTED');
     return s;
   }
   mutate(fn){

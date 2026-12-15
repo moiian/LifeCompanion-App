@@ -1,0 +1,352 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="life_u_00d226e2" formatted="false">"Goal name"</string>
+    <string name="life_u_00da4b2b" formatted="false">"Celebration animation"</string>
+    <string name="life_u_00f61d7e" formatted="false">"One-time date must be within the plan."</string>
+    <string name="life_u_0142228a" formatted="false">"Stats"</string>
+    <string name="life_u_0220309c" formatted="false">"Requirements summary"</string>
+    <string name="life_u_03d87245" formatted="false">"Sample"</string>
+    <string name="life_u_044721dd" formatted="false">"Haptic feedback"</string>
+    <string name="life_u_057deee0" formatted="false">"Complete"</string>
+    <string name="life_u_05a41f42" formatted="false">"Daily target"</string>
+    <string name="life_u_06bf06f1" formatted="false">"Last three months · tap a day"</string>
+    <string name="life_u_07d18fbb" formatted="false">"Sample test plan"</string>
+    <string name="life_u_09372324" formatted="false">"Network or GitHub request failed. Check the connection."</string>
+    <string name="life_u_09d26735" formatted="false">"Invalid format or version; check the input."</string>
+    <string name="life_u_0b6486fd" formatted="false">"Reward or balance changed. Refresh and try again."</string>
+    <string name="life_u_0c26ff4e" formatted="false">"Adopt remote (preview again)"</string>
+    <string name="life_u_0c36fe98" formatted="false">"Check-in settings"</string>
+    <string name="life_u_0c5f02ed" formatted="false">"Enter a goal."</string>
+    <string name="life_u_0d7a96dc" formatted="false">"Local JSON"</string>
+    <string name="life_u_0eef453d" formatted="false">"No companions available."</string>
+    <string name="life_u_0efa2232" formatted="false">"Copied"</string>
+    <string name="life_u_0f77ae6e" formatted="false">"Import plan JSON"</string>
+    <string name="life_u_136230b6" formatted="false">"Choose at least one weekday."</string>
+    <string name="life_u_152c1856" formatted="false">"Refresh status"</string>
+    <string name="life_u_154da3a3" formatted="false">"Data capacity reached; records have not been truncated."</string>
+    <string name="life_u_157d79ca" formatted="false">"Restore"</string>
+    <string name="life_u_15f3a7c5" formatted="false">"Confirm redemption"</string>
+    <string name="life_u_174ff628" formatted="false">"Verify previous sync"</string>
+    <string name="life_u_1a7c1a39" formatted="false">"Invalid JSON"</string>
+    <string name="life_u_1a917b31" formatted="false">"Refresh state"</string>
+    <string name="life_u_1abc9f46" formatted="false">"Local and remote differ; no common baseline."</string>
+    <string name="life_u_1ad89e21" formatted="false">"Load more"</string>
+    <string name="life_u_1ca49daa" formatted="false">"Ledger restore preview"</string>
+    <string name="life_u_1ce8dc48" formatted="false">"Refunds"</string>
+    <string name="life_u_1d415491" formatted="false">"Proactive contact is disabled for this companion"</string>
+    <string name="life_u_1ddbe4af" formatted="false">"Confirm sync"</string>
+    <string name="life_u_1de502ca" formatted="false">"No record change"</string>
+    <string name="life_u_1deda090" formatted="false">"Resolve plan or requirements conflicts first."</string>
+    <string name="life_u_1e6722ca" formatted="false">"Operation not completed. Refresh to verify."</string>
+    <string name="life_u_1f7b0eec" formatted="false">"Sounds: Kenney Interface Sounds 1.0 (CC0). Two short local confirmation effects."</string>
+    <string name="life_u_206a88fe" formatted="false">"Conflict"</string>
+    <string name="life_u_212c4b4a" formatted="false">"Not connected"</string>
+    <string name="life_u_2133ae29" formatted="false">"Health"</string>
+    <string name="life_u_23526e3a" formatted="false">"Weekdays"</string>
+    <string name="life_u_24c83e8c" formatted="false">"Check-in feedback"</string>
+    <string name="life_u_24dfbf6c" formatted="false">"Edit"</string>
+    <string name="life_u_2564a203" formatted="false">"Wish fulfilled!"</string>
+    <string name="life_u_25dbbb48" formatted="false">"Reconnect required"</string>
+    <string name="life_u_28cf2f26" formatted="false">"Local version"</string>
+    <string name="life_u_2ab4b01b" formatted="false">"Nothing is changed until confirmed. Changes to either side or authorization require a new preview."</string>
+    <string name="life_u_2bb2cb1d" formatted="false">"Close"</string>
+    <string name="life_u_2bc3df8b" formatted="false">"Data sync"</string>
+    <string name="life_u_2bf6cf44" formatted="false">"No life plan"</string>
+    <string name="life_u_2df9c22e" formatted="false">"tasks"</string>
+    <string name="life_u_2e572525" formatted="false">"Original redemption: "</string>
+    <string name="life_u_2ee60d62" formatted="false">"Previous week"</string>
+    <string name="life_u_2f7e3514" formatted="false">"Unlimited redemptions, subject to available coins."</string>
+    <string name="life_u_2fcfbfc7" formatted="false">"Refund this redemption"</string>
+    <string name="life_u_2ff1b5dd" formatted="false">"The remote outcome may be unknown. This only clears the local receipt; it does not undo a remote commit or delete local data. A fresh comparison is required."</string>
+    <string name="life_u_300092bb" formatted="false">"Negative ledger balance: "</string>
+    <string name="life_u_30c562fd" formatted="false">"Create task &amp; plan"</string>
+    <string name="life_u_31d381d1" formatted="false">"Today · "</string>
+    <string name="life_u_33e3386e" formatted="false">"Coin cost"</string>
+    <string name="life_u_34671017" formatted="false">"Undo check-in"</string>
+    <string name="life_u_34c80b8e" formatted="false">"Saved tasks, drafts and history will not change."</string>
+    <string name="life_u_34e45a40" formatted="false">"Real and sample plan records remain separate."</string>
+    <string name="life_u_35b3562e" formatted="false">"Sync ledger only"</string>
+    <string name="life_u_360a4c3f" formatted="false">"Check-in"</string>
+    <string name="life_u_3649e5d8" formatted="false">"Sync a compatible life plan first."</string>
+    <string name="life_u_366dab46" formatted="false">"Not enough"</string>
+    <string name="life_u_377f486d" formatted="false">"Abandon pending receipt"</string>
+    <string name="life_u_37d92571" formatted="false">"Check-in and redemption sounds"</string>
+    <string name="life_u_37eead7d" formatted="false">"Sync preview"</string>
+    <string name="life_u_38cf45d5" formatted="false">"Previously known document is missing."</string>
+    <string name="life_u_3911e97e" formatted="false">"Preselect and save immediately; respects each companion\'s DND, authorization, stop and undo settings."</string>
+    <string name="life_u_39c80c9e" formatted="false">"Review exact upload JSON"</string>
+    <string name="life_u_3a65493c" formatted="false">"Not scheduled"</string>
+    <string name="life_u_3aef3b90" formatted="false">"Asset licenses"</string>
+    <string name="life_u_3b47aff5" formatted="false">"Undo redemption"</string>
+    <string name="life_u_3befa370" formatted="false">"Refund"</string>
+    <string name="life_u_3c65c499" formatted="false">"Completion condition"</string>
+    <string name="life_u_3ce187e5" formatted="false">"Reload draft?"</string>
+    <string name="life_u_3de6ca61" formatted="false">"Companions can draft requirements in chat. Review goals and constraints before confirming upload."</string>
+    <string name="life_u_3e924771" formatted="false">"Companion wake is not ready."</string>
+    <string name="life_u_3ef922d3" formatted="false">"No records yet"</string>
+    <string name="life_u_403a8ca2" formatted="false">"Revision"</string>
+    <string name="life_u_403c07c9" formatted="false">"Proposed version"</string>
+    <string name="life_u_41bf3736" formatted="false">"Configured"</string>
+    <string name="life_u_4341f56b" formatted="false">"None"</string>
+    <string name="life_u_436a897e" formatted="false">"Abandon pending receipt (unknown result)"</string>
+    <string name="life_u_44663abe" formatted="false">"History"</string>
+    <string name="life_u_4500c85c" formatted="false">"Target already reached. Refresh."</string>
+    <string name="life_u_4595fc46" formatted="false">"Tap + to create your first task and plan."</string>
+    <string name="life_u_4813c6c4" formatted="false">"Keep local (preview again)"</string>
+    <string name="life_u_483fcc87" formatted="false">"Refresh connection"</string>
+    <string name="life_u_4866918c" formatted="false">"Wish filter"</string>
+    <string name="life_u_49582491" formatted="false">"Paste plan.json, validate and review before import. Existing history and coins are retained."</string>
+    <string name="life_u_49b15e34" formatted="false">"Sports"</string>
+    <string name="life_u_4a504a7e" formatted="false">"Real domain"</string>
+    <string name="life_u_4a64cb29" formatted="false">"Companion encouragement"</string>
+    <string name="life_u_4b71c287" formatted="false">"Local data changed during sync."</string>
+    <string name="life_u_4b9b6d5c" formatted="false">"Rev"</string>
+    <string name="life_u_4bd494ed" formatted="false">"Outside active dates"</string>
+    <string name="life_u_4d850a4a" formatted="false">"Weekly check-ins"</string>
+    <string name="life_u_4e59f601" formatted="false">"/day"</string>
+    <string name="life_u_4e8d70a4" formatted="false">"Once"</string>
+    <string name="life_u_4ed77d49" formatted="false">"Verify the previous check-in first."</string>
+    <string name="life_u_4f12d9b7" formatted="false">"Read draft"</string>
+    <string name="life_u_50791133" formatted="false">"Life requirements"</string>
+    <string name="life_u_53458891" formatted="false">"No document"</string>
+    <string name="life_u_53520fa5" formatted="false">"↻ Sync life data"</string>
+    <string name="life_u_5379bd2c" formatted="false">"View feedback JSON"</string>
+    <string name="life_u_54c50d7c" formatted="false">"Today\'s net check-ins"</string>
+    <string name="life_u_54e1c767" formatted="false">"Restore appends compatible history without triggering companions or celebrations."</string>
+    <string name="life_u_5616949d" formatted="false">"Real"</string>
+    <string name="life_u_56261e19" formatted="false">"A confirmed sync is still unverified. Verification will not upload again or delete local data."</string>
+    <string name="life_u_564bbefc" formatted="false">"Completion: "</string>
+    <string name="life_u_56ee7c51" formatted="false">"Enter a name."</string>
+    <string name="life_u_5731f244" formatted="false">"Plan time zone"</string>
+    <string name="life_u_57b12c8c" formatted="false">"Preview selected resolution"</string>
+    <string name="life_u_587a1cfa" formatted="false">"Date YYYY-MM-DD"</string>
+    <string name="life_u_5896f93f" formatted="false">"Pending receipt abandoned; remote outcome unknown."</string>
+    <string name="life_u_59b65a38" formatted="false">"Unchanged"</string>
+    <string name="life_u_5a789376" formatted="false">"This choice is not available."</string>
+    <string name="life_u_5acbc8c1" formatted="false">"Date changed; check history."</string>
+    <string name="life_u_5b013458" formatted="false">"Refunded"</string>
+    <string name="life_u_5b3fb5d5" formatted="false">"Keep editing"</string>
+    <string name="life_u_5dc198c1" formatted="false">"No archived wishes"</string>
+    <string name="life_u_5dc1c25c" formatted="false">"Data changed. Refresh and try again."</string>
+    <string name="life_u_5e361ba4" formatted="false">"Check-ins"</string>
+    <string name="life_u_5ebc9ab3" formatted="false">"Success"</string>
+    <string name="life_u_5ec455d1" formatted="false">"Confirm import"</string>
+    <string name="life_u_618a47ce" formatted="false">"Refund original coins: "</string>
+    <string name="life_u_62543bcb" formatted="false">"Sync life data"</string>
+    <string name="life_u_63e7ea02" formatted="false">"View requirements"</string>
+    <string name="life_u_63fa1d65" formatted="false">"History changed; refreshed first page."</string>
+    <string name="life_u_65b38458" formatted="false">"Coins refunded"</string>
+    <string name="life_u_66b800d8" formatted="false">"Preview requirements upload"</string>
+    <string name="life_u_684664e8" formatted="false">"No matching icons"</string>
+    <string name="life_u_68a33c28" formatted="false">"Check-in entries"</string>
+    <string name="life_u_68ba1eda" formatted="false">"Legacy authorization cleanup is pending; check app settings."</string>
+    <string name="life_u_68cfc1e3" formatted="false">"General"</string>
+    <string name="life_u_6918eb40" formatted="false">"Scheduled days"</string>
+    <string name="life_u_69496027" formatted="false">"Redeemed"</string>
+    <string name="life_u_698ba73f" formatted="false">"Retry last"</string>
+    <string name="life_u_69c52d27" formatted="false">"Advanced · edit requirements.json"</string>
+    <string name="life_u_69f2e250" formatted="false">"Restore"</string>
+    <string name="life_u_6a3d2fed" formatted="false">"Plan name"</string>
+    <string name="life_u_6dcc3969" formatted="false">"Data repository"</string>
+    <string name="life_u_6ea58854" formatted="false">"Last result: "</string>
+    <string name="life_u_72bc4918" formatted="false">"Explicit ledger restore is required."</string>
+    <string name="life_u_731ff99a" formatted="false">"start"</string>
+    <string name="life_u_735d4642" formatted="false">"Redemption history ›"</string>
+    <string name="life_u_74b74dea" formatted="false">"New empty draft"</string>
+    <string name="life_u_74c14104" formatted="false">"Enter a completion condition, 0–1000 coins and a target of 1–99."</string>
+    <string name="life_u_74e0b4c2" formatted="false">"times"</string>
+    <string name="life_u_7571522c" formatted="false">"Redemptions"</string>
+    <string name="life_u_75df9085" formatted="false">"Undo"</string>
+    <string name="life_u_760dbf43" formatted="false">"Archived tasks"</string>
+    <string name="life_u_765f0ea9" formatted="false">"Today"</string>
+    <string name="life_u_7788e3ca" formatted="false">"Add wish"</string>
+    <string name="life_u_785802a3" formatted="false">"Tap to change icon"</string>
+    <string name="life_u_7895f210" formatted="false">"Load history"</string>
+    <string name="life_u_79c0caa3" formatted="false">"Life data sync"</string>
+    <string name="life_u_7bb69ea2" formatted="false">"Target/day"</string>
+    <string name="life_u_7cbd7c90" formatted="false">"Coins/check-in"</string>
+    <string name="life_u_7e7ba704" formatted="false">"Daily"</string>
+    <string name="life_u_7eff1c83" formatted="false">"Existing suggested time"</string>
+    <string name="life_u_7f68c3ea" formatted="false">"Real and sample data cannot be mixed."</string>
+    <string name="life_u_7fde0307" formatted="false">"Net coins earned"</string>
+    <string name="life_u_801e7d48" formatted="false">"Task name"</string>
+    <string name="life_u_80909c10" formatted="false">"Ledger histories diverged; inspect original data."</string>
+    <string name="life_u_81173a3a" formatted="false">"Updated"</string>
+    <string name="life_u_81d552a7" formatted="false">"Filter: "</string>
+    <string name="life_u_82433601" formatted="false">"Today"</string>
+    <string name="life_u_82f80754" formatted="false">"Advanced import"</string>
+    <string name="life_u_83db8f12" formatted="false">"Previous sync is unconfirmed. Open Data sync to verify."</string>
+    <string name="life_u_844b51aa" formatted="false">"Full plan JSON"</string>
+    <string name="life_u_8515e0bc" formatted="false">"Scheduled or recorded"</string>
+    <string name="life_u_85a55622" formatted="false">"Refresh local state"</string>
+    <string name="life_u_85b1d6de" formatted="false">"Coins &amp; rewards ledger"</string>
+    <string name="life_u_8697a898" formatted="false">"Active"</string>
+    <string name="life_u_86a86e1e" formatted="false">"No matching tasks."</string>
+    <string name="life_u_876a17aa" formatted="false">"Search icons"</string>
+    <string name="life_u_892ee2ed" formatted="false">"Select icon"</string>
+    <string name="life_u_8aee77c1" formatted="false">"Ledger restore required"</string>
+    <string name="life_u_8bb02030" formatted="false">"End YYYY-MM-DD"</string>
+    <string name="life_u_8bfdc448" formatted="false">"Life plan imported"</string>
+    <string name="life_u_8c88b69a" formatted="false">"Sync plan only"</string>
+    <string name="life_u_8cd26004" formatted="false">"Undo last redemption"</string>
+    <string name="life_u_8d31e48c" formatted="false">"Save &amp; preview upload"</string>
+    <string name="life_u_8d631c70" formatted="false">"Acknowledge and abandon"</string>
+    <string name="life_u_8e5143ad" formatted="false">"The previous check-in is unverified. Retry with the same id, or refresh to inspect actual progress."</string>
+    <string name="life_u_8e76d140" formatted="false">"Archived"</string>
+    <string name="life_u_8edde39d" formatted="false">"Plan &amp; data"</string>
+    <string name="life_u_8fbaa744" formatted="false">"Draft saved"</string>
+    <string name="life_u_90198466" formatted="false">"Selected weekdays"</string>
+    <string name="life_u_9064b96d" formatted="false">"Life &amp; leisure"</string>
+    <string name="life_u_910ccc06" formatted="false">"Archived wishes"</string>
+    <string name="life_u_9199b811" formatted="false">"Next week"</string>
+    <string name="life_u_91cc72b1" formatted="false">"Edit task"</string>
+    <string name="life_u_92022371" formatted="false">"Sample data"</string>
+    <string name="life_u_924ec20e" formatted="false">"No life plan. Create a task, sync or import manually."</string>
+    <string name="life_u_92e12f3b" formatted="false">"Contact after check-in"</string>
+    <string name="life_u_9696c308" formatted="false">"Last full success: "</string>
+    <string name="life_u_97e2ff6d" formatted="false">"coins"</string>
+    <string name="life_u_982ffc0b" formatted="false">"Confirm refund"</string>
+    <string name="life_u_9833e57c" formatted="false">"Artwork and sound licenses"</string>
+    <string name="life_u_989e7bfa" formatted="false">"Coins per check-in"</string>
+    <string name="life_u_98d24810" formatted="false">"Active"</string>
+    <string name="life_u_99248ed8" formatted="false">"Work &amp; study"</string>
+    <string name="life_u_99c4e463" formatted="false">"Other"</string>
+    <string name="life_u_9a576c98" formatted="false">"Data to upload"</string>
+    <string name="life_u_9a8b0319" formatted="false">"Archived tasks and wishes"</string>
+    <string name="life_u_9ae53621" formatted="false">"Preview plan"</string>
+    <string name="life_u_9b48918f" formatted="false">"Enter a plan name, valid zone and dates spanning at most 365 days."</string>
+    <string name="life_u_a189f50a" formatted="false">"Partial"</string>
+    <string name="life_u_a2688e12" formatted="false">"Unknown"</string>
+    <string name="life_u_a3d5c14c" formatted="false">"Confirm ledger restore"</string>
+    <string name="life_u_a3e6ea56" formatted="false">"Undo last redemption"</string>
+    <string name="life_u_a48c78dd" formatted="false">"Cost must be 1–100000."</string>
+    <string name="life_u_a4c62d33" formatted="false">"Start YYYY-MM-DD"</string>
+    <string name="life_u_a53490ab" formatted="false">"Remote revision or content conflict."</string>
+    <string name="life_u_a5367353" formatted="false">" · Archived"</string>
+    <string name="life_u_a60dc679" formatted="false">"Unsaved edits on this page will be discarded."</string>
+    <string name="life_u_a731a273" formatted="false">"Remaining coins"</string>
+    <string name="life_u_a73db80b" formatted="false">"Repository authorization unavailable. Check Data repository in app settings."</string>
+    <string name="life_u_a7a7a4a3" formatted="false">"Copy feedback JSON"</string>
+    <string name="life_u_a9b1bab6" formatted="false">"Refresh &amp; inspect"</string>
+    <string name="life_u_a9eb2858" formatted="false">"Life and memory share the app repository authorization and sync separately."</string>
+    <string name="life_u_aa3fa138" formatted="false">"Follows the app theme; sounds respect silent mode and DND."</string>
+    <string name="life_u_aa76e484" formatted="false">"Records"</string>
+    <string name="life_u_b0199bb4" formatted="false">"Redeem"</string>
+    <string name="life_u_b0ac5409" formatted="false">"Remote ledger"</string>
+    <string name="life_u_b0d9e697" formatted="false">"Task statistics"</string>
+    <string name="life_u_b1061b91" formatted="false">"History is retained. Unsaved edits are not included."</string>
+    <string name="life_u_b1552fa1" formatted="false">"Create or import a life plan first."</string>
+    <string name="life_u_b1d257a2" formatted="false">"Back"</string>
+    <string name="life_u_b305054d" formatted="false">"Proposed JSON"</string>
+    <string name="life_u_b4332899" formatted="false">"Available coins"</string>
+    <string name="life_u_b445516d" formatted="false">"Plan import preview"</string>
+    <string name="life_u_b5194307" formatted="false">"Category"</string>
+    <string name="life_u_b6fa6e2c" formatted="false">"Coins per check-in"</string>
+    <string name="life_u_b7f71ffd" formatted="false">"Sound &amp; display"</string>
+    <string name="life_u_b81f7a35" formatted="false">"Ledger restored; sync all again."</string>
+    <string name="life_u_b88a3aad" formatted="false">"Manage data repository"</string>
+    <string name="life_u_b891585f" formatted="false">"Remote commit: "</string>
+    <string name="life_u_b8972a75" formatted="false">"Filter"</string>
+    <string name="life_u_b9e87a9d" formatted="false">"Plan goal"</string>
+    <string name="life_u_ba461df6" formatted="false">"Check-in history"</string>
+    <string name="life_u_ba4d0783" formatted="false">"Swipe or tap to manage · personal wishes"</string>
+    <string name="life_u_bb3b57b7" formatted="false">"Basic information"</string>
+    <string name="life_u_bc9061b1" formatted="false">"Life check-in"</string>
+    <string name="life_u_bd7a21d1" formatted="false">"Restore"</string>
+    <string name="life_u_bd9ef927" formatted="false">"Feedback"</string>
+    <string name="life_u_bda6127b" formatted="false">"Download"</string>
+    <string name="life_u_be2c58b6" formatted="false">"Expected ledger balance: "</string>
+    <string name="life_u_be451a1c" formatted="false">"Details"</string>
+    <string name="life_u_bead96fa" formatted="false">"Events: "</string>
+    <string name="life_u_bef261c4" formatted="false">"Check-in calendar"</string>
+    <string name="life_u_bfc2a6a5" formatted="false">"Archived"</string>
+    <string name="life_u_c12ab1e5" formatted="false">"Wish shop"</string>
+    <string name="life_u_c15cf86b" formatted="false">"The original entry is kept; a refund is appended."</string>
+    <string name="life_u_c22f19b9" formatted="false">"Confirm archive"</string>
+    <string name="life_u_c231c20e" formatted="false">"Add task"</string>
+    <string name="life_u_c2bb95b6" formatted="false">"Description (optional)"</string>
+    <string name="life_u_c3952e36" formatted="false">"No archived tasks"</string>
+    <string name="life_u_c418f041" formatted="false">"Remote version"</string>
+    <string name="life_u_c46abce0" formatted="false">"Adopt remote and publish new revision"</string>
+    <string name="life_u_c56732b7" formatted="false">"Effective check-ins: "</string>
+    <string name="life_u_c66adbd8" formatted="false">"Sync successful"</string>
+    <string name="life_u_c6f294d3" formatted="false">"Archive"</string>
+    <string name="life_u_c7df90e4" formatted="false">"Statistics"</string>
+    <string name="life_u_c89a5c42" formatted="false">"Estimated remaining: "</string>
+    <string name="life_u_c8b11675" formatted="false">"Both sides have changed."</string>
+    <string name="life_u_c95ee2cf" formatted="false">"Schedule"</string>
+    <string name="life_u_c962f5f8" formatted="false">"Sync state updated"</string>
+    <string name="life_u_ca5fccb4" formatted="false">"Refreshed"</string>
+    <string name="life_u_ca9f3da3" formatted="false">"Plan or requirements may sync first; then explicitly restore the ledger and sync all again."</string>
+    <string name="life_u_cb708218" formatted="false">"Partial sync"</string>
+    <string name="life_u_cc124464" formatted="false">"The current plan changes only after confirmation."</string>
+    <string name="life_u_cc19e09f" formatted="false">"Incomplete"</string>
+    <string name="life_u_cc40b17d" formatted="false">"No draft"</string>
+    <string name="life_u_cc7cec6f" formatted="false">"Generated from the current domain; review the full data before upload."</string>
+    <string name="life_u_cd20959a" formatted="false">"Pale: unknown schedule · blank: unscheduled · green: completed"</string>
+    <string name="life_u_cd4cfa84" formatted="false">"Advanced import &amp; JSON"</string>
+    <string name="life_u_ce93882b" formatted="false">"Import plan JSON manually"</string>
+    <string name="life_u_cf00b0d4" formatted="false">"Today complete"</string>
+    <string name="life_u_cf4ccdbf" formatted="false">"Remote changed during sync."</string>
+    <string name="life_u_cfdc4471" formatted="false">"Clear ×"</string>
+    <string name="life_u_d004abd5" formatted="false">"Create a life plan"</string>
+    <string name="life_u_d03ea3f8" formatted="false">"Execution feedback"</string>
+    <string name="life_u_d0c0f76d" formatted="false">"Current domain is sample"</string>
+    <string name="life_u_d0f493f2" formatted="false">"Goal · "</string>
+    <string name="life_u_d10592ca" formatted="false">". Future check-ins restore available coins."</string>
+    <string name="life_u_d3ee199e" formatted="false">"Sample domain"</string>
+    <string name="life_u_d3f73c7c" formatted="false">"Upload"</string>
+    <string name="life_u_d44ad77b" formatted="false">"Saved"</string>
+    <string name="life_u_d47b41e2" formatted="false">"Full ledger JSON"</string>
+    <string name="life_u_d6951da1" formatted="false">"Weekly"</string>
+    <string name="life_u_d7036d08" formatted="false">"Redemption rule"</string>
+    <string name="life_u_d7abb8ad" formatted="false">"Advanced"</string>
+    <string name="life_u_d7c903f3" formatted="false">"No wishes. Tap + to add one."</string>
+    <string name="life_u_d9009591" formatted="false">"records"</string>
+    <string name="life_u_d91dc707" formatted="false">"Load statistics"</string>
+    <string name="life_u_d9bb7f23" formatted="false">"Restore wish"</string>
+    <string name="life_u_da0472c5" formatted="false">"Life plan"</string>
+    <string name="life_u_db11d3ed" formatted="false">"Save"</string>
+    <string name="life_u_dc6ce6cc" formatted="false">"Redemption already recorded; no duplicate charge."</string>
+    <string name="life_u_de014055" formatted="false">"Discard unsaved changes?"</string>
+    <string name="life_u_de0688cd" formatted="false">"Edit wish"</string>
+    <string name="life_u_de27cb76" formatted="false">"Check-in undone"</string>
+    <string name="life_u_deed5756" formatted="false">"Preview feedback upload"</string>
+    <string name="life_u_dffa34e2" formatted="false">"Local ledger"</string>
+    <string name="life_u_e0c6d595" formatted="false">"Remote JSON"</string>
+    <string name="life_u_e290418c" formatted="false">"Wish name"</string>
+    <string name="life_u_e2dfedf6" formatted="false">"Redeem"</string>
+    <string name="life_u_e2f391e7" formatted="false">"Cancel"</string>
+    <string name="life_u_e3196bae" formatted="false">"Active wishes"</string>
+    <string name="life_u_e3575598" formatted="false">"Data conflict. Original data retained; compare again."</string>
+    <string name="life_u_e3e5f2ac" formatted="false">"Status not loaded"</string>
+    <string name="life_u_e3fa3445" formatted="false">"Remote feedback includes unverified history."</string>
+    <string name="life_u_e6e01c15" formatted="false">"Archived"</string>
+    <string name="life_u_e714a8b4" formatted="false">"Rewards"</string>
+    <string name="life_u_e778f38d" formatted="false">"Tap to check in · long-press to manage"</string>
+    <string name="life_u_e83e7070" formatted="false">"Archived"</string>
+    <string name="life_u_ea4c8c55" formatted="false">"Load local life data"</string>
+    <string name="life_u_ea614756" formatted="false">"Unknown sync result"</string>
+    <string name="life_u_eb60a1ad" formatted="false">"Archive and keep history"</string>
+    <string name="life_u_ed135238" formatted="false">"Full JSON"</string>
+    <string name="life_u_ee518b73" formatted="false">"Cost: "</string>
+    <string name="life_u_eefbc648" formatted="false">"Compare all life data first, then confirm. Companion memory is not included."</string>
+    <string name="life_u_ef22c1d2" formatted="false">"All"</string>
+    <string name="life_u_ef9ddb8f" formatted="false">"Not selected"</string>
+    <string name="life_u_f02e32c4" formatted="false">"Local changes pending"</string>
+    <string name="life_u_f05041a4" formatted="false">"Effective check-ins"</string>
+    <string name="life_u_f16e5f71" formatted="false">"Reload"</string>
+    <string name="life_u_f274745a" formatted="false">"Review the data and try again."</string>
+    <string name="life_u_f607987d" formatted="false">"Change layout"</string>
+    <string name="life_u_f6c60704" formatted="false">"Open the app\'s Settings → Data repository, then return and refresh."</string>
+    <string name="life_u_f7076ff6" formatted="false">"History changed; refreshed."</string>
+    <string name="life_u_f82083c4" formatted="false">"Requirements draft"</string>
+    <string name="life_u_f8a70bb6" formatted="false">"Open management"</string>
+    <string name="life_u_f8ef3eb6" formatted="false">"OK"</string>
+    <string name="life_u_fafcc82c" formatted="false">"Historical schedule unknown"</string>
+    <string name="life_u_fb9386bb" formatted="false">"Restore cloud ledger"</string>
+    <string name="life_u_fbb8591e" formatted="false">"Save draft"</string>
+    <string name="life_u_fe8862e4" formatted="false">"Blocked"</string>
+    <string name="life_u_fea26394" formatted="false">"Discard"</string>
+    <string name="life_u_fee07646" formatted="false">"Local matches confirmed baseline"</string>
+</resources>
