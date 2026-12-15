@@ -417,6 +417,32 @@ export class CompanionLearning {
     while(count>1&&jsonEstimate(activeMessages(page.messages.slice(0,count),state,this.getLocale(),this.getStickers()))>limits.sourceTokens)count--;
     return count<page.messages.length?{...await this.store.listMessages(id,{after,limit:count}),hasMore:true}:page;
   }
+  // Short answers may confirm an assistant's prior question or commitment
+  // even when its message has already passed the fact cursor. Recover a
+  // narrow adjacent context without making that old material new evidence.
+  async precedingLearningContext(id,after,state,messages,signal) {
+    const first=messages.findIndex(message=>message.role==='user'&&message.text.trim());
+    if(first<0||[...messages[first].text].length>64)return {assistant:false,context:[]};
+    if(messages.slice(0,first).some(message=>message.role==='assistant'&&message.text.trim()))
+      return {assistant:true,context:[]}; // already in the supplied batch
+    const seq=Number(after.slice(4)),baseline=Number(baselineCursor(state).slice(4));
+    if(seq<=baseline||!Number.isSafeInteger(seq+1))return {assistant:false,context:[]};
+    const page=await this.store.listMessages(id,{before:'seq:'+(seq+1),limit:2});
+    checkSignal(signal);
+    const context=[];
+    for(const source of activeMessages(page.messages,state,this.getLocale(),this.getStickers())) {
+      if(!['user','assistant'].includes(source.role)||source.type==='task'||
+        await this.hasExcludedSources(id,[source.id],state))continue;
+      context.push({role:source.role,type:source.type,text:source.text,contextOnly:true});
+    }
+    const assistant=context.at(-1)?.role==='assistant'&&Boolean(context.at(-1)?.text.trim());
+    if(!assistant)return {assistant:false,context:[]};
+    // The old text is only disambiguating context. Never truncate a question
+    // into a misleading partial one or supply its ID as fresh evidence.
+    const bounded=jsonEstimate(context)<=768?context:
+      jsonEstimate(context.slice(-1))<=768?context.slice(-1):[];
+    return {assistant:true,context:bounded};
+  }
   // A failed generation never advances a cursor. Only admission/truncation
   // failures change the next attempt's batch size. Persist retry metadata,
   // not prompt text or uncommitted model outputs; expiry survives restart.
@@ -452,9 +478,12 @@ export class CompanionLearning {
       const users=messages.filter(message=>message.role==='user'&&message.text.trim());
       const threshold=scope==='facts'?this.options.factLearningUserMessages:this.options.learningUserMessages;
       if(!page.messages.length||users.length&&users.length<threshold&&!force&&!page.hasMore)return {waiting:true};
-      if(scope==='facts'&&!force&&!page.hasMore&&users.length>0&&users.length<3&&users.every(briefAcknowledgement))return {waiting:true};
+      const priorContext=scope==='facts'&&users.length?
+        await this.precedingLearningContext(id,after,state,messages,signal):{assistant:false,context:[]};
+      if(scope==='facts'&&!force&&!page.hasMore&&users.length>0&&users.length<3&&
+        users.every(briefAcknowledgement)&&!priorContext.assistant)return {waiting:true};
       try {
-        const data=users.length?await prepare(messages,limits,page):null;
+        const data=users.length?await prepare(messages,limits,page,priorContext.context):null;
         if(users.length&&(attempt||resume)) {
           // Do not probe a larger batch halfway through an existing backlog:
           // a failed 2 -> 3 probe can halve it to 1 and increase total calls.
@@ -619,9 +648,9 @@ export class CompanionLearning {
     }
     return {expressions,jargon,jargonCandidates:[...pending.values()]};
   }
-  async extract(id,profile,messages,state,{locale,expected,signal,scope='facts',limits}) {
+  async extract(id,profile,messages,state,{locale,expected,signal,scope='facts',limits,priorContext=[]}) {
     const groups=learningSourceGroups(messages,limits.sourceTokens);
-    if(groups.length===1&&!groups[0][0]?.sourcePartial)return this.extractBatch(id,profile,messages,state,{locale,expected,signal,scope,limits});
+    if(groups.length===1&&!groups[0][0]?.sourcePartial)return this.extractBatch(id,profile,messages,state,{locale,expected,signal,scope,limits,priorContext});
     let merged;
     const canonical=new Map(messages.map(message=>[message.id,message]));
     for(const group of groups) {
@@ -648,7 +677,7 @@ export class CompanionLearning {
     }
     return merged;
   }
-  async extractBatch(id,profile,messages,state,{locale,expected,signal,scope='facts',limits}) {
+  async extractBatch(id,profile,messages,state,{locale,expected,signal,scope='facts',limits,priorContext=[]}) {
     const memory=scope==='facts'?await this.memoryFor(id):null;
     const candidates=memory?await memory.query({limit:this.options.memoryCandidates,maxBytes:this.options.memoryBytes}):{};
     // Reuse deterministic retrieval and semantic index matches, not an extra
@@ -679,10 +708,14 @@ export class CompanionLearning {
       ? 'Return complete JSON directly, without analysis. Copy sourceIds and evidence.sourceId exactly from messages[].id; never use array indices or attachment IDs. Excerpts marked sourcePartial are portions of the same real message. sourceContext head/tail helps distinguish fiction, quotations and corrections; it is not extra evidence. Only quote the actual text field. If omitted context could change a claim, omit it or mark it as inference; do not revise facts or events on ambiguous partial context. Use only directly supported claims; keep arrays concise.'
       : '直接输出完整JSON，不输出分析。sourceIds与evidence.sourceId必须逐字复制messages[].id，不能用序号或附件ID。sourcePartial标记的是同一条真实消息的原文片段；sourceContext首尾仅帮助辨别虚构、引用和纠正，不是额外证据，只能从text原文摘录。遗漏上下文可能改变含义时省略或标为推断；歧义片段不能修订事实或事件。只保留证据直接支持的有价值内容，各数组精简。';
     const scopeInstruction=scope==='language'?(locale==='en'?'Maintain expressions and jargon only; return other arrays empty.':'只维护表达和黑话，其他数组返回空。'):'';
+    const contextInstruction=priorContext.length?(locale==='en'
+      ?'\npriorContext is earlier chat only for resolving a short answer or reference. It is not new evidence; never cite it or assert a new fact from it alone.'
+      :'\npriorContext仅为理解短答或指代的先前对话，不能引用为新证据，不能仅凭它提取新事实。'):'';
     const system=dialoguePrompts[locale].learning+'\n'+learningProtocols[locale].learning+
-      (scope==='facts'?'\n'+maiBotLearningCopy[locale].maintenance+'\n'+learningProtocols[locale].events+'\n'+learningProtocols[locale].evidence:'')+'\n'+instruction+'\n'+scopeInstruction;
+      (scope==='facts'?'\n'+maiBotLearningCopy[locale].maintenance+'\n'+learningProtocols[locale].events+'\n'+learningProtocols[locale].evidence:'')+'\n'+instruction+'\n'+scopeInstruction+contextInstruction;
     const providedEntries=Object.fromEntries(Object.keys(entries).map(key=>[key,[]])),providedEvents=[],providedRecords=[];
-    const input={messages,existing:{...providedEntries,events:providedEvents,summary:''},suppliedMemories:[]};
+    const input={messages,existing:{...providedEntries,events:providedEvents,summary:''},suppliedMemories:[],
+      ...(priorContext.length?{priorContext}:{})};
     if(learningCost(system,input)>limits.inputTokens)fail('COMPANION_LEARNING_INPUT_BUDGET');
     let used=learningCost(system,input);
     const include=(list,item)=>{
@@ -869,7 +902,7 @@ export class CompanionLearning {
       for(let batch=0;learn&&batch<factLimit;batch++) {
         const state=await this.guard(id,expected,signal),after=baselineCursor(state,state.factLearningCursor??state.learningCursor);
         const prepared=await this.prepareLearningBatch(id,profile,state,after,'facts',{locale,expected,signal,force},
-          (messages,limits)=>this.extract(id,profile,messages,state,{locale,expected,signal,limits}));
+          (messages,limits,_page,priorContext)=>this.extract(id,profile,messages,state,{locale,expected,signal,limits,priorContext}));
         if(prepared.blocked){result.learningFailures.facts={code:prepared.code,retryAt:prepared.retryAt};break;}
         if(prepared.waiting)break;
         const {page,messages,data}=prepared;
