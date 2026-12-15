@@ -95,7 +95,11 @@ async function memoryArchiveSnapshot(root, companionId, spaces) {
         ...(sensitive ? { unavailable: true, reason: 'credential' } : { text: [...text].slice(0, 16384).join(''), truncated: [...text].length > 16384,
           ...(attachments.length ? { attachments } : {}) }) });
     }
-    return { profile, evidence };
+    // Digest only; failure to project never prevents the user's deletion.
+    // Null means a new archive has no provable portable fence (fail closed on cloud restore).
+    let archiveFence=null;
+    try { const {captureArchiveFence}=await import('../memory-sync/snapshot.mjs'); archiveFence=captureArchiveFence(root,companionId,binding); } catch {}
+    return { profile, evidence, archiveFence };
   } finally { store.close(); }
 }
 async function preserveEvidenceAttachments(evidence, binding, attachmentRoot) {
