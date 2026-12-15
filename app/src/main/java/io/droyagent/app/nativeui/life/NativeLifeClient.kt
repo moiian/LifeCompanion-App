@@ -13,6 +13,9 @@ import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.Base64 as GitBase64
+import org.json.JSONArray
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -33,6 +36,30 @@ internal class NativeLifeClient {
         .put("mode", mode).put("remote", remote ?: JSONObject.NULL).put("feedback", feedback ?: JSONObject.NULL))
     suspend fun ledgerRestore(document: JSONObject, expected: String) = call("/ledger-restore", JSONObject()
         .put("document", document).put("expected", expected))
+    suspend fun importPlanChecked(plan: JSONObject, expectedRevision: Long) = call("/import-checked",
+        JSONObject().put("plan", plan).put("expectedRevision", expectedRevision))
+    suspend fun editPlan(plan: JSONObject, expectedRevision: Long) = call("/edit-plan",
+        JSONObject().put("plan", plan).put("expectedRevision", expectedRevision))
+    suspend fun editTask(task: JSONObject, expectedRevision: Long) = call("/edit-task",
+        JSONObject().put("task", task).put("expectedRevision", expectedRevision))
+    suspend fun checkIn(value: JSONObject) = call("/check-in", value)
+    suspend fun rewardAction(value: JSONObject) = call("/reward-action", value)
+    suspend fun preferences(value: JSONObject) = call("/preferences", value)
+    suspend fun history(value: JSONObject) = call("/history", value)
+    suspend fun statistics(value: JSONObject) = call("/statistics", value)
+    suspend fun syncStatus(repositoryId: Long?) = call("/sync-status", JSONObject().put("repo_id", repositoryId ?: JSONObject.NULL))
+    internal suspend fun syncPreview(remote: JSONObject, choices: JSONObject, scope: String) = call("/sync-preview",
+        JSONObject().put("remote", remote).put("choices", choices).put("scope", scope))
+    internal suspend fun syncPrepare(previewId: String, repoId: Long, head: String) = call("/sync-prepare",
+        syncBinding(previewId, repoId, head))
+    internal suspend fun syncBegin(previewId: String, repoId: Long, head: String, target: String) = call("/sync-begin",
+        syncBinding(previewId, repoId, head).put("target", target))
+    internal suspend fun syncFinish(repoId: Long, target: String, head: String) = call("/sync-finish",
+        JSONObject().put("repo_id", repoId).put("target", target).put("head", head))
+    internal suspend fun syncAbandon(repoId: Long, target: String) = call("/sync-abandon",
+        JSONObject().put("repo_id", repoId).put("target", target).put("acknowledged", true))
+    private fun syncBinding(id: String, repoId: Long, head: String) =
+        JSONObject().put("preview_id", id).put("repo_id", repoId).put("head", head)
     private suspend fun call(path: String, body: JSONObject? = null): JSONObject {
         val envelope = transport.json("/droy/native/life" + path, if (body == null) "GET" else "POST", body)
         if (!envelope.optBoolean("ok")) throw NativeApiException(envelope.optJSONObject("error")?.optString("code") ?: "LIFE_OPERATION_FAILED")
@@ -117,7 +144,25 @@ internal class LifeGitCredentials(context: Context) {
 /** Fixed GitHub API origin, main branch, exact Task paths. No redirects, no
  * arbitrary URLs, no model-facing network tool. Metadata and repo ID are
  * rechecked before reads and writes. */
-internal class LifeGitClient {
+internal data class LifeRemoteSnapshot(val repositoryId: Long, val head: String, val tree: String,
+    val sample: Boolean, val files: Map<LifeFile, LifeGitFile?>) {
+    fun document() = JSONObject().put("repo_id", repositoryId).put("head", head).put("sample", sample)
+        .put("docs", JSONObject().put("plan", files[LifeFile.PLAN]?.json ?: JSONObject.NULL)
+            .put("requirements", files[LifeFile.REQUIREMENTS]?.json ?: JSONObject.NULL)
+            .put("feedback", files[LifeFile.FEEDBACK]?.json ?: JSONObject.NULL)
+            .put("ledger", files[LifeFile.ledger(sample)]?.json ?: JSONObject.NULL))
+}
+internal data class LifePreparedCommit(val repositoryId: Long, val parent: String, val target: String)
+private fun checkedSha(value: String): String {
+    if (!Regex("^[a-f0-9]{40}$").matches(value)) syncFail("LIFE_GIT_DOCUMENT")
+    return value
+}
+private fun gitBlobSha(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-1")
+    digest.update(("blob " + bytes.size + "\u0000").toByteArray(Charsets.UTF_8))
+    return digest.digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+}
+internal class LifeGitClient(private val fixtureRequest: ((LifeGitConfig, String, String, JSONObject?) -> JSONObject)? = null) {
     suspend fun verify(repo: String, token: String): LifeGitConfig = withContext(Dispatchers.IO) {
         if (!validRepo(repo) || !Regex("^[A-Za-z0-9_]{20,512}$").matches(token)) syncFail("LIFE_GIT_CONFIG")
         val candidate = LifeGitConfig(repo, 0, token)
@@ -128,7 +173,9 @@ internal class LifeGitClient {
         if (!validRepo(config.repo)) syncFail("LIFE_GIT_CONFIG")
         val info = request(config, "", "GET")
         val id = info.optLong("id")
-        if (!info.optBoolean("private") || id <= 0L || (config.id != 0L && config.id != id)) syncFail("LIFE_GIT_PRIVATE")
+        if (!info.optBoolean("private") || info.optString("visibility") != "private" ||
+            !info.optString("full_name").equals(config.repo, ignoreCase = true) || info.optString("default_branch") != "main" ||
+            id <= 0L || (config.id != 0L && config.id != id)) syncFail("LIFE_GIT_PRIVATE")
         return id
     }
     suspend fun read(config: LifeGitConfig, file: LifeFile): LifeGitFile = withContext(Dispatchers.IO) {
@@ -139,14 +186,15 @@ internal class LifeGitClient {
         try { readFile(config, file) }
         catch (e: LifeSyncException) { if (e.code == "LIFE_GIT_MISSING") null else throw e }
     }
-    private fun readFile(config: LifeGitConfig, file: LifeFile): LifeGitFile {
-        val raw = request(config, "/contents/" + file.path + "?ref=main", "GET")
+    private fun readFile(config: LifeGitConfig, file: LifeFile, ref: String = "main"): LifeGitFile {
+        if (ref != "main") checkedSha(ref)
+        val raw = request(config, "/contents/" + file.path + "?ref=" + ref, "GET")
         val sha = raw.optString("sha")
         if (raw.optString("type") != "file" || raw.optString("encoding") != "base64" ||
             !Regex("^[a-f0-9]{40}$").matches(sha) || raw.optLong("size", -1) !in 1..DOC_LIMIT.toLong()) syncFail("LIFE_GIT_DOCUMENT")
         try {
-            val bytes = Base64.decode(raw.getString("content"), Base64.DEFAULT)
-            if (bytes.size != raw.getInt("size") || bytes.size > DOC_LIMIT) syncFail("LIFE_GIT_DOCUMENT")
+            val bytes = GitBase64.getMimeDecoder().decode(raw.getString("content"))
+            if (bytes.size != raw.getInt("size") || bytes.size > DOC_LIMIT || gitBlobSha(bytes) != sha) syncFail("LIFE_GIT_DOCUMENT")
             return LifeGitFile(sha, JSONObject(strictUtf8(bytes)))
         } catch (e: LifeSyncException) { throw e }
         catch (_: Exception) { syncFail("LIFE_GIT_DOCUMENT") }
@@ -171,7 +219,92 @@ internal class LifeGitClient {
         val sha = result.optJSONObject("content")?.optString("sha")
         if (sha.isNullOrBlank() || readFile(config, upload.file).sha != sha) syncFail("LIFE_GIT_UNCONFIRMED")
     }
+    private fun head(config: LifeGitConfig): String {
+        val value = request(config, "/git/ref/heads/main", "GET")
+        val obj = value.getJSONObject("object")
+        if (value.optString("ref") != "refs/heads/main" || obj.optString("type") != "commit") syncFail("LIFE_GIT_DOCUMENT")
+        return checkedSha(obj.getString("sha"))
+    }
+    private fun optionalPinned(config: LifeGitConfig, file: LifeFile, ref: String): LifeGitFile? =
+        try { readFile(config, file, ref) }
+        catch (e: LifeSyncException) { if (e.code == "LIFE_GIT_MISSING") null else throw e }
+    suspend fun snapshot(config: LifeGitConfig, preferredSample: Boolean?): LifeRemoteSnapshot = withContext(Dispatchers.IO) {
+        verifyPrivate(config)
+        val ref = head(config)
+        val commit = request(config, "/git/commits/" + ref, "GET")
+        if (checkedSha(commit.getString("sha")) != ref) syncFail("LIFE_GIT_DOCUMENT")
+        val tree = checkedSha(commit.getJSONObject("tree").getString("sha"))
+        val plan = optionalPinned(config, LifeFile.PLAN, ref)
+        val requirements = optionalPinned(config, LifeFile.REQUIREMENTS, ref)
+        val sample = preferredSample ?: plan?.json?.getBoolean("sample") ?: requirements?.json?.getBoolean("sample") ?: false
+        val feedback = optionalPinned(config, LifeFile.FEEDBACK, ref)
+        val ledger = LifeFile.ledger(sample)
+        LifeRemoteSnapshot(config.id, ref, tree, sample, mapOf(LifeFile.PLAN to plan, LifeFile.REQUIREMENTS to requirements,
+            LifeFile.FEEDBACK to feedback, ledger to optionalPinned(config, ledger, ref)))
+    }
+    suspend fun currentHead(config: LifeGitConfig): String = withContext(Dispatchers.IO) { verifyPrivate(config); head(config) }
+    // Creates only unreachable objects; no ref or live file is changed until publish().
+    suspend fun prepareCommit(config: LifeGitConfig, snapshot: LifeRemoteSnapshot, writes: JSONObject): LifePreparedCommit = withContext(Dispatchers.IO) {
+        verifyPrivate(config)
+        if (snapshot.repositoryId != config.id || head(config) != snapshot.head) syncFail("LIFE_GIT_CONFLICT")
+        checkedSha(snapshot.head); checkedSha(snapshot.tree)
+        if (writes.length() == 0) return@withContext LifePreparedCommit(config.id, snapshot.head, snapshot.head)
+        val paths = mapOf("plan" to LifeFile.PLAN, "requirements" to LifeFile.REQUIREMENTS,
+            "feedback" to LifeFile.FEEDBACK, "ledger" to LifeFile.ledger(snapshot.sample))
+        val treeEntries = JSONArray()
+        val blobs = linkedMapOf<LifeFile, String>()
+        for (key in writes.keys().asSequence()) {
+            val file = paths[key] ?: syncFail("LIFE_GIT_PATH")
+            val document = writes.getJSONObject(key)
+            if (document.getBoolean("sample") != snapshot.sample) syncFail("LIFE_GIT_CONFLICT")
+            val bytes = (document.toString() + "\n").toByteArray(Charsets.UTF_8)
+            if (bytes.size > DOC_LIMIT) syncFail("LIFE_GIT_DOCUMENT")
+            val expected = gitBlobSha(bytes)
+            val blob = request(config, "/git/blobs", "POST", JSONObject().put("encoding", "base64")
+                .put("content", GitBase64.getEncoder().encodeToString(bytes)))
+            if (checkedSha(blob.getString("sha")) != expected) syncFail("LIFE_GIT_UNCONFIRMED")
+            blobs[file] = expected
+            treeEntries.put(JSONObject().put("path", file.path).put("mode", "100644").put("type", "blob").put("sha", expected))
+        }
+        val tree = checkedSha(request(config, "/git/trees", "POST", JSONObject().put("base_tree", snapshot.tree)
+            .put("tree", treeEntries)).getString("sha"))
+        val commit = request(config, "/git/commits", "POST", JSONObject().put("message", "Synchronize approved life data")
+            .put("tree", tree).put("parents", JSONArray().put(snapshot.head)))
+        val target = checkedSha(commit.getString("sha"))
+        val parents = commit.getJSONArray("parents")
+        if (target == snapshot.head || commit.getJSONObject("tree").getString("sha") != tree ||
+            parents.length() != 1 || parents.getJSONObject(0).getString("sha") != snapshot.head) syncFail("LIFE_GIT_UNCONFIRMED")
+        // Verify every proposed path against the immutable commit before publishing.
+        for ((file, blob) in blobs) if (readFile(config, file, target).sha != blob) syncFail("LIFE_GIT_UNCONFIRMED")
+        LifePreparedCommit(config.id, snapshot.head, target)
+    }
+    suspend fun publish(config: LifeGitConfig, prepared: LifePreparedCommit): String = withContext(Dispatchers.IO) {
+        verifyPrivate(config)
+        if (prepared.repositoryId != config.id || head(config) != prepared.parent) syncFail("LIFE_GIT_CONFLICT")
+        checkedSha(prepared.parent); checkedSha(prepared.target)
+        if (prepared.parent != prepared.target) {
+            val updated = request(config, "/git/refs/heads/main", "PATCH",
+                JSONObject().put("sha", prepared.target).put("force", false))
+            if (updated.optString("ref") != "refs/heads/main" || updated.getJSONObject("object").getString("sha") != prepared.target)
+                syncFail("LIFE_GIT_UNCONFIRMED")
+        }
+        reachableHead(config, prepared.target) ?: syncFail("LIFE_GIT_UNCONFIRMED")
+    }
+    // Immutable target is reachable from the current main, including later
+    // unrelated commits. Divergence or unavailable proof never means success.
+    suspend fun verifiedReachableHead(config: LifeGitConfig, target: String): String? = withContext(Dispatchers.IO) {
+        verifyPrivate(config); reachableHead(config, target)
+    }
+    private fun reachableHead(config: LifeGitConfig, target: String): String? {
+        checkedSha(target)
+        val current = head(config)
+        if (current == target) return current
+        val comparison = request(config, "/compare/" + target + "..." + current + "?per_page=1", "GET")
+        return if (comparison.optString("status") == "ahead" &&
+            comparison.optJSONObject("merge_base_commit")?.optString("sha") == target) current else null
+    }
     private fun request(config: LifeGitConfig, suffix: String, method: String, body: JSONObject? = null): JSONObject {
+        fixtureRequest?.let { return it(config, suffix, method, body) }
         val conn = URL("https://api.github.com/repos/" + config.repo + suffix).openConnection() as HttpsURLConnection
         try {
             conn.instanceFollowRedirects = false
@@ -196,7 +329,7 @@ internal class LifeGitClient {
             val bytes = conn.inputStream.use { NativeLocalTransport.boundedBytes(it, 1024 * 1024) }
             return JSONObject(strictUtf8(bytes))
         } catch (e: LifeSyncException) { throw e }
-        catch (_: Exception) { syncFail(if (method == "PUT") "LIFE_GIT_UNCONFIRMED" else "LIFE_GIT_NETWORK") }
+        catch (_: Exception) { syncFail(if (method == "PUT" || method == "PATCH") "LIFE_GIT_UNCONFIRMED" else "LIFE_GIT_NETWORK") }
         finally { conn.disconnect() }
     }
 }
