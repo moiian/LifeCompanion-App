@@ -24,7 +24,28 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-private data class SyncIdentity(val id: String, val name: String, val local: Boolean, val remote: Boolean)
+private data class SyncIdentity(
+    val id: String, val name: String, val local: Boolean, val remote: Boolean,
+    val state: String, val legacy: Boolean, val restoreChoice: String, val code: String,
+    val messageCount: Int?, val recordCount: Int?
+) {
+    val selectable: Boolean get() = code.isBlank() && (local || remote) && state != "recovering" && state != "blocked"
+}
+
+private fun syncErrorResource(code: String): Int? = when (code) {
+    "SYNC_RESTORE_ARCHIVE_DIVERGED", "SYNC_RESTORE_MEMORY_DIVERGED", "SYNC_RESTORE_PERSONA_DIVERGED" -> R.string.native_memory_sync_archive_diverged
+    "SYNC_RESTORE_PURGE_FENCE" -> R.string.native_memory_sync_purge_fence
+    "SYNC_RESTORE_NATIVE_PENDING", "SYNC_RESTORE_NATIVE_ARCHIVE_ONLY" -> R.string.native_memory_sync_archive_only
+    "SYNC_RESTORE_LEGACY_UNVERIFIED" -> R.string.native_memory_sync_legacy_unverified
+    "SYNC_RESTORE_CONFIRM_REQUIRED", "SYNC_RESTORE_REFRESH" -> R.string.native_memory_sync_refresh_required
+    "SYNC_RESTORE_PENDING_OTHER" -> R.string.native_memory_sync_pending_other
+    "SYNC_RESTORE_RECOVERY_CONFLICT", "COMPANION_MEMORY_CLOUD_RESTORE_PENDING" -> R.string.native_memory_sync_recovery_conflict
+    "SYNC_RECEIPT_UNCONFIRMED" -> R.string.native_memory_sync_receipt_warning
+    "SYNC_COMPANION_BUSY" -> R.string.native_memory_sync_busy
+    "SYNC_AUTH_OR_PERMISSION" -> R.string.native_memory_sync_auth
+    "SYNC_DIVERGED", "SYNC_LOCAL_CONFLICT" -> R.string.native_memory_sync_conflict
+    else -> null
+}
 private data class SyncResult(val id: String, val status: String, val code: String, val renamed: Boolean)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -50,7 +71,11 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
 
     suspend fun call(operation: String, selected: Set<String> = emptySet()): JSONObject {
         val request = JSONObject().put("operation", operation).put("repository", repository.trim()).put("token", token.trim())
-        if (operation == "sync") request.put("ids", JSONArray(selected.toList())).put("confirmed", true)
+        if (operation == "sync") {
+            val choices = JSONObject()
+            items.filter { it.id in selected && it.restoreChoice.isNotBlank() }.forEach { choices.put(it.id, it.restoreChoice) }
+            request.put("ids", JSONArray(selected.toList())).put("confirmed", true).put("restoreChoices", choices)
+        }
         val envelope = transport.json("/droy/native/memory-sync", "POST", request)
         if (!envelope.optBoolean("ok")) throw NativeApiException(envelope.optJSONObject("error")?.optString("code") ?: "SYNC_OPERATION_FAILED")
         return envelope.getJSONObject("result")
@@ -59,9 +84,13 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
         val array = call("inspect").getJSONArray("items")
         items = (0 until array.length()).map { index ->
             val row = array.getJSONObject(index)
-            SyncIdentity(row.getString("id"), row.getString("name"), row.getBoolean("local"), row.getBoolean("remote"))
+            val counts = row.optJSONObject("counts")
+            SyncIdentity(row.getString("id"), row.getString("name"), row.getBoolean("local"), row.getBoolean("remote"),
+                row.optString("state"), row.optBoolean("legacy"), row.optString("restoreChoice"),
+                if (row.isNull("code")) "" else row.optString("code"),
+                counts?.optInt("messages"), counts?.optInt("records"))
         }
-        chosen = chosen.intersect(items.map { it.id }.toSet())
+        chosen = chosen.intersect(items.filter { it.selectable }.map { it.id }.toSet())
         connected = true
     }
     fun connect() {
@@ -152,14 +181,14 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
                 }
             }
             if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            error?.let { code -> item { Text(stringResource(R.string.native_memory_sync_error, code), color = MaterialTheme.colorScheme.error) } }
+            error?.let { code -> item { Text(syncErrorResource(code)?.let { stringResource(it) } ?: stringResource(R.string.native_memory_sync_error, code), color = MaterialTheme.colorScheme.error) } }
             if (credentialWarning) item { Text(stringResource(R.string.native_memory_sync_credential_warning), color = MaterialTheme.colorScheme.error) }
             if (receiptWarning) item { Text(stringResource(R.string.native_memory_sync_receipt_warning), color = MaterialTheme.colorScheme.error) }
             if (connected) {
                 item {
                     Text(stringResource(R.string.native_memory_sync_select), style = MaterialTheme.typography.titleMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { chosen = items.map { it.id }.toSet() }, enabled = !busy && items.size <= 100) {
+                        TextButton(onClick = { chosen = items.filter { it.selectable }.map { it.id }.toSet() }, enabled = !busy && items.count { it.selectable } <= 100) {
                             Text(stringResource(R.string.native_memory_sync_all))
                         }
                         TextButton(onClick = { chosen = emptySet() }, enabled = !busy) {
@@ -171,15 +200,26 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
                     Row(Modifier.fillMaxWidth().testTag("memory-sync-identity-${identity.id}"), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(identity.id in chosen, { checked ->
                             chosen = if (checked) chosen + identity.id else chosen - identity.id
-                        }, enabled = !busy)
+                        }, enabled = !busy && identity.selectable)
                         Column(Modifier.weight(1f)) {
                             Text(identity.name, style = MaterialTheme.typography.titleMedium)
                             Text(identity.id, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(stringResource(when {
+                                identity.state == "retained" -> R.string.native_memory_sync_retained
+                                identity.state == "partial" -> R.string.native_memory_sync_partial
+                                identity.state == "blocked" -> R.string.native_memory_sync_blocked
+                                identity.state == "recovering" -> R.string.native_memory_sync_recovering
                                 identity.local && identity.remote -> R.string.native_memory_sync_both
                                 identity.local -> R.string.native_memory_sync_local
                                 else -> R.string.native_memory_sync_remote
                             }), style = MaterialTheme.typography.bodySmall)
+                            if (identity.messageCount != null && identity.recordCount != null) {
+                                Text(stringResource(R.string.native_memory_sync_preview, identity.messageCount, identity.recordCount), style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (identity.legacy && identity.remote) Text(stringResource(R.string.native_memory_sync_legacy_warning), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            if (identity.state == "retained" && !identity.remote) Text(stringResource(R.string.native_memory_sync_archive_only), style = MaterialTheme.typography.bodySmall)
+                            if (identity.code.isNotBlank()) Text(syncErrorResource(identity.code)?.let { stringResource(it) } ?: identity.code,
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -202,14 +242,23 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
                 })
                 Text((items.firstOrNull { it.id == result.id }?.name ?: result.id) + ": " + label +
                     (if (result.renamed) "\n" + stringResource(R.string.native_memory_sync_renamed) else "") +
-                    (if (result.code.isNotBlank()) "\n" + result.code else ""))
+                    (if (result.code.isNotBlank()) "\n" + (syncErrorResource(result.code)?.let { stringResource(it) } ?: result.code) else ""))
             }
         }
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text(stringResource(R.string.native_memory_sync_title)) },
-        text = { Text(stringResource(R.string.native_memory_sync_consent, chosen.size, repository.trim())) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.native_memory_sync_consent, chosen.size, repository.trim()))
+                val restoring = items.filter { it.id in chosen && it.restoreChoice.isNotBlank() }
+                if (restoring.isNotEmpty()) {
+                    Text(stringResource(R.string.native_memory_sync_restore_confirm, restoring.joinToString(", ") { it.name }))
+                }
+                if (restoring.any { it.legacy }) Text(stringResource(R.string.native_memory_sync_legacy_confirm), color = MaterialTheme.colorScheme.error)
+            }
+        },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.native_memory_cancel)) } },
         confirmButton = {
             TextButton(onClick = {
@@ -236,7 +285,7 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
                     catch (_: Exception) { error = "SYNC_OPERATION_FAILED" }
                     finally { busy = false }
                 }
-            }) { Text(stringResource(R.string.native_memory_sync_confirm)) }
+            }) { Text(stringResource(if (items.any { it.id in chosen && it.legacy }) R.string.native_memory_sync_legacy_accept else R.string.native_memory_sync_confirm)) }
         }
     )
 }

@@ -27,4 +27,22 @@
     <string name="native_memory_sync_renamed">为避免本机同名冲突已调整名称；人格 ID 保持不变。</string>
     <string name="native_memory_sync_consent">将已选 %1$d 个人格与 %2$s 的 Memory/ 同步。将上传可阅读的私人聊天文本、人格和学习记忆，不包含原始媒体。Git 历史可能保留旧内容。冲突时不会覆盖已有人格。</string>
     <string name="native_memory_sync_confirm">确认同步</string>
+    <string name="native_memory_sync_retained">本机有保留归档 · 可单独选择云快照恢复</string>
+    <string name="native_memory_sync_partial">存在未完成导入 · 可重试同一快照</string>
+    <string name="native_memory_sync_blocked">本机生命周期安全边界禁止恢复</string>
+    <string name="native_memory_sync_recovering">本机提交等待恢复确认</string>
+    <string name="native_memory_sync_preview">云快照：%1$d 条消息，%2$d 条长期记忆</string>
+    <string name="native_memory_sync_archive_diverged">本机归档与云快照不同，未覆盖任何一份。请在任务页恢复本机保留记忆，或使用可核验的一致备份。</string>
+    <string name="native_memory_sync_purge_fence">本机存在清理或来源隔离边界，禁止恢复。请勿清空应用数据绕过。</string>
+    <string name="native_memory_sync_archive_only">可在任务页使用原生伙伴记忆管理恢复本机保留的人格与记忆；已删除聊天不在其中。</string>
+    <string name="native_memory_sync_legacy_unverified">没有与云端一致的旧备份凭证，无法核验旧版保留归档的云恢复。</string>
+    <string name="native_memory_sync_refresh_required">人格状态或云快照已变化，请刷新、重新核对并确认。</string>
+    <string name="native_memory_sync_pending_other">未完成导入属于不同快照或仓库。保留两份数据，重新选择原快照。</string>
+    <string name="native_memory_sync_recovery_conflict">本机恢复提交未能核验。请先重启一次；若仍受阻，请保留数据并反馈此状态。</string>
+    <string name="native_memory_sync_busy">伙伴正在处理事务，请等待当前操作结束后刷新。</string>
+    <string name="native_memory_sync_auth">仓库授权失败，请检查私有仓库配置与令牌权限。</string>
+    <string name="native_memory_sync_restore_confirm">从云端快照恢复：%1$s。仅当本机保留记忆一致时才复用原空间；此恢复操作不会写入远端。</string>
+    <string name="native_memory_sync_legacy_warning">旧版归档未保留完整聊天删除边界，请核实这是你要恢复的备份。</string>
+    <string name="native_memory_sync_legacy_confirm">旧版归档：请确认上次备份后没有另行删除消息、清空聊天或遗忘来源。如不确定，请取消并保留本机归档。已知本机长期记忆及人格必须完全一致。</string>
+    <string name="native_memory_sync_legacy_accept">确认备份后无额外删除或遗忘</string>
 </resources>

@@ -27,4 +27,22 @@
     <string name="native_memory_sync_renamed">Name adjusted to avoid a local name collision; identity ID preserved.</string>
     <string name="native_memory_sync_consent">Sync %1$d selected companions to/from %2$s, under Memory/. This uploads readable private chat text, personas and learned memories, excluding original media. Git history may retain earlier contents. No existing identity will be overwritten on conflict.</string>
     <string name="native_memory_sync_confirm">Confirm sync</string>
+    <string name="native_memory_sync_retained">Local retained archive · cloud restore is a separate choice</string>
+    <string name="native_memory_sync_partial">Interrupted import · retry the same snapshot</string>
+    <string name="native_memory_sync_blocked">Restore blocked by local lifecycle fence</string>
+    <string name="native_memory_sync_recovering">Local commit awaits recovery</string>
+    <string name="native_memory_sync_preview">Cloud backup: %1$d messages, %2$d memory records</string>
+    <string name="native_memory_sync_archive_diverged">Local archive differs from the cloud backup. Neither copy was overwritten. Restore the retained memory in Tasks or use a verified matching backup.</string>
+    <string name="native_memory_sync_purge_fence">Local purge or source exclusion prevents this restore. Do not clear app data to bypass it.</string>
+    <string name="native_memory_sync_archive_only">Use the native companion memory management in Tasks to restore the retained persona and memory only; deleted chats are not included.</string>
+    <string name="native_memory_sync_legacy_unverified">No matching previous backup receipt. The older archive cannot prove a safe cloud restore.</string>
+    <string name="native_memory_sync_refresh_required">The identity or cloud snapshot has changed. Refresh, review and confirm again.</string>
+    <string name="native_memory_sync_pending_other">An unfinished import belongs to a different snapshot or repository. Keep both copies and retry the original backup.</string>
+    <string name="native_memory_sync_recovery_conflict">The local restore commit could not be verified. Restart once; if still blocked, keep app data and report this status.</string>
+    <string name="native_memory_sync_busy">The companion is busy. Wait for the current operation to end and refresh.</string>
+    <string name="native_memory_sync_auth">Repository authorization failed. Check the configured private repository and token permission.</string>
+    <string name="native_memory_sync_restore_confirm">Restore cloud snapshots for: %1$s. An existing retained memory space is reused only when its contents match; no remote backup is written by this restore.</string>
+    <string name="native_memory_sync_legacy_warning">Older archive: full chat deletion history was not retained. Verify that the backup is the one you want.</string>
+    <string name="native_memory_sync_legacy_confirm">For older archives, confirm that you did not delete messages, clear history or forget additional sources after the last backup. If unsure, cancel and retain the local archive. Known local memory and persona must match exactly.</string>
+    <string name="native_memory_sync_legacy_accept">Confirm no later deletions or forgetting</string>
 </resources>
