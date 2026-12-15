@@ -23,3 +23,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+Audio assets — Kenney Interface Sounds (1.0), Creative Commons Zero (CC0-1.0).
+Original author: Kenney (https://kenney.nl/assets/interface-sounds).
+License: https://creativecommons.org/publicdomain/zero/1.0/ ; attribution appreciated but not mandatory; redistribution and commercial use permitted.
+Unchanged Ogg files obtained from hipdiscovery/Free-Sound-Effects at 693e717dfe5cb752810c3412391b26a18a2c817e, with retained source license licenses/kenney-interface.txt (blob 1fc5acf8243a8ac899403e7297f8c5efdc4258f2).
+life_checkin_success.ogg <- audio/kenney-interface/confirmation_001.ogg, 8968 bytes, blob 78f119c626bd8e9c18a19c0c9175d3e37d3a7a22.
+life_reward_success.ogg <- audio/kenney-interface/confirmation_002.ogg, 14169 bytes, blob 4e01396f1e0f5e247848bfceb8c6a05a780ef3a3.
+No creator endorsement implied.
