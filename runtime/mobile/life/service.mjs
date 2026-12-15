@@ -101,8 +101,13 @@ export class LifeService {
   }
   query(input){return lifeQuery(this.store.read(),input,this.now());}
   ledgerPreview(input){
-    fields(input,['mode','remote','feedback']);
+    fields(input,Object.hasOwn(input??{},'remotePlan')?['mode','remote','feedback','remotePlan']:['mode','remote','feedback']);
     const s=this.store.read(),local=ledgerDocument(s),remote=input.remote===null?null:normalizeLedger(input.remote);
+    if(Object.hasOwn(input,'remotePlan')){
+      if(input.mode!=='restore'||!input.remotePlan)fail('LIFE_PLAN_CONFLICT');
+      const p=normalizePlan(input.remotePlan),current=s.plan;
+      if(p.revision>current.revision||JSON.stringify({...p,revision:1})!==JSON.stringify({...current,revision:1}))fail('LIFE_PLAN_CONFLICT');
+    }
     if(input.mode==='upload'){
       if(remote)assertLedgerExtension(remote,local);
       assertLegacyFeedback(input.feedback,local);
