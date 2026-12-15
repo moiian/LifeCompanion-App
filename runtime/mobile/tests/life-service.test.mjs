@@ -170,3 +170,13 @@ test('manual preview checks local revision and expiry without changing existing 
  const p=f.s.syncPreview({remote});f.advance(600001);
  assert.throws(()=>f.s.syncPrepare({preview_id:p.preview_id,repo_id:1,head:remote.head}),/LIFE_SYNC_CONFLICT/);
 });
+
+test('advanced ledger recovery checks compatible remote plan in addition to original local CAS',()=>{
+ const owner=fixture();owner.complete('one');
+ const remote=owner.s.ledgerPreview({mode:'upload',remote:null,feedback:null}).document;
+ const fresh=fixture(),plan=fresh.store.read().plan;
+ assert.throws(()=>fresh.s.ledgerPreview({mode:'restore',remote,feedback:null,remotePlan:{...plan,title:'Different'}}),/LIFE_PLAN_CONFLICT/);
+ const preview=fresh.s.ledgerPreview({mode:'restore',remote,feedback:null,remotePlan:plan});
+ assert.equal(preview.balance,1);assert.equal(fresh.store.read().events.length,0);
+ fresh.s.ledgerRestore({document:preview.document,expected:preview.expected});assert.equal(fresh.store.read().events.length,1);
+});
