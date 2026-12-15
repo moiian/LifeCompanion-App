@@ -74,7 +74,13 @@ export function tasksOn(plan,day) {
   const weekday=(new Date(day+'T00:00:00Z').getUTCDay()+6)%7+1;
   return plan.tasks.filter(t=>t.enabled!==false&&(t.repeat==='daily'||t.repeat==='once'&&t.date===day||t.repeat==='weekly'&&t.weekdays.includes(weekday)));
 }
-export function initialState(){return {version:2,plan:null,events:[],settings:{companion_ids:[],enabled:false},batches:[],requirements:null,rewards:[],redemptions:[],refunds:[],sync:{},preferences:{layout:'grid',sound:true,haptic:true,animation:true}};}
+export function initialState(){return {version:2,plan:null,events:[],settings:{companion_ids:[],enabled:false},batches:[],requirements:null,rewards:[],redemptions:[],refunds:[],task_registry:[],sync:{baselines:[],pending:null,last:null},preferences:{layout:'grid',sound:true,haptic:true,animation:true}};}
+export function taskRegistry(state){
+  const known=new Map((state.task_registry??[]).map(r=>[r.id,r.sample]));
+  for(const e of state.events)if(!known.has(e.task_id))known.set(e.task_id,e.sample);
+  for(const t of state.plan?.tasks??[])if(!known.has(t.id))known.set(t.id,state.plan.sample);
+  return known;
+}
 export function applyPlan(state,input) {
   const next=normalizePlan(input),old=state.plan;
   if(old) {
@@ -87,7 +93,11 @@ export function applyPlan(state,input) {
     if(old.schema_version===2&&next.schema_version===1&&old.sample===next.sample)fail('LIFE_PLAN_SCHEMA_DOWNGRADE');
     if(old.sample!==next.sample&&next.tasks.some(t=>old.tasks.some(o=>o.id===t.id)))fail('LIFE_SAMPLE_ID_CONFLICT');
   }
-  if(next.tasks.some(t=>state.events.some(e=>e.task_id===t.id&&e.sample!==next.sample)))fail('LIFE_SAMPLE_ID_CONFLICT');
+  const registry=taskRegistry(state);
+  if(next.tasks.some(t=>registry.has(t.id)&&registry.get(t.id)!==next.sample))fail('LIFE_SAMPLE_ID_CONFLICT');
+  for(const t of next.tasks)registry.set(t.id,next.sample);
+  if(registry.size>4096)fail('LIFE_HISTORY_FULL');
+  state.task_registry=[...registry].map(([id,sample])=>({id,sample}));
   if(old)for(const b of state.batches)if(['pending','claimed','sent'].includes(b.status)&&(
     old.sample!==next.sample||b.event_ids.some(key=>{
       const event=state.events.find(e=>e.event_id===key);
@@ -469,6 +479,7 @@ export function restoreLedger(state,input) {
   const remote=normalizeLedger(input),local=ledgerDocument(state);
   // Newer plan must be imported explicitly first. A newer LOCAL plan is fine.
   if(remote.plan_revision>local.plan_revision)fail('LIFE_STALE_PLAN');
+  if(state.plan.schema_version===1&&remote.events.some(e=>e.instance_id.includes('#')))fail('LIFE_PLAN_SCHEMA_DOWNGRADE');
   assertLedgerExtension(local,{...remote,plan_revision:local.plan_revision});
   const other=rows=>rows.filter(r=>r.sample!==remote.sample);
   const otherEvents=other(state.events),otherRewards=other(state.rewards??[]),otherRedemptions=other(state.redemptions??[]),otherRefunds=other(state.refunds??[]);
@@ -486,5 +497,7 @@ export function restoreLedger(state,input) {
   state.redemptions??=[];
   state.redemptions.push(...remote.redemptions.slice(local.redemptions.length));
   state.refunds??=[];state.refunds.push(...(remote.refunds??[]).slice((local.refunds??[]).length));
+  const registry=taskRegistry(state);if(registry.size>4096)fail('LIFE_HISTORY_FULL');
+  state.task_registry=[...registry].map(([id,sample])=>({id,sample}));
   return rewardBalance(state,remote.sample);
 }
