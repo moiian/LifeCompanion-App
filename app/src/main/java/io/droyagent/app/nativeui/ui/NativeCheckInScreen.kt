@@ -68,7 +68,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     val sync=remember(context){LifeSyncCoordinator(context,local)}
     val scope=rememberCoroutineScope()
     val snackbar=remember {SnackbarHostState()}
-    val w=lifeWords();val l=w::t;val colors=LocalLifePalette.current
+    val w=lifeWords();val l=w::r;val colors=LocalLifePalette.current
     val rootPages=listOf("today","shop","records")
     var root by rememberSaveable {mutableStateOf("today")}
     var page by remember {mutableStateOf(root)}
@@ -167,7 +167,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
             if(e.code!="LIFE_HISTORY_CONFLICT"||reset)throw e
             val data=local.history(JSONObject().put("kind",recordKind).put("limit",50))
             history=data;entries=data.objects("entries")
-            notify(l("历史已变化，已刷新第一页。","History changed; refreshed first page."))
+            notify(l(R.string.life_u_63fa1d65))
         }
     }
     suspend fun loadStats(offset:Int) {
@@ -184,7 +184,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
             statPage=data;statEntries=statEntries+data.objects("entries")
         }catch(e:NativeApiException) {
             if(e.code!="LIFE_HISTORY_CONFLICT")throw e
-            loadStats(weekOffset);notify(l("历史已变化，已重新读取。","History changed; refreshed."))
+            loadStats(weekOffset);notify(l(R.string.life_u_f7076ff6))
         }
     }
     fun openRecords(kind:String=recordKind) {
@@ -198,7 +198,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     fun openEditor(task:Boolean,original:JSONObject?=null) {
         if(busy||view==null)return
         val p=view?.optJSONObject("plan")
-        if(!task&&p==null){notify(l("请先创建或导入生活计划。","Create or import a life plan first."));return}
+        if(!task&&p==null){notify(l(R.string.life_u_b1552fa1));return}
         editor=LifeEditorState(task,original?.copyJson(),p?.copyJson(),
             view?.optJSONObject("requirements")?.optBoolean("sample")==true,w)
         go(if(task)"edit-task" else "edit-reward")
@@ -216,18 +216,18 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                 if(e.needsGoal)local.editPlan(e.planPayload(view?.optJSONObject("requirements")?.optLong("revision")?:1L),e.revision)
                 else local.editTask(e.taskPayload(),e.revision)
             } else local.rewardAction(e.rewardPayload())
-            view=result.getJSONObject("view");editor=null;pop();notify(l("已保存","Saved"))
+            view=result.getJSONObject("view");editor=null;pop();notify(l(R.string.life_u_d44ad77b))
         }
     }
     fun archiveEditor() {
         val e=editor?:return;val original=e.original?:return
         val enabled=original.optBoolean("enabled",true)
-        confirm=LifeConfirmation(if(enabled)l("确认停用","Confirm archive") else l("恢复启用","Restore"),
-            l("此操作保留历史记录；未保存的编辑不会一同提交。","History is retained. Unsaved edits are not included."),
-            if(enabled)l("停用","Archive")else l("恢复","Restore")) {
+        confirm=LifeConfirmation(if(enabled)l(R.string.life_u_c22f19b9) else l(R.string.life_u_bd7a21d1),
+            l(R.string.life_u_b1061b91),
+            if(enabled)l(R.string.life_u_c6f294d3)else l(R.string.life_u_157d79ca)) {
             val result=if(e.task)local.editTask(normalizedTask(original).put("enabled",!enabled),e.revision)
                 else local.rewardAction(JSONObject().put("type",if(enabled)"disable" else "restore").put("reward_id",e.id).put("expectedVersion",e.rewardVersion))
-            view=result.getJSONObject("view");editor=null;pop();notify(l("已更新","Updated"))
+            view=result.getJSONObject("view");editor=null;pop();notify(l(R.string.life_u_81173a3a))
         }
     }
     fun requestForTask(id:String,type:String,targetId:String?=null):JSONObject? {
@@ -258,10 +258,10 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                     val exactId=event.getString("event_id")
                     val taskId=event.getString("task_id")
                     val eventDay=event.getString("day")
-                    val msg=event.optString("title")+" "+signed(event.optInt("points"))+" "+l("金币","coins")
+                    val msg=event.optString("title")+" "+signed(event.optInt("points"))+" "+l(R.string.life_u_97e2ff6d)
                     scope.launch {
                         snackbar.currentSnackbarData?.dismiss()
-                        val action=snackbar.showSnackbar(msg,actionLabel=l("撤销","Undo"),duration=SnackbarDuration.Short)
+                        val action=snackbar.showSnackbar(msg,actionLabel=l(R.string.life_u_75df9085),duration=SnackbarDuration.Short)
                         if(action==SnackbarResult.ActionPerformed&&!busy&&retryCheck==null) {
                             if(view?.textOrNull("day")==eventDay) {
                                 requestForTask(taskId,"undo",exactId)?.let { undo ->
@@ -269,24 +269,24 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                                     retryCheck=undo
                                     launchAction {
                                         val res=local.checkIn(undo);view=res.getJSONObject("view");retryCheck=null
-                                        notify(if(res.getJSONObject("receipt").optBoolean("changed"))l("已撤销打卡","Check-in undone")else l("记录未变化","No record change"))
+                                        notify(if(res.getJSONObject("receipt").optBoolean("changed"))l(R.string.life_u_de27cb76)else l(R.string.life_u_1de502ca))
                                     }
                                 }
-                            } else notify(l("日期已变化，请查看历史。","Date changed; check history."))
+                            } else notify(l(R.string.life_u_5acbc8c1))
                         }
                     }
-                } else notify(l("已撤销打卡","Check-in undone"))
-            } else notify(l("记录未变化","No record change"))
+                } else notify(l(R.string.life_u_de27cb76))
+            } else notify(l(R.string.life_u_1de502ca))
         }
     }
     fun undoRow(row:JSONObject) {
-        if(retryCheck!=null){notify(l("请先核验上一笔打卡。","Verify the previous check-in first."));return}
+        if(retryCheck!=null){notify(l(R.string.life_u_4ed77d49));return}
         val target=row.strings("active_event_ids").lastOrNull()?:return
         requestForTask(row.optString("id"),"undo",target)?.let(::executeCheck)
     }
     fun clickTask(row:JSONObject) {
         if(row.optBoolean("done")||row.optBoolean("archived")){detail=row;return}
-        if(retryCheck!=null){notify(l("请先核验上一笔打卡。","Verify the previous check-in first."));return}
+        if(retryCheck!=null){notify(l(R.string.life_u_4ed77d49));return}
         requestForTask(row.optString("id"),"complete")?.let(::executeCheck)
     }
     fun redeemReward(r:JSONObject) {
@@ -294,26 +294,26 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         val id=UUID.randomUUID().toString()
         val req=JSONObject().put("type","redeem").put("reward_id",r.getString("id"))
             .put("expectedVersion",r.optInt("version",1)).put("expectedCost",cost).put("redemption_id",id)
-        confirm=LifeConfirmation(l("确认兑换","Confirm redemption"),
-            r.optString("title")+"\n"+l("消耗金币：","Cost: ")+cost+"\n"+l("预计剩余：","Estimated remaining: ")+((view?.optInt("points")?:0)-cost),
-            l("确认兑换","Redeem")) {
+        confirm=LifeConfirmation(l(R.string.life_u_15f3a7c5),
+            r.optString("title")+"\n"+l(R.string.life_u_ee518b73)+cost+"\n"+l(R.string.life_u_c89a5c42)+((view?.optInt("points")?:0)-cost),
+            l(R.string.life_u_b0199bb4)) {
             val result=local.rewardAction(req);val updated=result.getJSONObject("view");view=updated
             activeReward=null
             if(LifeUiPolicy.celebrate(result.getJSONObject("receipt").optBoolean("changed"),"redeem")) {
                 feedbackFor(updated,true)
                 celebration=JSONObject().put("title",r.optString("title")).put("balance",updated.optInt("points"))
-            }else notify(l("兑换已记录，未重复扣分。","Redemption already recorded; no duplicate charge."))
+            }else notify(l(R.string.life_u_dc6ce6cc))
         }
     }
     fun refundReceipt(r:JSONObject) {
         val cost=if(r.has("cost"))r.optInt("cost") else -r.optInt("points")
         val id=r.optString("id");val req=JSONObject().put("type","refund").put("redemption_id",id).put("refund_id",UUID.randomUUID().toString())
-        confirm=LifeConfirmation(l("撤销兑换","Undo redemption"),r.optString("title")+"\n"+l("原兑换时间：","Original redemption: ")+r.optString("at")+
-            "\n"+l("返还原扣除金币：","Refund original coins: ")+cost+"\n"+l("原流水保留，新增返还记录。","The original entry is kept; a refund is appended."),
-            l("确认返还","Confirm refund")) {
+        confirm=LifeConfirmation(l(R.string.life_u_3b47aff5),r.optString("title")+"\n"+l(R.string.life_u_2e572525)+r.optString("at")+
+            "\n"+l(R.string.life_u_618a47ce)+cost+"\n"+l(R.string.life_u_c15cf86b),
+            l(R.string.life_u_982ffc0b)) {
             val result=local.rewardAction(req);view=result.getJSONObject("view");activeReward=null
             if(page=="records")loadHistory(true)
-            notify(if(result.getJSONObject("receipt").optBoolean("changed"))l("金币已返还","Coins refunded") else l("记录未变化","No record change"))
+            notify(if(result.getJSONObject("receipt").optBoolean("changed"))l(R.string.life_u_65b38458) else l(R.string.life_u_1de502ca))
         }
     }
     fun savePreference(key:String,value:Any) {
@@ -362,9 +362,9 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         launchAction{syncResult=null;try{syncResult=sync.recover()}finally{refreshAfterSync()}}
     }
     fun abandonSync(p:JSONObject) {
-        confirm=LifeConfirmation(l("放弃待核验凭证","Abandon pending receipt"),
-            l("上次远端写入结果可能未知。放弃只清除本地凭证，不撤销远端提交，也不删除本地数据。之后必须重新预览比较。","The remote outcome may be unknown. This only clears the local receipt; it does not undo a remote commit or delete local data. A fresh comparison is required."),
-            l("我了解并放弃","Acknowledge and abandon")) {
+        confirm=LifeConfirmation(l(R.string.life_u_377f486d),
+            l(R.string.life_u_2ff1b5dd),
+            l(R.string.life_u_8d631c70)) {
             syncResult=sync.abandonPending(p.getLong("repo_id"),p.getString("target"),true);refreshAfterSync()
         }
     }
@@ -374,7 +374,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     fun restoreLedger() {
         val p=restorePreview?:return
         restorePreview=null;returnToSync()
-        launchAction{try{view=sync.confirmRestore(p);notify(l("账簿已恢复，请重新全量同步。","Ledger restored; sync all again."))}finally{refreshAfterSync()}}
+        launchAction{try{view=sync.confirmRestore(p);notify(l(R.string.life_u_b81f7a35))}finally{refreshAfterSync()}}
     }
     fun manualPreview() {
         if(paste.isBlank())return
@@ -387,11 +387,11 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         val p=importPreview?:return
         launchAction {
             view=local.importPlanChecked(p.document,p.expectedRevision);importPreview=null;paste="";go("today")
-            notify(l("生活计划已导入","Life plan imported"))
+            notify(l(R.string.life_u_8bfdc448))
         }
     }
     fun saveDraft() {
-        launchAction{view=local.requirements(JSONObject(draft));setDraftFromView();notify(l("草稿已保存","Draft saved"))}
+        launchAction{view=local.requirements(JSONObject(draft));setDraftFromView();notify(l(R.string.life_u_8fbaa744))}
     }
     fun previewDraftUpload() {
         launchAction {
@@ -434,46 +434,46 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     val plan=v?.optJSONObject("plan")
     val prefs=v?.optJSONObject("preferences")
     val title=when(page) {
-        "today"->l("生活打卡","Life check-in");"shop"->l("心愿商店","Wish shop");"records"->l("历史记录","History")
-        "plan"->l("生活计划","Life plan");"settings"->l("打卡设置","Check-in settings");"sync"->l("数据同步","Data sync")
-        "requirements"->l("生活需求","Life requirements");"feedback"->l("执行反馈","Execution feedback")
-        "advanced"->l("高级导入","Advanced import");"archived"->l("停用与归档","Archived")
-        "stats"->l("单项统计","Task statistics");"icons"->l("选择图标","Select icon")
-        "review"->l("同步预览","Sync preview");"restore-review"->l("恢复账簿预览","Ledger restore preview")
-        "import-review"->l("计划导入预览","Plan import preview")
-        "edit-task"->if(editor?.original==null)l("添加任务","Add task")else l("编辑任务","Edit task")
-        "edit-reward"->if(editor?.original==null)l("添加心愿","Add wish")else l("编辑心愿","Edit wish")
-        else->l("生活打卡","Life check-in")
+        "today"->l(R.string.life_u_bc9061b1);"shop"->l(R.string.life_u_c12ab1e5);"records"->l(R.string.life_u_44663abe)
+        "plan"->l(R.string.life_u_da0472c5);"settings"->l(R.string.life_u_0c36fe98);"sync"->l(R.string.life_u_2bc3df8b)
+        "requirements"->l(R.string.life_u_50791133);"feedback"->l(R.string.life_u_d03ea3f8)
+        "advanced"->l(R.string.life_u_82f80754);"archived"->l(R.string.life_u_e83e7070)
+        "stats"->l(R.string.life_u_b0d9e697);"icons"->l(R.string.life_u_892ee2ed)
+        "review"->l(R.string.life_u_37eead7d);"restore-review"->l(R.string.life_u_1ca49daa)
+        "import-review"->l(R.string.life_u_b445516d)
+        "edit-task"->if(editor?.original==null)l(R.string.life_u_c231c20e)else l(R.string.life_u_91cc72b1)
+        "edit-reward"->if(editor?.original==null)l(R.string.life_u_7788e3ca)else l(R.string.life_u_de0688cd)
+        else->l(R.string.life_u_bc9061b1)
     }
     Box(Modifier.fillMaxSize().background(colors.bg).statusBarsPadding().testTag("native-check-in")) {
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxWidth().background(colors.card)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp).heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically) {
-                    if(subpage)LifeTool("‹",l("返回","Back"),!busy,::navigateBack)
+                    if(subpage)LifeTool("‹",l(R.string.life_u_b1d257a2),!busy,::navigateBack)
                     Text(title,Modifier.weight(1f).padding(start=4.dp),fontSize=19.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
                     when(page) {
                         "today"->{
-                            LifeTool("+",l("添加任务","Add task"),v!=null&&!busy){openEditor(true)}
-                            LifeTool(if(prefs?.optString("layout")=="list")"▦" else "☷",l("切换布局","Change layout"),prefs!=null&&!busy){
+                            LifeTool("+",l(R.string.life_u_c231c20e),v!=null&&!busy){openEditor(true)}
+                            LifeTool(if(prefs?.optString("layout")=="list")"▦" else "☷",l(R.string.life_u_f607987d),prefs!=null&&!busy){
                                 savePreference("layout",if(prefs?.optString("layout")=="list")"grid" else "list")
                             }
-                            LifeTool("▽",l("筛选","Filter"),v!=null&&!busy){filterDialog=true}
-                            LifeTool("⚙",l("打卡设置","Check-in settings"),v!=null&&!busy){go("settings")}
+                            LifeTool("▽",l(R.string.life_u_b8972a75),v!=null&&!busy){filterDialog=true}
+                            LifeTool("⚙",l(R.string.life_u_0c36fe98),v!=null&&!busy){go("settings")}
                         }
                         "shop"->{
-                            LifeTool("+",l("添加心愿","Add wish"),v!=null&&!busy){openEditor(false)}
-                            LifeTool("▽",l("心愿筛选","Wish filter"),v!=null&&!busy){filterDialog=true}
-                            LifeTool("⚙",l("打卡设置","Check-in settings"),v!=null&&!busy){go("settings")}
+                            LifeTool("+",l(R.string.life_u_7788e3ca),v!=null&&!busy){openEditor(false)}
+                            LifeTool("▽",l(R.string.life_u_4866918c),v!=null&&!busy){filterDialog=true}
+                            LifeTool("⚙",l(R.string.life_u_0c36fe98),v!=null&&!busy){go("settings")}
                         }
-                        "records"->LifeTool("⚙",l("打卡设置","Check-in settings"),v!=null&&!busy){go("settings")}
-                        "plan"->LifeTool("↻",l("同步生活数据","Sync life data"),v!=null&&!busy){startSync()}
-                        "edit-task","edit-reward"->TextButton(onClick=::saveEditor,enabled=!busy){Text(l("保存","Save"))}
-                        "sync"->LifeTool("↻",l("刷新状态","Refresh status"),!busy){launchAction{refreshConnection()}}
+                        "records"->LifeTool("⚙",l(R.string.life_u_0c36fe98),v!=null&&!busy){go("settings")}
+                        "plan"->LifeTool("↻",l(R.string.life_u_62543bcb),v!=null&&!busy){startSync()}
+                        "edit-task","edit-reward"->TextButton(onClick=::saveEditor,enabled=!busy){Text(l(R.string.life_u_db11d3ed))}
+                        "sync"->LifeTool("↻",l(R.string.life_u_152c1856),!busy){launchAction{refreshConnection()}}
                     }
                 }
                 if(!subpage) {
                     Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                        listOf(l("今日打卡","Today"),l("心愿商店","Wish shop"),l("记录","Records")).forEachIndexed{i,label->
+                        listOf(l(R.string.life_u_82433601),l(R.string.life_u_c12ab1e5),l(R.string.life_u_aa76e484)).forEachIndexed{i,label->
                             val dest=rootPages[i];val selected=page==dest
                             Column(Modifier.weight(1f).clickable(enabled=!busy) { if(dest=="records")openRecords() else go(dest) },horizontalAlignment=Alignment.CenterHorizontally) {
                                 Box(Modifier.heightIn(min=44.dp),contentAlignment=Alignment.Center) {
@@ -493,17 +493,17 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                     LifeNote(w.error(code)+" ("+code.takeIf{it.matches(Regex("[A-Z0-9_]{1,80}"))}.orEmpty()+")")
                     if(retryCheck==null)TextButton(enabled=!busy,onClick={launchAction{
                         reload();if(page=="records")loadHistory(true);if(page=="stats")loadStats(weekOffset);if(page=="sync")refreshConnection()
-                    }}){Text(l("刷新状态","Refresh state"))}
+                    }}){Text(l(R.string.life_u_1a917b31))}
                 }
                 if(!busy)retryCheck?.let{req->
-                    LifeNote(l("上一笔打卡尚未核验。可用相同操作编号安全重试，或刷新后查看真实进度。","The previous check-in is unverified. Retry with the same id, or refresh to inspect actual progress."))
+                    LifeNote(l(R.string.life_u_8e5143ad))
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                        LifeButton(l("重试上一笔","Retry last"),!busy,modifier=Modifier.weight(1f)){executeCheck(req)}
-                        LifeButton(l("刷新并核对","Refresh & inspect"),!busy,modifier=Modifier.weight(1f)){launchAction{reload();retryCheck=null}}
+                        LifeButton(l(R.string.life_u_698ba73f),!busy,modifier=Modifier.weight(1f)){executeCheck(req)}
+                        LifeButton(l(R.string.life_u_a9b1bab6),!busy,modifier=Modifier.weight(1f)){launchAction{reload();retryCheck=null}}
                     }
                 }
                 if(v==null) {
-                    if(!busy)LifeButton(l("读取本地生活数据","Load local life data"),primary=true,modifier=Modifier.fillMaxWidth()){launchAction{reload()}}
+                    if(!busy)LifeButton(l(R.string.life_u_ea4c8c55),primary=true,modifier=Modifier.fillMaxWidth()){launchAction{reload()}}
                 } else when(page) {
                     "today"->LifeTodayPage(v,filter,activeTask,busy,onPlan={go("plan")},onShop={go("shop")},onClose=::closeLayers,
                         onTask=::clickTask,onLong={activeTask=if(activeTask==it)null else it},onEdit=::editRow,onStats=::openStats,onUndo=::undoRow,onClearFilter={filter="all"})
@@ -513,48 +513,48 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                         val data=history
                         if(data!=null) {
                             LifePanel{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                Column(Modifier.weight(1f)){LifeSmall(l("可用金币","Available coins"));LifeCoins(data.optInt("points"),true)}
-                                Column(horizontalAlignment=Alignment.End){LifeSmall(l("今日打卡净收入","Today's net check-ins"));Text(signed(data.optInt("today_income")),fontWeight=FontWeight.SemiBold)}
-                            };if(data.optBoolean("sample"))LifeSmall(l("测试数据","Sample data"))}
+                                Column(Modifier.weight(1f)){LifeSmall(l(R.string.life_u_b4332899));LifeCoins(data.optInt("points"),true)}
+                                Column(horizontalAlignment=Alignment.End){LifeSmall(l(R.string.life_u_54c50d7c));Text(signed(data.optInt("today_income")),fontWeight=FontWeight.SemiBold)}
+                            };if(data.optBoolean("sample"))LifeSmall(l(R.string.life_u_92022371))}
                         }
                         val kinds=listOf("all","checkin","reward")
-                        LifeSegments(listOf(l("全部","All"),l("打卡","Check-ins"),l("兑换","Redemptions")),kinds.indexOf(recordKind),!busy){openRecords(kinds[it])}
+                        LifeSegments(listOf(l(R.string.life_u_ef22c1d2),l(R.string.life_u_5e361ba4),l(R.string.life_u_7571522c)),kinds.indexOf(recordKind),!busy){openRecords(kinds[it])}
                         if(data!=null){
                             LifeRecordRows(entries,data.optString("zone"),data.optString("day"),busy,::refundReceipt)
-                            if(data.nextOffset()!=null)LifeButton(l("加载更多","Load more"),!busy,modifier=Modifier.fillMaxWidth()){launchAction{loadHistory(false)}}
-                            LifeSmall(entries.size.toString()+"/"+data.optInt("total")+" "+l("条记录","records"))
-                        }else if(!busy)LifeButton(l("读取历史","Load history"),modifier=Modifier.fillMaxWidth()){launchAction{loadHistory(true)}}
+                            if(data.nextOffset()!=null)LifeButton(l(R.string.life_u_1ad89e21),!busy,modifier=Modifier.fillMaxWidth()){launchAction{loadHistory(false)}}
+                            LifeSmall(entries.size.toString()+"/"+data.optInt("total")+" "+l(R.string.life_u_d9009591))
+                        }else if(!busy)LifeButton(l(R.string.life_u_7895f210),modifier=Modifier.fillMaxWidth()){launchAction{loadHistory(true)}}
                     }
                     "plan"->{
                         if(plan==null){
-                            LifeNote(l("尚无生活计划，可创建任务、同步或手动导入。","No life plan. Create a task, sync or import manually."))
-                            LifeButton(l("创建任务与计划","Create task & plan"),!busy,modifier=Modifier.fillMaxWidth()){openEditor(true)}
+                            LifeNote(l(R.string.life_u_924ec20e))
+                            LifeButton(l(R.string.life_u_30c562fd),!busy,modifier=Modifier.fillMaxWidth()){openEditor(true)}
                         }else{
                             LifePanel {
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                                     Text(plan.optString("title"),Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=17.sp)
-                                    LifeSmall(l("版本","Revision")+" "+plan.optLong("revision"))
+                                    LifeSmall(l(R.string.life_u_403a8ca2)+" "+plan.optLong("revision"))
                                 }
                                 LifeSmall(plan.optString("start_date")+" — "+plan.optString("end_date"))
                                 LifeSmall(plan.optString("zone"))
                                 val day=v.textOrNull("day")
-                                LifeSmall(if(day!=null&&day>=plan.optString("start_date")&&day<=plan.optString("end_date"))l("当前生效","Active")else l("不在有效期内","Outside active dates"))
-                                if(plan.optBoolean("sample"))LifeSmall(l("测试数据","Sample data"))
-                                LifeButton(l("↻ 同步生活数据","↻ Sync life data"),!busy,modifier=Modifier.fillMaxWidth()){startSync()}
+                                LifeSmall(if(day!=null&&day>=plan.optString("start_date")&&day<=plan.optString("end_date"))l(R.string.life_u_8697a898)else l(R.string.life_u_4bd494ed))
+                                if(plan.optBoolean("sample"))LifeSmall(l(R.string.life_u_92022371))
+                                LifeButton(l(R.string.life_u_53520fa5),!busy,modifier=Modifier.fillMaxWidth()){startSync()}
                             }
                             plan.objects("goals").forEach{g->
-                                LifeHeading(l("计划目标 · ","Goal · ")+g.optString("title"))
+                                LifeHeading(l(R.string.life_u_d0f493f2)+g.optString("title"))
                                 LifePanel{
                                     Text(g.optString("description"),fontSize=14.sp)
                                     plan.objects("tasks").filter{it.optString("goal_id")==g.optString("id")}.forEach{t->
                                         LifeRow(t.optString("title"),lifeTaskRule(t,w),t.optString("completion")+
-                                            if(t.optBoolean("enabled",true))"" else l(" · 已停用"," · Archived"),!busy){detail=t}
+                                            if(t.optBoolean("enabled",true))"" else l(R.string.life_u_a5367353),!busy){detail=t}
                                     }
                                 }
                             }
                         }
-                        LifeButton(l("查看生活需求","View requirements"),!busy,modifier=Modifier.fillMaxWidth(),onClick=::openRequirements)
-                        LifeButton(l("手动导入计划 JSON","Import plan JSON"),!busy,modifier=Modifier.fillMaxWidth()){go("advanced")}
+                        LifeButton(l(R.string.life_u_63e7ea02),!busy,modifier=Modifier.fillMaxWidth(),onClick=::openRequirements)
+                        LifeButton(l(R.string.life_u_0f77ae6e),!busy,modifier=Modifier.fillMaxWidth()){go("advanced")}
                     }
                     "edit-task","edit-reward"->editor?.let {LifeEditorPage(it,busy,onIcons={go("icons")},onArchive=::archiveEditor)}
                     "icons"->editor?.let{e->LifeIconPicker(e.icon){key->e.icon=key;pop()}}
@@ -563,76 +563,76 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                         if(data!=null){
                         LifeStatsPage(data,statEntries,busy,weekOffset,{offset->launchAction{loadStats(offset)}},{dateDetail=it},
                             {launchAction{loadMoreStats()}},statPage?.nextOffset()!=null)
-                    } else if(!busy)LifeButton(l("读取统计","Load statistics"),modifier=Modifier.fillMaxWidth()){launchAction{loadStats(weekOffset)}}
+                    } else if(!busy)LifeButton(l(R.string.life_u_d91dc707),modifier=Modifier.fillMaxWidth()){launchAction{loadStats(weekOffset)}}
                     }
                     "settings"->{
-                        LifeHeading(l("计划与数据","Plan & data"))
+                        LifeHeading(l(R.string.life_u_8edde39d))
                         LifePanel {
-                            LifeRow(l("生活计划","Life plan"),plan?.let{l("版本","Rev")+" "+it.optLong("revision")}.orEmpty(),enabled=!busy){go("plan")}
-                            LifeRow(l("数据同步","Data sync"),enabled=!busy,onClick=::openSync)
-                            LifeRow(l("生活需求","Life requirements"),enabled=!busy,onClick=::openRequirements)
+                            LifeRow(l(R.string.life_u_da0472c5),plan?.let{l(R.string.life_u_4b9b6d5c)+" "+it.optLong("revision")}.orEmpty(),enabled=!busy){go("plan")}
+                            LifeRow(l(R.string.life_u_2bc3df8b),enabled=!busy,onClick=::openSync)
+                            LifeRow(l(R.string.life_u_50791133),enabled=!busy,onClick=::openRequirements)
                         }
                         val settings=v.optJSONObject("settings")
                         val profiles=v.objects("companions")
                         val selected=settings?.strings("companion_ids")?.filter{id->profiles.any{it.optString("id")==id}}?.toSet().orEmpty()
                         val enabled=settings?.optBoolean("enabled")==true
                         val hookReady=v.optBoolean("hook_ready")
-                        LifeHeading(l("完成后的伙伴鼓励","Companion encouragement"))
+                        LifeHeading(l(R.string.life_u_4a64cb29))
                         LifePanel {
-                            LifeToggle(l("完成后主动联系","Contact after check-in"),enabled,!busy&&(enabled||hookReady&&selected.isNotEmpty())){updatePartners(selected,it)}
-                            if(!hookReady)LifeNote(l("核心唤醒接口尚未就绪。","Companion wake is not ready."))
-                            if(profiles.isEmpty())LifeSmall(l("尚无可选伙伴。","No companions available."))
+                            LifeToggle(l(R.string.life_u_92e12f3b),enabled,!busy&&(enabled||hookReady&&selected.isNotEmpty())){updatePartners(selected,it)}
+                            if(!hookReady)LifeNote(l(R.string.life_u_3e924771))
+                            if(profiles.isEmpty())LifeSmall(l(R.string.life_u_0eef453d))
                             profiles.forEach{p->
                                 val id=p.getString("id")
                                 Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
                                     Checkbox(id in selected,{checked->updatePartners(if(checked)selected+id else selected-id,enabled)},enabled=!busy,
                                         modifier=Modifier.testTag("life-notify-"+id))
-                                    Column(Modifier.weight(1f)){Text(p.optString("name"));if(!p.optBoolean("proactive"))LifeSmall(l("该伙伴主动联系已关闭","Proactive contact is disabled for this companion"))}
+                                    Column(Modifier.weight(1f)){Text(p.optString("name"));if(!p.optBoolean("proactive"))LifeSmall(l(R.string.life_u_1d415491))}
                                 }
                             }
-                            LifeSmall(l("提前多选、即时保存；遵循伙伴的免打扰、主动联系、停止及撤销设置。","Preselect and save immediately; respects each companion's DND, authorization, stop and undo settings."))
+                            LifeSmall(l(R.string.life_u_3911e97e))
                         }
-                        LifeHeading(l("声音与显示","Sound & display"))
+                        LifeHeading(l(R.string.life_u_b7f71ffd))
                         LifePanel {
-                            LifeToggle(l("打卡与兑换音效","Check-in and redemption sounds"),prefs?.optBoolean("sound",true)==true,prefs!=null&&!busy){savePreference("sound",it)}
-                            LifeToggle(l("触感反馈","Haptic feedback"),prefs?.optBoolean("haptic",true)==true,prefs!=null&&!busy){savePreference("haptic",it)}
-                            LifeToggle(l("庆祝动画","Celebration animation"),prefs?.optBoolean("animation",true)==true,prefs!=null&&!busy){savePreference("animation",it)}
-                            LifeSmall(l("颜色跟随应用深浅主题；音效尊重系统静音与免打扰。","Follows the app theme; sounds respect silent mode and DND."))
+                            LifeToggle(l(R.string.life_u_37d92571),prefs?.optBoolean("sound",true)==true,prefs!=null&&!busy){savePreference("sound",it)}
+                            LifeToggle(l(R.string.life_u_044721dd),prefs?.optBoolean("haptic",true)==true,prefs!=null&&!busy){savePreference("haptic",it)}
+                            LifeToggle(l(R.string.life_u_00da4b2b),prefs?.optBoolean("animation",true)==true,prefs!=null&&!busy){savePreference("animation",it)}
+                            LifeSmall(l(R.string.life_u_aa3fa138))
                         }
-                        LifeHeading(l("其他","Other"))
+                        LifeHeading(l(R.string.life_u_99c4e463))
                         LifePanel {
-                            LifeRow(l("刷新本地状态","Refresh local state"),enabled=!busy){launchAction{reload();retryCheck=null;notify(l("已刷新","Refreshed"))}}
-                            LifeRow(l("停用与归档管理","Archived tasks and wishes"),enabled=!busy){go("archived")}
-                            LifeRow(l("高级导入与 JSON","Advanced import & JSON"),enabled=!busy){go("advanced")}
-                            LifeRow(l("图标与音效许可","Artwork and sound licenses"),enabled=!busy){licenseDialog=true}
+                            LifeRow(l(R.string.life_u_85a55622),enabled=!busy){launchAction{reload();retryCheck=null;notify(l(R.string.life_u_ca5fccb4))}}
+                            LifeRow(l(R.string.life_u_9a8b0319),enabled=!busy){go("archived")}
+                            LifeRow(l(R.string.life_u_cd4cfa84),enabled=!busy){go("advanced")}
+                            LifeRow(l(R.string.life_u_9833e57c),enabled=!busy){licenseDialog=true}
                         }
                     }
                     "archived"->{
-                        LifeHeading(l("已停用任务","Archived tasks"))
+                        LifeHeading(l(R.string.life_u_760dbf43))
                         val tasks=plan?.objects("tasks").orEmpty().filterNot{it.optBoolean("enabled",true)}
-                        if(tasks.isEmpty())LifeNote(l("没有已停用任务","No archived tasks"))
+                        if(tasks.isEmpty())LifeNote(l(R.string.life_u_c3952e36))
                         tasks.forEach{t->LifePanel{LifeRow(t.optString("title"),enabled=!busy){openEditor(true,t)}}}
-                        LifeHeading(l("已停用心愿","Archived wishes"))
+                        LifeHeading(l(R.string.life_u_910ccc06))
                         val archived=v.objects("archived_rewards")
-                        if(archived.isEmpty())LifeNote(l("没有已停用心愿","No archived wishes"))
+                        if(archived.isEmpty())LifeNote(l(R.string.life_u_5dc198c1))
                         archived.forEach{r->LifePanel{
                             Row(verticalAlignment=Alignment.CenterVertically){
                                 LifeArtwork(r.optString("icon"),36.dp)
                                 Column(Modifier.weight(1f).padding(horizontal=8.dp)){Text(r.optString("title"));LifeCoins(r.optInt("cost"))}
-                                LifeTool("⋯",l("编辑","Edit"),!busy){openEditor(false,r)}
-                                LifeButton(l("恢复","Restore"),!busy){
-                                    confirm=LifeConfirmation(l("恢复心愿","Restore wish"),r.optString("title"),l("确认恢复","Restore")){
+                                LifeTool("⋯",l(R.string.life_u_24dfbf6c),!busy){openEditor(false,r)}
+                                LifeButton(l(R.string.life_u_157d79ca),!busy){
+                                    confirm=LifeConfirmation(l(R.string.life_u_d9bb7f23),r.optString("title"),l(R.string.life_u_69f2e250)){
                                         view=local.rewardAction(JSONObject().put("type","restore").put("reward_id",r.getString("id")).put("expectedVersion",r.optInt("version",1))).getJSONObject("view")
                                     }
                                 }
                             }
-                            r.optJSONObject("latest_redemption")?.let{receipt->TextButton(enabled=!busy,onClick={refundReceipt(receipt)}){Text(l("撤销最近兑换","Undo last redemption"))}}
+                            r.optJSONObject("latest_redemption")?.let{receipt->TextButton(enabled=!busy,onClick={refundReceipt(receipt)}){Text(l(R.string.life_u_8cd26004))}}
                         }}
                     }
                     "sync"->{
                         syncResult?.let{result->
                             LifePanel{Text(when(result.optString("status")){
-                                "success"->l("同步成功","Sync successful");"partial"->l("同步部分完成","Partial sync");"unknown"->l("同步结果未知","Unknown sync result");else->l("同步状态已更新","Sync state updated")
+                                "success"->l(R.string.life_u_c66adbd8);"partial"->l(R.string.life_u_cb708218);"unknown"->l(R.string.life_u_ea614756);else->l(R.string.life_u_c962f5f8)
                             },fontWeight=FontWeight.SemiBold);result.textOrNull("reason")?.let{LifeNote(w.syncReason(it))}
                                 result.optJSONObject("items")?.let{items->listOf("plan","requirements","feedback","ledger").forEach{key->
                                     items.optJSONObject(key)?.let{LifeSmall(w.documentName(key)+" · "+w.syncAction(it.optString("action")))}
@@ -647,89 +647,89 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                         {launchAction{previewSync(syncScope,choices)}},::doConfirmSync,::navigateBack)}
                     "restore-review"->restorePreview?.let{p->
                         LifePanel{Text(p.repository,fontWeight=FontWeight.SemiBold);LifeSmall(p.file.path)
-                            LifeNote(l("恢复仅追加相容历史，不会触发伙伴鼓励或庆祝。","Restore appends compatible history without triggering companions or celebrations."))
-                            LifeSmall(l("预计账务余额：","Expected ledger balance: ")+p.balance)
-                            LifeDocumentSummary("ledger",p.document);LifeRawDocument(l("查看完整账簿","Full ledger JSON"),p.document)}
-                        LifeButton(l("确认恢复账簿","Confirm ledger restore"),!busy,primary=true,modifier=Modifier.fillMaxWidth(),onClick=::restoreLedger)
-                        TextButton(onClick=::navigateBack,enabled=!busy){Text(l("取消","Cancel"))}
+                            LifeNote(l(R.string.life_u_54e1c767))
+                            LifeSmall(l(R.string.life_u_be2c58b6)+p.balance)
+                            LifeDocumentSummary("ledger",p.document);LifeRawDocument(l(R.string.life_u_d47b41e2),p.document)}
+                        LifeButton(l(R.string.life_u_a3d5c14c),!busy,primary=true,modifier=Modifier.fillMaxWidth(),onClick=::restoreLedger)
+                        TextButton(onClick=::navigateBack,enabled=!busy){Text(l(R.string.life_u_e2f391e7))}
                     }
                     "requirements"->{
-                        LifeNote(l("伙伴可在聊天中整理本地草稿。请审核需求与约束，再确认上传。","Companions can draft requirements in chat. Review goals and constraints before confirming upload."))
+                        LifeNote(l(R.string.life_u_3de6ca61))
                         val doc=remember(draft){runCatching{JSONObject(draft)}.getOrNull()}
                         LifePanel {
-                            Text(l("需求摘要","Requirements summary"),fontWeight=FontWeight.SemiBold)
-                            if(doc!=null)LifeDocumentSummary("requirements",doc)else LifeSmall(if(draft.isBlank())l("暂无草稿","No draft")else l("JSON 格式不正确","Invalid JSON"))
-                            TextButton(onClick={rawDraft=!rawDraft}){Text(l("高级 · 编辑 requirements.json","Advanced · edit requirements.json")+" "+if(rawDraft)"▴" else "▾")}
+                            Text(l(R.string.life_u_0220309c),fontWeight=FontWeight.SemiBold)
+                            if(doc!=null)LifeDocumentSummary("requirements",doc)else LifeSmall(if(draft.isBlank())l(R.string.life_u_cc40b17d)else l(R.string.life_u_1a7c1a39))
+                            TextButton(onClick={rawDraft=!rawDraft}){Text(l(R.string.life_u_69c52d27)+" "+if(rawDraft)"▴" else "▾")}
                             if(rawDraft)LifeField("requirements.json",draft,{draft=it},!busy,true,262144)
-                            if(draft.isBlank())LifeButton(l("新建空白草稿","New empty draft"),!busy,modifier=Modifier.fillMaxWidth()){
+                            if(draft.isBlank())LifeButton(l(R.string.life_u_74b74dea),!busy,modifier=Modifier.fillMaxWidth()){
                                 draft=JSONObject().put("schema_version",1).put("revision",1).put("sample",plan?.optBoolean("sample")==true)
                                     .put("updated_at",Instant.now().toString()).put("goals",JSONArray()).put("constraints",JSONArray()).toString(2);rawDraft=true
                             }
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                                LifeButton(l("读取草稿","Read draft"),!busy,modifier=Modifier.weight(1f)){
+                                LifeButton(l(R.string.life_u_4f12d9b7),!busy,modifier=Modifier.weight(1f)){
                                     if(draft!=draftBaseline)draftReloadDialog=true else launchAction{reload();setDraftFromView()}
                                 }
-                                LifeButton(l("保存草稿","Save draft"),!busy&&doc!=null,modifier=Modifier.weight(1f),onClick=::saveDraft)
+                                LifeButton(l(R.string.life_u_fbb8591e),!busy&&doc!=null,modifier=Modifier.weight(1f),onClick=::saveDraft)
                             }
-                            LifeButton(if(draft!=draftBaseline)l("保存并预览上传","Save & preview upload")else l("预览上传需求","Preview requirements upload"),
+                            LifeButton(if(draft!=draftBaseline)l(R.string.life_u_8d31e48c)else l(R.string.life_u_66b800d8),
                                 !busy&&doc!=null,primary=true,modifier=Modifier.fillMaxWidth(),onClick=::previewDraftUpload)
                         }
                     }
                     "feedback"->{
-                        LifePanel{Text(l("执行反馈","Execution feedback"),fontWeight=FontWeight.SemiBold);LifeCoins(v.optInt("points"),true)
-                            LifeSmall(l("按当前数据域生成实际执行记录；上传前可审核完整内容。","Generated from the current domain; review the full data before upload."))
-                            LifeButton(l("复制反馈 JSON","Copy feedback JSON"),!busy&&plan!=null,modifier=Modifier.fillMaxWidth()){
-                                launchAction{val doc=local.feedback(1);lastFeedback=doc;clipboard.setText(AnnotatedString(doc.toString(2)));notify(l("已复制","Copied"))}
+                        LifePanel{Text(l(R.string.life_u_d03ea3f8),fontWeight=FontWeight.SemiBold);LifeCoins(v.optInt("points"),true)
+                            LifeSmall(l(R.string.life_u_cc7cec6f))
+                            LifeButton(l(R.string.life_u_a7a7a4a3),!busy&&plan!=null,modifier=Modifier.fillMaxWidth()){
+                                launchAction{val doc=local.feedback(1);lastFeedback=doc;clipboard.setText(AnnotatedString(doc.toString(2)));notify(l(R.string.life_u_0efa2232))}
                             }
-                            lastFeedback?.let{LifeRawDocument(l("查看反馈 JSON","View feedback JSON"),it)}
-                            LifeButton(l("预览上传反馈","Preview feedback upload"),!busy&&plan!=null,primary=true,modifier=Modifier.fillMaxWidth()){startSync("feedback")}
+                            lastFeedback?.let{LifeRawDocument(l(R.string.life_u_5379bd2c),it)}
+                            LifeButton(l(R.string.life_u_deed5756),!busy&&plan!=null,primary=true,modifier=Modifier.fillMaxWidth()){startSync("feedback")}
                         }
                     }
                     "advanced"->{
-                        LifeNote(l("粘贴 plan.json，校验并审核后再导入。现有历史及积分保留。","Paste plan.json, validate and review before import. Existing history and coins are retained."))
+                        LifeNote(l(R.string.life_u_49582491))
                         LifePanel{LifeField("plan.json",paste,{paste=it},!busy,true,262144)
-                            LifeButton(l("预览计划","Preview plan"),!busy&&paste.isNotBlank(),primary=true,modifier=Modifier.fillMaxWidth(),onClick=::manualPreview)}
+                            LifeButton(l(R.string.life_u_9ae53621),!busy&&paste.isNotBlank(),primary=true,modifier=Modifier.fillMaxWidth(),onClick=::manualPreview)}
                     }
                     "import-review"->importPreview?.let{p->
-                        LifePanel{LifeDocumentSummary("plan",p.document);LifeRawDocument(l("完整计划 JSON","Full plan JSON"),p.document)}
-                        LifeNote(l("确认后才更新当前计划。","The current plan changes only after confirmation."))
-                        LifeButton(l("确认导入","Confirm import"),!busy,primary=true,modifier=Modifier.fillMaxWidth(),onClick=::confirmImport)
-                        TextButton(onClick=::navigateBack,enabled=!busy){Text(l("取消","Cancel"))}
+                        LifePanel{LifeDocumentSummary("plan",p.document);LifeRawDocument(l(R.string.life_u_844b51aa),p.document)}
+                        LifeNote(l(R.string.life_u_cc124464))
+                        LifeButton(l(R.string.life_u_5ec455d1),!busy,primary=true,modifier=Modifier.fillMaxWidth(),onClick=::confirmImport)
+                        TextButton(onClick=::navigateBack,enabled=!busy){Text(l(R.string.life_u_e2f391e7))}
                     }
                 }
             }
         }
         SnackbarHost(snackbar,Modifier.align(Alignment.BottomCenter).padding(12.dp))
     }
-    if(filterDialog)AlertDialog(onDismissRequest={filterDialog=false},title={Text(l("筛选","Filter"))},text={
+    if(filterDialog)AlertDialog(onDismissRequest={filterDialog=false},title={Text(l(R.string.life_u_b8972a75))},text={
         Column(Modifier.verticalScroll(rememberScrollState())){
             if(page=="shop"){
-                LifeRow(l("进行中心愿","Active wishes")){filterDialog=false;activeReward=null}
-                LifeRow(l("已停用心愿","Archived wishes")){filterDialog=false;go("archived")}
+                LifeRow(l(R.string.life_u_e3196bae)){filterDialog=false;activeReward=null}
+                LifeRow(l(R.string.life_u_910ccc06)){filterDialog=false;go("archived")}
             }else{
                 val groups=view?.objects("rows").orEmpty().map{it.optString("category","general")}.distinct()
-                (listOf("all" to l("全部","All"),"todo" to l("未完成","Incomplete"),"done" to l("已完成","Complete"))+
+                (listOf("all" to l(R.string.life_u_ef22c1d2),"todo" to l(R.string.life_u_cc19e09f),"done" to l(R.string.life_u_057deee0))+
                     groups.map{"group:"+it to w.group(it)}).forEach{(key,label)->
                     LifeRow(label,if(filter==key)"✓" else ""){filter=key;filterDialog=false;activeTask=null}
                 }
             }
         }
-    },confirmButton={TextButton(onClick={filterDialog=false}){Text(l("关闭","Close"))}})
+    },confirmButton={TextButton(onClick={filterDialog=false}){Text(l(R.string.life_u_2bb2cb1d))}})
     detail?.let{row->
         AlertDialog(onDismissRequest={detail=null},title={Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){LifeArtwork(row.optString("icon","task"),34.dp);Text(row.optString("title"))}},
             text={Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 Text(row.optString("description"));LifeSmall(lifeTaskRule(row,w));LifeCoins(row.optInt("points"))
-                if(row.optString("completion").isNotBlank())Text(l("完成条件：","Completion: ")+row.optString("completion"))
+                if(row.optString("completion").isNotBlank())Text(l(R.string.life_u_564bbefc)+row.optString("completion"))
                 row.optJSONObject("time_window")?.let{LifeSmall(it.optString("start")+"–"+it.optString("end"))}
             }},
-            confirmButton={if(view?.optJSONObject("plan")?.objects("tasks")?.any{it.optString("id")==row.optString("id")}==true)TextButton(enabled=!busy,onClick={detail=null;editRow(row)}){Text(l("编辑","Edit"))} else TextButton(onClick={detail=null}){Text(l("关闭","Close"))}},
-            dismissButton={TextButton(onClick={detail=null;openStats(row)},enabled=!busy){Text(l("统计","Statistics"))}})
+            confirmButton={if(view?.optJSONObject("plan")?.objects("tasks")?.any{it.optString("id")==row.optString("id")}==true)TextButton(enabled=!busy,onClick={detail=null;editRow(row)}){Text(l(R.string.life_u_24dfbf6c))} else TextButton(onClick={detail=null}){Text(l(R.string.life_u_2bb2cb1d))}},
+            dismissButton={TextButton(onClick={detail=null;openStats(row)},enabled=!busy){Text(l(R.string.life_u_c7df90e4))}})
     }
     confirm?.let{c->
         AlertDialog(onDismissRequest={if(!busy)confirm=null},title={Text(c.title)},text={Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
             Text(c.body);if(busy)LinearProgressIndicator(Modifier.fillMaxWidth());error?.let{LifeNote(w.error(it))}
         }},confirmButton={TextButton(enabled=!busy,onClick={launchAction{c.operation();confirm=null}}){Text(c.label)}},
-            dismissButton={TextButton(enabled=!busy,onClick={confirm=null}){Text(l("取消","Cancel"))}})
+            dismissButton={TextButton(enabled=!busy,onClick={confirm=null}){Text(l(R.string.life_u_e2f391e7))}})
     }
     celebration?.let{c->
         val animate=view?.optJSONObject("preferences")?.optBoolean("animation",true)==true
@@ -737,29 +737,29 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         LaunchedEffect(c){if(animate){size.animateTo(1.12f,tween(390));size.animateTo(1f,tween(210))}}
         AlertDialog(onDismissRequest={celebration=null},text={
             Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
-                LifeArtwork("trophy",72.dp,Modifier.scale(size.value));Text(l("心愿达成！","Wish fulfilled!"),fontSize=22.sp,fontWeight=FontWeight.Bold)
-                Text(c.optString("title"));LifeSmall(l("剩余金币","Remaining coins"));LifeCoins(c.optInt("balance"),true)
+                LifeArtwork("trophy",72.dp,Modifier.scale(size.value));Text(l(R.string.life_u_2564a203),fontSize=22.sp,fontWeight=FontWeight.Bold)
+                Text(c.optString("title"));LifeSmall(l(R.string.life_u_a731a273));LifeCoins(c.optInt("balance"),true)
             }
-        },confirmButton={LifeButton(l("好的","OK"),primary=true,modifier=Modifier.fillMaxWidth()){celebration=null}})
+        },confirmButton={LifeButton(l(R.string.life_u_f8ef3eb6),primary=true,modifier=Modifier.fillMaxWidth()){celebration=null}})
     }
     dateDetail?.let{d->AlertDialog(onDismissRequest={dateDetail=null},title={Text(w.date(d.optString("day")))},
-        text={Column{Text(l("有效打卡次数：","Effective check-ins: ")+d.optInt("count"));LifeSmall(when{
-            d.isNull("scheduled")->l("历史排期未知","Historical schedule unknown")
-            d.optBoolean("scheduled")->l("有安排或历史记录","Scheduled or recorded")
-            else->l("未安排","Not scheduled")
-        })}},confirmButton={TextButton(onClick={dateDetail=null}){Text(l("关闭","Close"))}})}
-    if(discardDialog)AlertDialog(onDismissRequest={discardDialog=false},title={Text(l("放弃未保存的更改？","Discard unsaved changes?"))},
-        text={Text(l("已保存的任务、草稿与历史不会受影响。","Saved tasks, drafts and history will not change."))},
-        confirmButton={TextButton(onClick={discardDialog=false;discardAndBack()}){Text(l("放弃","Discard"))}},
-        dismissButton={TextButton(onClick={discardDialog=false}){Text(l("继续编辑","Keep editing"))}})
-    if(draftReloadDialog)AlertDialog(onDismissRequest={draftReloadDialog=false},title={Text(l("重新读取草稿？","Reload draft?"))},
-        text={Text(l("未保存的本页编辑将被放弃。","Unsaved edits on this page will be discarded."))},
-        confirmButton={TextButton(onClick={draftReloadDialog=false;launchAction{reload();setDraftFromView()}}){Text(l("读取","Reload"))}},
-        dismissButton={TextButton(onClick={draftReloadDialog=false}){Text(l("取消","Cancel"))}})
+        text={Column{Text(l(R.string.life_u_c56732b7)+d.optInt("count"));LifeSmall(when{
+            d.isNull("scheduled")->l(R.string.life_u_fafcc82c)
+            d.optBoolean("scheduled")->l(R.string.life_u_8515e0bc)
+            else->l(R.string.life_u_3a65493c)
+        })}},confirmButton={TextButton(onClick={dateDetail=null}){Text(l(R.string.life_u_2bb2cb1d))}})}
+    if(discardDialog)AlertDialog(onDismissRequest={discardDialog=false},title={Text(l(R.string.life_u_de014055))},
+        text={Text(l(R.string.life_u_34c80b8e))},
+        confirmButton={TextButton(onClick={discardDialog=false;discardAndBack()}){Text(l(R.string.life_u_fea26394))}},
+        dismissButton={TextButton(onClick={discardDialog=false}){Text(l(R.string.life_u_5b3fb5d5))}})
+    if(draftReloadDialog)AlertDialog(onDismissRequest={draftReloadDialog=false},title={Text(l(R.string.life_u_3ce187e5))},
+        text={Text(l(R.string.life_u_a60dc679))},
+        confirmButton={TextButton(onClick={draftReloadDialog=false;launchAction{reload();setDraftFromView()}}){Text(l(R.string.life_u_f16e5f71))}},
+        dismissButton={TextButton(onClick={draftReloadDialog=false}){Text(l(R.string.life_u_e2f391e7))}})
     if(licenseDialog){
         val notice=remember{context.resources.openRawResource(R.raw.life_tabler_notice).bufferedReader().use{it.readText()}}
-        AlertDialog(onDismissRequest={licenseDialog=false},title={Text(l("素材许可","Asset licenses"))},
-            text={Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())){Text(notice,fontSize=12.sp);Text(l("音效：本应用原创短合成音，无第三方音频素材。","Sound: original short synthesized chimes; no third-party audio assets."),fontSize=13.sp)}},
-            confirmButton={TextButton(onClick={licenseDialog=false}){Text(l("关闭","Close"))}})
+        AlertDialog(onDismissRequest={licenseDialog=false},title={Text(l(R.string.life_u_3aef3b90))},
+            text={Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())){Text(notice,fontSize=12.sp);Text(l(R.string.life_u_1f7b0eec),fontSize=13.sp)}},
+            confirmButton={TextButton(onClick={licenseDialog=false}){Text(l(R.string.life_u_2bb2cb1d))}})
     }
 }
