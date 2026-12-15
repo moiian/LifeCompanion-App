@@ -113,6 +113,6 @@ export function syncDirection({localHash,remoteHash,receipt}){
   if(!localHash)return 'restore';
   if(localHash===remoteHash)return 'unchanged';
   if(!remoteHash)return receipt?'conflict':'upload';
-  if(receipt?.remoteHash===remoteHash&&receipt.localHash!==localHash)return 'upload';
+  if(receipt?.remoteHash===remoteHash)return receipt.localHash===localHash?'unchanged':'upload';
   return 'conflict';
 }

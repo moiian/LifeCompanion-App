@@ -178,8 +178,9 @@ export async function restoreCompanion(runtime,value){
   }finally{runtime.memoryManagement.delete(companionId);}
   // Native runtime creates a new chat/work workspace, no historical DSH
   // execution event is replayed. Visible history and learning remain intact.
-  await runtime.prepareWorkspace(companionId);
-  await runtime.startInstance(companionId);
+  let restartRequired=false;
+  try{await runtime.prepareWorkspace(companionId);await runtime.startInstance(companionId);}
+  catch{restartRequired=true;}
   runtime.emit(null,'profile');
-  return {renamed};
+  return {renamed,restartRequired};
 }
