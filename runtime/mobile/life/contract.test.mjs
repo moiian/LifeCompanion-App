@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {normalizePlan,normalizeRequirements,initialState,applyPlan,applyAction,lifeView,setSettings,batchFacts,feedbackDocument,tasksOn,dayAt} from './contract.mjs';
+const epoch=Date.parse('2030-01-02T10:00:00+08:00');
+const plan={schema_version:1,plan_id:'life',revision:1,requirements_revision:1,sample:true,title:'Synthetic',zone:'Asia/Shanghai',
+start_date:'2030-01-01',end_date:'2030-01-31',goals:[{id:'demo',title:'Demo',description:''}],
+tasks:[{id:'demo_a',goal_id:'demo',title:'A',description:'',completion:'manual',repeat:'daily',points:2},
+{id:'demo_b',goal_id:'demo',title:'B',description:'',completion:'manual',repeat:'weekly',weekdays:[3],points:3},
+{id:'demo_c',goal_id:'demo',title:'C',description:'',completion:'manual',repeat:'once',date:'2030-01-02',points:1}]};
+const fixture=()=>{const s=initialState();applyPlan(s,plan);setSettings(s,{companion_id:'fixture',enabled:true});return s;};
+const act=(s,key,task='a',type='complete',at=epoch,revision=1)=>applyAction(s,{event_id:key,instance_id:'demo_'+task+'@2030-01-02',revision,type},at,'batch_'+key);
+test('strict plan and requirements validation',()=>{
+ assert.equal(normalizePlan(plan).tasks.length,3);
+ assert.throws(()=>normalizePlan({...plan,command:'bad'}));
+ assert.throws(()=>normalizePlan({...plan,end_date:'2030-02-30'}));
+ assert.throws(()=>normalizePlan({...plan,tasks:[{...plan.tasks[0],goal_id:'missing'}]}));
+ assert.throws(()=>normalizePlan({...plan,tasks:[{...plan.tasks[0],time_window:{start:'23:00',end:'01:00'}}]}));
+ assert.throws(()=>normalizePlan({...plan,sample:false}));
+ assert.equal(normalizeRequirements({schema_version:1,revision:1,sample:true,updated_at:'2030-01-02T00:00:00Z',goals:[],constraints:[]}).revision,1);
+});
+test('calendar and repeat',()=>{
+ assert.equal(dayAt(Date.parse('2030-01-01T17:00:00Z'),'Asia/Shanghai'),'2030-01-02');
+ assert.deepEqual(tasksOn(plan,'2030-01-02').map(t=>t.id),['demo_a','demo_b','demo_c']);
+ assert.deepEqual(tasksOn(plan,'2030-01-03').map(t=>t.id),['demo_a']);
+});
+test('complete/undo and duplicate event receipt',()=>{
+ const s=fixture();assert.equal(act(s,'one').changed,true);assert.equal(act(s,'one').changed,false);
+ assert.equal(act(s,'two').changed,false);assert.equal(lifeView(s,epoch).points,2);
+ assert.throws(()=>act(s,'one','b'));assert.equal(act(s,'three','a','undo').changed,true);assert.equal(lifeView(s,epoch).points,0);
+ assert.equal(act(s,'four').changed,true);assert.equal(lifeView(s,epoch).points,2);
+});
+test('plan update retains earned values and rejects stale or conflicting docs',()=>{
+ const s=fixture();act(s,'one');assert.equal(applyPlan(s,plan),false);
+ assert.throws(()=>applyPlan(s,{...plan,title:'conflict'}));
+ applyPlan(s,{...plan,revision:2,tasks:plan.tasks.slice(1)});
+ assert.equal(lifeView(s,epoch).rows.find(r=>r.id==='demo_a').archived,true);
+ assert.equal(lifeView(s,epoch).points,2);assert.throws(()=>applyPlan(s,plan));assert.throws(()=>act(s,'two','b'));
+ assert.equal(act(s,'undo','a','undo',epoch,2).changed,true);assert.equal(lifeView(s,epoch).points,0);
+});
+test('burst merge, bounded debounce, undo and authorization',()=>{
+ const s=fixture();act(s,'one');act(s,'two','b','complete',epoch+15000);act(s,'three','c','complete',epoch+50000);
+ assert.equal(s.batches.length,1);const b=s.batches[0];assert.equal(b.due,epoch+60000);
+ assert.equal(batchFacts(s,b,epoch+60000).length,3);
+ act(s,'four','b','undo',epoch+55000);assert.equal(batchFacts(s,b,epoch+60000).length,2);
+ b.status='claimed';act(s,'five','a','undo',epoch+59000);assert.equal(batchFacts(s,b,epoch+60000).length,0);
+ setSettings(s,{companion_id:'fixture',enabled:false});assert.equal(batchFacts(s,b,epoch).length,0);
+});
+test('no feedback from different sample domain, expiry and stale day',()=>{
+ const s=fixture();act(s,'one');assert.equal(batchFacts(s,s.batches[0],epoch+300000).length,0);
+ assert.throws(()=>act(s,'two','b','complete',epoch+86400000));
+ assert.equal(feedbackDocument(s,2).events.length,1);
+ applyPlan(s,{...plan,sample:false,revision:2,goals:[{id:'g',title:'Real',description:''}],tasks:[{...plan.tasks[0],id:'r',goal_id:'g'}]});
+ assert.equal(feedbackDocument(s,3).events.length,0);assert.equal(lifeView(s,epoch).points,0);
+});
