@@ -83,6 +83,12 @@ class LifeGitTransactionTest {
                 return JSONObject().put("type", "file").put("encoding", "base64").put("sha", id)
                     .put("size", data.size).put("content", Base64.getEncoder().encodeToString(data))
             }
+            if (path.startsWith("/git/blobs/") && method == "GET") {
+                val id = path.substringAfter("/git/blobs/")
+                val data = bytes.getValue(id)
+                return JSONObject().put("sha", id).put("size", data.size).put("encoding", "base64")
+                    .put("content", Base64.getEncoder().encodeToString(data))
+            }
             if (path == "/git/blobs" && method == "POST") {
                 val data = Base64.getDecoder().decode(body!!.getString("content"))
                 val id = sha(data); bytes[id] = data
