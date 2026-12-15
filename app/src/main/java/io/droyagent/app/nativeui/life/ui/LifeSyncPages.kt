@@ -230,6 +230,6 @@ internal fun lifeTaskRule(t:JSONObject,w:LifeWords):String {
     }
     if(d.optBoolean("requires_restore"))LifeNote(l("计划或需求可先同步；随后需高级入口确认恢复账簿，再进行全量同步。","Plan or requirements may sync first; then explicitly restore the ledger and sync all again."))
     if(choices.isNotEmpty()&&!p.ready)LifeButton(l("根据选择重新预览","Preview selected resolution"),!busy,modifier=Modifier.fillMaxWidth(),onClick=onRepreview)
-    LifeButton(l("确认同步","Confirm sync"),!busy&&p.ready,primary=true,modifier=Modifier.fillMaxWidth().testTag("life-sync-confirm"),onClick=onConfirm)
+    LifeButton(l("确认同步","Confirm sync"),LifeUiPolicy.canConfirmSync(p.ready,busy),primary=true,modifier=Modifier.fillMaxWidth().testTag("life-sync-confirm"),onClick=onConfirm)
     TextButton(onClick=onCancel,enabled=!busy,modifier=Modifier.fillMaxWidth()){Text(l("取消","Cancel"))}
 }
