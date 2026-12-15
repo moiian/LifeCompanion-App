@@ -140,3 +140,33 @@ test('quiet and no-reply terminal outcomes never dispatch the same claim again',
    f.s.onRuntimeIdle();await f.s.dispatch();assert.equal(f.calls.length,1);
  }
 });
+
+test('product API returns real changed receipts and keeps confirmed sync token server-side',async()=>{
+ const f=fixture();await f.s.settings({companion_id:f.profile.id,enabled:true});
+ const req={event_id:'p1',task_id:'demo_a',day:'2030-01-02',revision:1,type:'complete'};
+ assert.equal(f.s.checkIn(req).changed,true);assert.equal(f.s.checkIn(req).changed,false);
+ await f.s.dispatch();assert.equal(f.calls.length,1);
+ const remote={repo_id:1,head:'a'.repeat(40),sample:true,docs:{plan:null,requirements:null,feedback:null,ledger:null}};
+ const before=JSON.stringify(f.store.read()),p=f.s.syncPreview({remote});
+ assert.equal(p.ready,true);assert.equal(p.write_count,3);assert.equal(JSON.stringify(f.store.read()),before);
+ assert.equal(p.upload_documents.ledger.events.length,1);
+ const binding={preview_id:p.preview_id,repo_id:1,head:remote.head};
+ assert.equal(f.s.syncPrepare(binding).writes.plan.revision,1);
+ // A new local fact invalidates an otherwise valid preview before ref publication.
+ f.complete('new','b');assert.throws(()=>f.s.syncBegin({...binding,target:'b'.repeat(40)}),/LIFE_SYNC_CONFLICT/);
+ const next=f.s.syncPreview({remote}),nextBinding={preview_id:next.preview_id,repo_id:1,head:remote.head};
+ f.s.syncPrepare(nextBinding);f.s.syncBegin({...nextBinding,target:'b'.repeat(40)});
+ f.complete('later','c');
+ assert.equal(f.s.syncFinish({repo_id:1,target:'b'.repeat(40),head:'b'.repeat(40)}).status,'partial');
+ assert.equal(f.store.read().events.length,3);
+});
+test('manual preview checks local revision and expiry without changing existing plan',()=>{
+ const f=fixture(),original=f.store.read().plan,proposed={...original,revision:2,title:'Updated'};
+ assert.equal(f.s.previewChecked({expectedRevision:1,plan:proposed}).title,'Updated');
+ assert.equal(f.store.read().plan.title,original.title);
+ f.s.importChecked({expectedRevision:1,plan:proposed});
+ assert.throws(()=>f.s.importChecked({expectedRevision:1,plan:proposed}),/LIFE_PLAN_CONFLICT/);
+ const remote={repo_id:1,head:'a'.repeat(40),sample:true,docs:{plan:null,requirements:null,feedback:null,ledger:null}};
+ const p=f.s.syncPreview({remote});f.advance(600001);
+ assert.throws(()=>f.s.syncPrepare({preview_id:p.preview_id,repo_id:1,head:remote.head}),/LIFE_SYNC_CONFLICT/);
+});
