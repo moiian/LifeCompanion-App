@@ -94,3 +94,9 @@ test('advanced scopes share conflict checks without silently publishing other do
  const different=preview(s,remote({plan:{...plan,title:'Remote'}},C),{},'ledger');
  assert.equal(different.ready,false);assert.equal(different.items.ledger.reason,'sync_plan_first');
 });
+
+test('later Task change after proven commit returns partial; no remote update is silently adopted',()=>{
+ const s=fixture(),p=preview(s,remote());beginSync(s,p,B,epoch);
+ const receipt=finishSync(s,{repo_id:1,target:B,head:C,remote_changed:true},epoch);
+ assert.equal(receipt.status,'partial');assert.equal(receipt.reason,'remote_changed');assert.equal(syncStatus(s,1).dirty,true);
+});
