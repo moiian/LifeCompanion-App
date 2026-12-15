@@ -16,7 +16,7 @@ async function body(req,limit=maxBody){
   try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{fail('LIFE_INVALID_DOCUMENT');}
 }
 const codes=new Set(['LIFE_INVALID_DOCUMENT','LIFE_STALE_PLAN','LIFE_PLAN_CONFLICT','LIFE_ZONE_CONFLICT','LIFE_SAMPLE_ID_CONFLICT','LIFE_EVENT_CONFLICT',
-  'LIFE_STALE_DAY','LIFE_TASK_NOT_FOUND','LIFE_HISTORY_FULL','LIFE_FEEDBACK_TOO_LARGE','LIFE_SCHEMA_UNSUPPORTED','LIFE_COMPANION_NOT_FOUND','LIFE_HOOK_NOT_READY','LIFE_SOURCE_REQUIRED','LIFE_NOT_READY','LIFE_REWARD_CONFLICT','LIFE_REWARD_LIMIT','LIFE_REWARD_NOT_FOUND','LIFE_REWARD_BALANCE','LIFE_REQUIREMENTS_CONFLICT','LIFE_LEDGER_CONFLICT']);
+  'LIFE_STALE_DAY','LIFE_TASK_NOT_FOUND','LIFE_HISTORY_FULL','LIFE_FEEDBACK_TOO_LARGE','LIFE_SCHEMA_UNSUPPORTED','LIFE_COMPANION_NOT_FOUND','LIFE_HOOK_NOT_READY','LIFE_SOURCE_REQUIRED','LIFE_NOT_READY','LIFE_REWARD_CONFLICT','LIFE_REWARD_LIMIT','LIFE_REWARD_NOT_FOUND','LIFE_REWARD_BALANCE','LIFE_REQUIREMENTS_CONFLICT','LIFE_LEDGER_CONFLICT','LIFE_TASK_FULL','LIFE_PLAN_SCHEMA_DOWNGRADE','LIFE_TASK_ARCHIVE_REQUIRED','LIFE_TASK_ID_REUSED','LIFE_HISTORY_CONFLICT','LIFE_ALREADY_REFUNDED','LIFE_SYNC_PENDING','LIFE_SYNC_CONFLICT']);
 /** Called only after the shared native API's requireMobileSession succeeds. */
 export function createNativeLife(ctx){
   let service;
@@ -40,16 +40,30 @@ export function createNativeLife(ctx){
         let result;
         if(route===''&&req.method==='GET')result=await s.view();
         else if(req.method==='POST'){
-          const input=await body(req,route==='/ledger-preview'?2*MAX_DOCUMENT_BYTES+8192:maxBody);signal?.throwIfAborted();
+          const input=await body(req,route==='/sync-preview'?4*MAX_DOCUMENT_BYTES+16384:route==='/ledger-preview'?2*MAX_DOCUMENT_BYTES+8192:maxBody);signal?.throwIfAborted();
           switch(route){
             case '/preview':result=s.preview(input);break;
             case '/import':s.import(input);result=await s.view();break;
             case '/action':s.action(input);result=await s.view();break;
+            case '/import-checked':s.importChecked(input);result=await s.view();break;
+            case '/edit-plan':{const receipt=s.editPlan(input);result={receipt,view:await s.view()};break;}
+            case '/edit-task':{const receipt=s.editTask(input);result={receipt,view:await s.view()};break;}
+            case '/check-in':{const receipt=s.checkIn(input);result={receipt,view:await s.view()};break;}
+            case '/preferences':s.preferences(input);result=await s.view();break;
+            case '/history':result=s.history(input);break;
+            case '/statistics':result=s.statistics(input);break;
+            case '/sync-status':result=s.syncStatus(input);break;
+            case '/sync-preview':result=s.syncPreview(input);break;
+            case '/sync-prepare':result=s.syncPrepare(input);break;
+            case '/sync-begin':result=s.syncBegin(input);break;
+            case '/sync-finish':result=s.syncFinish(input);break;
+            case '/sync-abandon':result=s.syncAbandon(input);break;
             case '/settings':await s.settings(input);result=await s.view();break;
             case '/requirements':s.requirements(input);result=await s.view();break;
             case '/ledger-preview':result=s.ledgerPreview(input);break;
             case '/ledger-restore':s.ledgerRestore(input);result=await s.view();break;
             case '/reward':s.reward(input);result=await s.view();break;
+            case '/reward-action':{const receipt=s.reward(input);result={receipt,view:await s.view()};break;}
             case '/feedback':
               if(!input||Object.keys(input).length!==1||!Object.hasOwn(input,'revision'))fail('LIFE_INVALID_DOCUMENT');
               result=s.feedback(input.revision);break;
