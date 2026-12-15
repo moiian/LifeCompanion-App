@@ -10,6 +10,7 @@ import { createNativeSettings } from './native-settings.mjs';
 import { createNativeSchedules } from './native-schedules.mjs';
 import { createNativeWorkbenchMedia } from './native-workbench-media.mjs';
 import { createNativeMemory } from './native-memory.mjs';
+import { createNativeMemorySync } from './memory-sync/controller.mjs';
 import { createNativeVoice } from './native-voice.mjs';
 import { createNativeAdvanced } from './native-advanced.mjs';
 import { createNativeAgentTeam } from './native-agent-team.mjs';
@@ -211,6 +212,7 @@ export function createNativeApi(ctx, { decisions } = {}) {
   const schedules = createNativeSchedules(ctx);
   const uploads = createNativeWorkbenchMedia(ctx);
   const memory = createNativeMemory(ctx);
+  const memorySync = createNativeMemorySync(ctx);
   const voice = createNativeVoice(ctx);
   const advanced = createNativeAdvanced(ctx);
   const agentTeam = createNativeAgentTeam(ctx);
@@ -251,6 +253,12 @@ export function createNativeApi(ctx, { decisions } = {}) {
         }
         if (path === `${base}/uploads` || path.startsWith(`${base}/uploads/`)) {
           await uploads.handle(req, res, cancellation.signal);
+          return;
+        }
+        if (path === `${base}/memory-sync`) {
+          if (req.method !== 'POST') throw new NativeApiError('NATIVE_METHOD_NOT_ALLOWED', 405, 'method');
+          if (url.search) throw badRequest();
+          json(res,200,{ok:true,result:await memorySync(await requestBody(req),cancellation.signal)});
           return;
         }
         if (path === `${base}/memory` || path.startsWith(`${base}/memory/`)) {
