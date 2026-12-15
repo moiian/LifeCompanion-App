@@ -1,5 +1,6 @@
 package io.droyagent.app.nativeui.life.ui
 
+import io.droyagent.app.R
 import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioAttributes
@@ -51,22 +52,22 @@ internal fun JSONObject.copyJson() = JSONObject(toString())
 internal fun JSONObject.nextOffset():Int? = if (isNull("next_offset")) null else optInt("next_offset")
 internal fun signed(n:Int) = if (n > 0) "+$n" else n.toString()
 
-internal class LifeWords(val chinese:Boolean) {
-    fun t(zh:String,en:String) = if (chinese) zh else en
+internal class LifeWords(val chinese:Boolean,private val resources:android.content.res.Resources) {
+    fun r(id:Int):String = resources.getString(id)
     fun group(id:String) = when(id) {
-        "general" -> t("通用","General")
-        "health" -> t("健康","Health")
-        "sports" -> t("运动","Sports")
-        "study" -> t("工作学习","Work & study")
-        "life" -> t("生活娱乐","Life & leisure")
-        "feedback" -> t("反馈","Feedback")
+        "general" -> r(R.string.life_u_68cfc1e3)
+        "health" -> r(R.string.life_u_2133ae29)
+        "sports" -> r(R.string.life_u_49b15e34)
+        "study" -> r(R.string.life_u_99248ed8)
+        "life" -> r(R.string.life_u_9064b96d)
+        "feedback" -> r(R.string.life_u_bd9ef927)
         else -> id
     }
     fun action(kind:String) = when(kind) {
-        "complete" -> t("打卡","Check-in")
-        "undo" -> t("撤销打卡","Undo check-in")
-        "redeem" -> t("兑换","Redeem")
-        "refund" -> t("撤销兑换","Refund")
+        "complete" -> r(R.string.life_u_360a4c3f)
+        "undo" -> r(R.string.life_u_34671017)
+        "redeem" -> r(R.string.life_u_e2dfedf6)
+        "refund" -> r(R.string.life_u_3befa370)
         else -> kind
     }
     fun date(day:String):String = try {
@@ -77,29 +78,30 @@ internal class LifeWords(val chinese:Boolean) {
         Instant.parse(at).atZone(ZoneId.of(zone)).format(DateTimeFormatter.ofPattern("HH:mm"))
     } catch (_:Exception) { at }
     fun error(code:String):String = when(code) {
-        "LIFE_TASK_FULL" -> t("已完成全部次数。请刷新。","Target already reached. Refresh.")
+        "LIFE_TASK_FULL" -> r(R.string.life_u_4500c85c)
         "LIFE_STALE_DAY","LIFE_STALE_PLAN","LIFE_PLAN_CONFLICT","LIFE_HISTORY_CONFLICT" ->
-            t("数据已变化，请刷新后重新操作。","Data changed. Refresh and try again.")
+            r(R.string.life_u_5dc1c25c)
         "LIFE_REWARD_CONFLICT","LIFE_REWARD_NOT_FOUND","LIFE_ALREADY_REFUNDED","LIFE_REWARD_BALANCE" ->
-            t("奖励或余额已变化，请刷新后重试。","Reward or balance changed. Refresh and try again.")
+            r(R.string.life_u_0b6486fd)
         "LIFE_SYNC_PENDING","LIFE_GIT_UNCONFIRMED" ->
-            t("上次同步结果待核验，请进入数据同步处理。","Previous sync is unconfirmed. Open Data sync to verify.")
+            r(R.string.life_u_83db8f12)
         "LIFE_SYNC_CONFLICT","LIFE_GIT_CONFLICT","LIFE_LEDGER_CONFLICT","LIFE_REQUIREMENTS_CONFLICT","LIFE_SAMPLE_ID_CONFLICT","LIFE_ZONE_CONFLICT" ->
-            t("数据冲突，原始数据保留。请重新比较。","Data conflict. Original data retained; compare again.")
+            r(R.string.life_u_e3575598)
         "LIFE_HISTORY_FULL","LIFE_REWARD_LIMIT","LIFE_FEEDBACK_TOO_LARGE" ->
-            t("达到数据容量上限，记录未截断。","Data capacity reached; records have not been truncated.")
+            r(R.string.life_u_154da3a3)
         "LIFE_INVALID_DOCUMENT","LIFE_SCHEMA_UNSUPPORTED","LIFE_PLAN_SCHEMA_DOWNGRADE" ->
-            t("格式或版本无效，请核对输入。","Invalid format or version; check the input.")
+            r(R.string.life_u_09d26735)
         "LIFE_GIT_AUTH","LIFE_GIT_PRIVATE","LIFE_GIT_CONFIG","DATA_REPOSITORY_UNCONFIGURED" ->
-            t("仓库授权不可用，请检查应用设置中的数据仓库。","Repository authorization unavailable. Check Data repository in app settings.")
+            r(R.string.life_u_a73db80b)
         "LIFE_GIT_NETWORK","LIFE_GIT_HTTP","LIFE_GIT_RATE" ->
-            t("网络或 GitHub 请求失败，请检查连接。","Network or GitHub request failed. Check the connection.")
-        else -> t("操作未完成，请刷新核对状态。","Operation not completed. Refresh to verify.")
+            r(R.string.life_u_09372324)
+        else -> r(R.string.life_u_1e6722ca)
     }
 }
 @Composable internal fun lifeWords():LifeWords {
     val locale=LocalConfiguration.current.locales[0]
-    return remember(locale) { LifeWords(locale.language == "zh") }
+    val resources=androidx.compose.ui.platform.LocalContext.current.resources
+    return remember(locale,resources) { LifeWords(locale.language == "zh",resources) }
 }
 internal data class LifePalette(val bg:Color,val card:Color,val text:Color,val muted:Color,val line:Color,val primary:Color,
     val tint:Color,val done:Color,val green:Color,val gold:Color,val dark:Boolean)
