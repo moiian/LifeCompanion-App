@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="data_repo_title">Data repository</string>
+    <string name="data_repo_intro">Connect one private GitHub repository for memory and life data. Both sync features remain manual and use separate Memory/ and Task/ directories.</string>
+    <string name="data_repo_connected">Connected locally</string>
+    <string name="data_repo_unconfigured">Not connected</string>
+    <string name="data_repo_reconnect">Reconnection required. Old credentials differ, could not be decrypted, or could not be verified. Enter the repository and token you want to use. Existing data and credentials are preserved until a verified connection replaces them.</string>
+    <string name="data_repo_cleanup_warning">The shared authorization was saved, but old credential cleanup is incomplete. Reopen this page or disconnect to retry.</string>
+    <string name="data_repo_name">Repository (owner/name)</string>
+    <string name="data_repo_pat">Fine-grained personal access token</string>
+    <string name="data_repo_scope">Select only this private repository. Grant Contents read/write and Metadata read. The app checks private repository identity and main read access; write access is confirmed by an approved sync. GitHub permissions are repository-wide, not folder-specific.</string>
+    <string name="data_repo_connect">Verify and connect</string>
+    <string name="data_repo_disconnect">Disconnect</string>
+    <string name="data_repo_error">Could not verify or save the connection. Check network, repository, token, main branch, and permissions. Existing authorization is not intentionally changed on verification failure.</string>
+    <string name="data_repo_replace_title">Replace the shared authorization?</string>
+    <string name="data_repo_replace_body">This changes both memory and life sync. Only a verified connection replaces the old credentials. It does not move or delete local or remote data.</string>
+    <string name="data_repo_disconnect_body">Remove this device’s stored repository authorization for both sync features? Local memories, tasks, and GitHub data will not be deleted. Revoke the token on GitHub separately if needed.</string>
+    <string name="trace_title">Context trace</string>
+    <string name="trace_intro">Optional local diagnostics for context, timing, and delivery. Disabled by default; the existing marker controls runtime logging. No chat text or token is exported.</string>
+    <string name="trace_enable">Record context trace</string>
+    <string name="trace_export_intro">Turning recording off keeps the existing local log. Export makes a bounded, filtered snapshot to a document you select. No automatic upload; choose a trusted destination.</string>
+    <string name="trace_export">Export trace</string>
+    <string name="trace_exported">Trace saved.</string>
+    <string name="trace_cancelled">Export cancelled.</string>
+    <string name="trace_export_error">Could not export: the trace may be missing, empty, too large, damaged, or the chosen destination may be unavailable.</string>
+    <string name="trace_toggle_error">Could not read or change the diagnostic marker. Reopen this page to retry.</string>
+</resources>

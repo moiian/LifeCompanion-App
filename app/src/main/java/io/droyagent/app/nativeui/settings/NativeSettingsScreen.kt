@@ -135,6 +135,14 @@ private fun NativeSettingsFlow(
             error = state.error, onSave = { if (model.saveModel(it, editingModel?.id)) editingModelPage = false }, onBack = { model.dismissError(); editingModelPage = false })
         return
     }
+    if (page == "data-repository") {
+        NativeDataRepositoryScreen(onBack = { page = "home" }, modifier = modifier)
+        return
+    }
+    if (page == "context-trace") {
+        NativeContextTraceScreen(onBack = { page = "home" }, modifier = modifier)
+        return
+    }
     if (page == "memory-sync") {
         io.droyagent.app.nativeui.memory.NativeMemorySyncScreen(onBack = { page = "home" }, modifier = modifier)
         return
@@ -187,7 +195,8 @@ private fun NativeSettingsFlow(
                 else -> SettingsHome(state, onMyProfile, onGeneral = {
                     if (onOpenFeature != null) onOpenFeature(NativeSettingsFeature.GENERAL) else page = "general"
                 }, onModels = { if (onModels != null) onModels() else page = "models" }, onPermissions = onPermissions,
-                    modifier = Modifier.weight(1f), scroll = homeScroll, onOpenFeature = onOpenFeature, onMemorySync = { page = "memory-sync" })
+                    modifier = Modifier.weight(1f), scroll = homeScroll, onOpenFeature = onOpenFeature, onMemorySync = { page = "memory-sync" },
+                    onDataRepository = { page = "data-repository" }, onContextTrace = { page = "context-trace" })
             }
         }
     }
@@ -234,7 +243,8 @@ private fun SettingsBar(title: String, root: Boolean, onBack: () -> Unit, onRefr
 @Composable
 private fun SettingsHome(state: NativeSettingsState, onMyProfile: () -> Unit, onGeneral: () -> Unit, onModels: () -> Unit,
     onPermissions: () -> Unit, modifier: Modifier, scroll: androidx.compose.foundation.ScrollState,
-    onOpenFeature: ((NativeSettingsFeature) -> Unit)?, onMemorySync: () -> Unit) {
+    onOpenFeature: ((NativeSettingsFeature) -> Unit)?, onMemorySync: () -> Unit,
+    onDataRepository: () -> Unit, onContextTrace: () -> Unit) {
     Column(modifier.fillMaxWidth().verticalScroll(scroll).navigationBarsPadding()
         .testTag("native-settings-home-list").padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -244,6 +254,8 @@ private fun SettingsHome(state: NativeSettingsState, onMyProfile: () -> Unit, on
             DroySettingsLink(stringResource(R.string.native_settings_general), R.drawable.native_settings_tune, "native-settings-general", onClick = onGeneral),
             DroySettingsLink(stringResource(R.string.native_settings_models), R.drawable.native_ui_model, "native-settings-models", state.defaultModel?.name, onModels),
             DroySettingsLink(stringResource(R.string.native_permissions_title), R.drawable.native_engine_shield, "native-settings-permissions", onClick = onPermissions),
+            DroySettingsLink(stringResource(R.string.data_repo_title), R.drawable.native_settings_hub, "native-settings-data-repository", onClick = onDataRepository),
+            DroySettingsLink(stringResource(R.string.trace_title), R.drawable.native_settings_info, "native-settings-context-trace", onClick = onContextTrace),
             DroySettingsLink(stringResource(R.string.native_memory_sync_title), R.drawable.native_settings_auto_stories, "native-settings-memory-sync", onClick = onMemorySync),
         ))
         onOpenFeature?.let { open ->
