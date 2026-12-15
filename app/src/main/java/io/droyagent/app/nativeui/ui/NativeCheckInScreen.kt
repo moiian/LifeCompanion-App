@@ -211,7 +211,7 @@ fun NativeCheckInScreen() {
                                     Text(stringResource(R.string.life_points, reward.optInt("cost")))
                                 }
                                 Button(enabled = !busy && (view?.optInt("points") ?: 0) >= reward.optInt("cost"),
-                                    onClick = { redeem = reward }) { Text(stringResource(R.string.life_redeem)) }
+                                    onClick = { redeem = JSONObject(reward.toString()).put("redemption_id", UUID.randomUUID().toString()) }) { Text(stringResource(R.string.life_redeem)) }
                             }
                             TextButton(enabled = !busy, onClick = { launchAction {
                                 view = local.reward(JSONObject().put("type", "disable").put("reward_id", reward.getString("id")))
@@ -319,7 +319,7 @@ fun NativeCheckInScreen() {
         AlertDialog(onDismissRequest = { if (!busy) redeem = null }, title = { Text(stringResource(R.string.life_redeem)) },
             text = { Text(stringResource(R.string.life_redeem_confirm, reward.optString("title"), reward.optInt("cost"))) },
             confirmButton = { TextButton(enabled = !busy, onClick = { launchAction {
-                view = local.reward(JSONObject().put("type", "redeem").put("reward_id", reward.getString("id")).put("redemption_id", UUID.randomUUID().toString())); redeem = null
+                view = local.reward(JSONObject().put("type", "redeem").put("reward_id", reward.getString("id")).put("redemption_id", reward.getString("redemption_id"))); redeem = null
             } }) { Text(stringResource(R.string.life_redeem)) } },
             dismissButton = { TextButton(enabled = !busy, onClick = { redeem = null }) { Text(stringResource(R.string.life_cancel)) } })
     }
@@ -344,7 +344,23 @@ fun NativeCheckInScreen() {
                 if (proposed.optBoolean("sample")) Text(stringResource(R.string.life_sample))
                 Text(stringResource(R.string.life_revision, proposed.optLong("revision")))
                 Text(proposed.optString("start_date") + " — " + proposed.optString("end_date") + "\n" + proposed.optString("zone"))
-                proposed.rows("tasks").forEach { t -> Text("• " + t.optString("title") + " · " + t.optString("completion")) }
+                proposed.rows("goals").forEach { g ->
+                    Text(g.optString("title"), style = MaterialTheme.typography.titleSmall)
+                    Text(g.optString("description"), style = MaterialTheme.typography.bodySmall)
+                }
+                proposed.rows("tasks").forEach { t ->
+                    HorizontalDivider()
+                    Text(t.optString("title"), style = MaterialTheme.typography.titleSmall)
+                    Text(t.optString("description"), style = MaterialTheme.typography.bodySmall)
+                    val rule = when (t.optString("repeat")) {
+                        "weekly" -> stringResource(R.string.life_weekly) + " " + t.optJSONArray("weekdays").toString()
+                        "once" -> t.optString("date")
+                        else -> stringResource(R.string.life_daily)
+                    }
+                    Text(rule + " · " + stringResource(R.string.life_points, t.optInt("points")))
+                    t.optJSONObject("time_window")?.let { Text(it.optString("start") + " – " + it.optString("end")) }
+                    Text(stringResource(R.string.life_completion, t.optString("completion")), style = MaterialTheme.typography.bodySmall)
+                }
                 Text(stringResource(R.string.life_import_hint), style = MaterialTheme.typography.bodySmall)
                 error?.let { Text(stringResource(R.string.life_error, it), color = MaterialTheme.colorScheme.error) }
             } },
