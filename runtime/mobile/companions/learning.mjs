@@ -455,14 +455,12 @@ export class CompanionLearning {
       if(scope==='facts'&&!force&&!page.hasMore&&users.length>0&&users.length<3&&users.every(briefAcknowledgement))return {waiting:true};
       try {
         const data=users.length?await prepare(messages,limits,page):null;
-        if(users.length&&(attempt||resume||hint)) {
-          const successes=attempt||resume?1:(hint.successes??0)+1;
-          // After four successful batches, gradually probe upward. A short
-          // final page does not force subsequent batches to stay tiny.
-          const grow=successes>=4;
-          rememberHint({key:hintKey,until:Date.now()+120000,successes:grow?0:successes,
-            maxMessages:Math.min(12,grow?Math.max(maxMessages+1,Math.ceil(maxMessages*1.5)):maxMessages),
-            sourceTokens:Math.min(base.sourceTokens,grow?Math.ceil(limits.sourceTokens*1.5):limits.sourceTokens)});
+        if(users.length&&(attempt||resume)) {
+          // Do not probe a larger batch halfway through an existing backlog:
+          // a failed 2 -> 3 probe can halve it to 1 and increase total calls.
+          // Hold the proven limit for a fixed short window. Successes do not
+          // extend its expiry; a later opportunity or force can reprobe.
+          rememberHint({key:hintKey,until:Date.now()+120000,maxMessages,sourceTokens:limits.sourceTokens});
         }
         return {page,messages,data};
       }catch(error) {
@@ -854,7 +852,7 @@ export class CompanionLearning {
       }
     }
   }
-  async run(id,{signal,force=false,learn=true,compact=true,maxContextTokens,protectedIds,maxCompactBatches}={}) {
+  async run(id,{signal,force=false,learn=true,compact=true,maxContextTokens,protectedIds,maxCompactBatches,maxFactBatches,maxLanguageBatches}={}) {
     checkSignal(signal);
     const profile=await this.getProfile(id),initial=await this.store.getState(id),expected=revision(initial);
     const result={companionId:id,learned:false,compacted:false,processedThrough:initial.learnedThroughMessageId ?? null,factsThrough:initial.factsThroughMessageId ?? (initial.factLearningCursor===undefined?initial.learnedThroughMessageId??null:null),summaryThrough:initial.summaryThrough ?? null,hasMore:false};
@@ -862,11 +860,13 @@ export class CompanionLearning {
     if(!profile.model)return {...result,skipped:'model_required'};
     const locale=this.getLocale()==='en'?'en':'zh',extracted=new Map(),reviewCache=new Map();
     let languageError;
+    const batchLimit=value=>Number.isSafeInteger(value)&&value>0?Math.min(value,this.options.maxBatches):this.options.maxBatches;
+    const factLimit=batchLimit(maxFactBatches),languageLimit=batchLimit(maxLanguageBatches);
     result.learningFailures={};
     try {
       // Facts have their own cursor: an expression parser failure must not
       // discard a valid fact or prevent later messages from being remembered.
-      for(let batch=0;learn&&batch<this.options.maxBatches;batch++) {
+      for(let batch=0;learn&&batch<factLimit;batch++) {
         const state=await this.guard(id,expected,signal),after=baselineCursor(state,state.factLearningCursor??state.learningCursor);
         const prepared=await this.prepareLearningBatch(id,profile,state,after,'facts',{locale,expected,signal,force},
           (messages,limits)=>this.extract(id,profile,messages,state,{locale,expected,signal,limits}));
@@ -969,10 +969,10 @@ export class CompanionLearning {
         if(data)result.learned=true;
         result.factsThrough=last.id;
         if(!page.hasMore)break;
-        if(batch===this.options.maxBatches-1)result.hasMore=true;
+        if(batch===factLimit-1)result.hasMore=true;
       }
       try {
-        for(let batch=0;learn&&batch<this.options.maxBatches;batch++) {
+        for(let batch=0;learn&&batch<languageLimit;batch++) {
           const state=await this.guard(id,expected,signal),after=baselineCursor(state,state.learningCursor);
           const prepared=await this.prepareLearningBatch(id,profile,state,after,'language',{locale,expected,signal,force},
             (messages,limits,page)=>this.languageBatch(id,profile,messages,state,{locale,expected,signal,limits,reused:extracted.get(after+'|'+page.nextAfter),reviewCache}));
@@ -992,7 +992,7 @@ export class CompanionLearning {
           if(learned)result.learned=true;
           result.processedThrough=last.id;
           if(!page.hasMore)break;
-          if(batch===this.options.maxBatches-1)result.hasMore=true;
+          if(batch===languageLimit-1)result.hasMore=true;
         }
       } catch(error) {
         checkSignal(signal);await this.guard(id,expected,signal);
