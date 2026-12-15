@@ -49,7 +49,7 @@ const defaults = Object.freeze({ factLearningUserMessages: 1, learningUserMessag
 // completion. The runtime may supply the resolved model's real window.
 export function learningLimits(scope, contextWindow=16384) {
   const window=Number.isSafeInteger(contextWindow)&&contextWindow>0?contextWindow:16384;
-  const outputTokens=Math.max(1,Math.min(scope==='summary'?4096:3072,Math.floor(window/4)));
+  const outputTokens=Math.max(1,Math.min(scope==='summary'?4096:scope==='language'?2048:3072,Math.floor(window/4)));
   const inputTokens=Math.max(1,Math.min(10500,window-outputTokens-512));
   const sourceTokens=Math.max(1,Math.min(scope==='language'?3500:scope==='summary'?6500:7600,
     Math.floor(inputTokens*(scope==='language'?0.35:0.73))));
@@ -66,16 +66,18 @@ export function learningSourceGroups(messages,limit) {
   if(jsonEstimate(messages)<=limit)return [messages];
   if(messages.length!==1)fail('COMPANION_LEARNING_INPUT_BUDGET');
   const message=messages[0],chars=[...message.text],groups=[];
+  const contextChars=Math.min(160,Math.floor(limit/12));
+  const sourceContext={head:chars.slice(0,contextChars).join(''),tail:chars.slice(-contextChars).join('')};
   let start=0;
   while(start<chars.length) {
     let low=start+1,high=chars.length,best=start;
     while(low<=high) {
       const end=Math.floor((low+high)/2);
-      const item={...message,text:chars.slice(start,end).join(''),sourcePart:groups.length+1,sourcePartial:true};
+      const item={...message,text:chars.slice(start,end).join(''),sourcePart:groups.length+1,sourcePartial:true,sourceContext};
       if(jsonEstimate([item])<=limit){best=end;low=end+1;}else high=end-1;
     }
     if(best===start||groups.length>=32)fail('COMPANION_LEARNING_SOURCE_TOO_LARGE');
-    groups.push([{...message,text:chars.slice(start,best).join(''),sourcePart:groups.length+1,sourcePartial:true}]);
+    groups.push([{...message,text:chars.slice(start,best).join(''),sourcePart:groups.length+1,sourcePartial:true,sourceContext}]);
     if(best===chars.length)break;
     start=Math.max(start+1,best-Math.min(64,Math.floor((best-start)/4)));
   }
@@ -366,10 +368,18 @@ export class CompanionLearning {
   }
   async budgetedGenerate(profile,system,input,options,scope,limits) {
     if(learningCost(system,input)>limits.inputTokens)fail('COMPANION_LEARNING_INPUT_BUDGET');
-    return this.generate(profile,system,input,{...options,learningScope:scope,learningMaxTokens:limits.outputTokens});
+    const smallStage=['expression_evaluation','jargon_inference_content_only','jargon_compare_inference'].includes(options.learningStage);
+    const cap=smallStage?Math.min(1024,limits.outputTokens):limits.outputTokens;
+    return this.generate(profile,system,input,{...options,learningScope:scope,learningMaxTokens:cap});
   }
   async learningPage(id,after,state,limits,maxMessages) {
-    const page=await this.page(id,after);
+    let page;
+    try {page=await this.page(id,after);}
+    catch(error) {
+      if(error.code!=='COMPANION_LEARNING_SOURCE_TOO_LARGE')throw error;
+      // Keep even an oversized single source available for exact segmentation.
+      page=await this.store.listMessages(id,{after,limit:1});
+    }
     let count=Math.min(page.messages.length,maxMessages);
     while(count>1&&jsonEstimate(activeMessages(page.messages.slice(0,count),state,this.getLocale(),this.getStickers()))>limits.sourceTokens)count--;
     return count<page.messages.length?{...await this.store.listMessages(id,{after,limit:count}),hasMore:true}:page;
@@ -380,10 +390,16 @@ export class CompanionLearning {
   async prepareLearningBatch(id,profile,state,after,scope,{signal,force,expected,locale},prepare) {
     const base=await this.limits(profile,scope,signal),model=fingerprint(profile.model);
     const saved=state.learningRetry?.[scope];
-    const prior=saved?.after===after&&saved.revision===expected&&saved.model===model?saved:null;
+    const prior=saved?.after===after&&saved.revision===expected&&saved.model===model&&
+      Number.isSafeInteger(saved.attempts)&&saved.attempts>0&&Number.isSafeInteger(saved.until)&&
+      Number.isSafeInteger(saved.maxMessages)&&saved.maxMessages>0&&Number.isSafeInteger(saved.sourceTokens)&&saved.sourceTokens>0?saved:null;
     if(prior&&!force&&prior.until>Date.now())return {blocked:true,code:prior.code,retryAt:prior.until};
-    let maxMessages=Math.max(1,Math.min(this.options.batchMessages,12,prior?.maxMessages??12));
-    let limits={...base,sourceTokens:Math.max(1,Math.min(base.sourceTokens,prior?.sourceTokens??base.sourceTokens))};
+    // A recovered provider must not remain trapped in a permanently tiny
+    // batch/fragment size. Explicit force and every third cooldown expiry
+    // probe the normal budget again.
+    const resume=prior&&!force&&prior.attempts%3!==0&&prior.code!=='COMPANION_LEARNING_SOURCE_TOO_LARGE'?prior:null;
+    let maxMessages=Math.max(1,Math.min(this.options.batchMessages,12,resume?.maxMessages??12));
+    let limits={...base,sourceTokens:Math.max(1,Math.min(base.sourceTokens,resume?.sourceTokens??base.sourceTokens))};
     for(let attempt=0;attempt<2;attempt++) {
       await this.guard(id,expected,signal);
       const page=await this.learningPage(id,after,state,limits,maxMessages);
@@ -549,7 +565,8 @@ export class CompanionLearning {
       // The exact quote was checked against the supplied excerpt. Persist
       // canonical full evidence, never the excerpt as if it were full text.
       for(const key of ['memories','events'])for(const operation of data.operations[key])for(const evidence of operation.evidence??[]) {
-        evidence.text=safeText(canonical.get(evidence.sourceId).text,196608);
+        const text=canonical.get(evidence.sourceId).text;
+        safeText(text,196608);evidence.text=text;
       }
       if(!merged)merged={...data,raw:null,providedEntries:null};
       else {
@@ -589,10 +606,11 @@ export class CompanionLearning {
     }
     const events=scope==='facts'?await this.activeEvents(id,{signal,includeClosed:true}):[];
     const instruction=locale==='en'
-      ? 'Return complete JSON directly, without analysis. Copy sourceIds and evidence.sourceId exactly from messages[].id; never use array indices or attachment IDs. Excerpts marked sourcePartial are portions of the same real message. Use only directly supported claims; keep arrays concise.'
-      : '直接输出完整JSON，不输出分析。sourceIds与evidence.sourceId必须逐字复制messages[].id，不能用序号或附件ID。sourcePartial标记的是同一条真实消息的原文片段。只保留证据直接支持的有价值内容，各数组精简。';
+      ? 'Return complete JSON directly, without analysis. Copy sourceIds and evidence.sourceId exactly from messages[].id; never use array indices or attachment IDs. Excerpts marked sourcePartial are portions of the same real message. sourceContext head/tail helps distinguish fiction, quotations and corrections; it is not extra evidence. Only quote the actual text field. If omitted context could change a claim, omit it or mark it as inference; do not revise facts or events on ambiguous partial context. Use only directly supported claims; keep arrays concise.'
+      : '直接输出完整JSON，不输出分析。sourceIds与evidence.sourceId必须逐字复制messages[].id，不能用序号或附件ID。sourcePartial标记的是同一条真实消息的原文片段；sourceContext首尾仅帮助辨别虚构、引用和纠正，不是额外证据，只能从text原文摘录。遗漏上下文可能改变含义时省略或标为推断；歧义片段不能修订事实或事件。只保留证据直接支持的有价值内容，各数组精简。';
     const scopeInstruction=scope==='language'?(locale==='en'?'Maintain expressions and jargon only; return other arrays empty.':'只维护表达和黑话，其他数组返回空。'):'';
-    const system=dialoguePrompts[locale].learning+'\n'+learningProtocols[locale].learning+'\n'+maiBotLearningCopy[locale].maintenance+'\n'+learningProtocols[locale].events+'\n'+learningProtocols[locale].evidence+'\n'+instruction+'\n'+scopeInstruction;
+    const system=dialoguePrompts[locale].learning+'\n'+learningProtocols[locale].learning+
+      (scope==='facts'?'\n'+maiBotLearningCopy[locale].maintenance+'\n'+learningProtocols[locale].events+'\n'+learningProtocols[locale].evidence:'')+'\n'+instruction+'\n'+scopeInstruction;
     const providedEntries=Object.fromEntries(Object.keys(entries).map(key=>[key,[]])),providedEvents=[],providedRecords=[];
     const input={messages,existing:{...providedEntries,events:providedEvents,summary:''},suppliedMemories:[]};
     if(learningCost(system,input)>limits.inputTokens)fail('COMPANION_LEARNING_INPUT_BUDGET');
@@ -602,16 +620,18 @@ export class CompanionLearning {
     // Candidates are already ordered by association then recency. Omitted
     // context is not deleted: validation uses only supplied targets, while
     // applying operations uses the full existing state.
-    for(const record of records) {
+    // Round-robin candidate families so a large memory library cannot crowd
+    // out all existing event/identity/language correction targets.
+    const needles=terms(messages.filter(message=>message.role==='user').map(message=>message.text).join(' '),24);
+    const relevant=list=>list.map((entry,index)=>({entry,index,score:needles.reduce((score,term)=>score+(Object.values(entry).filter(value=>typeof value==='string').join(' ').toLocaleLowerCase('und').includes(term)?1:0),0)}))
+      .sort((a,b)=>b.score-a.score||a.index-b.index).map(item=>item.entry);
+    const queues=[{items:records,add:record=>{
       const value={recordId:record.recordId,revisionId:record.revisionId,kind:record.kind,text:record.payload?.text,sourceIds:record.sourceRefs,
         state:record.state,assertion:record.assertion,validFrom:record.validFrom,validUntil:record.validUntil};
       if(include(input.suppliedMemories,value))providedRecords.push(record);
-    }
-    for(const category of Object.keys(entries)) {
-      if(scope==='language'&&category==='impressions')continue;
-      for(const entry of entries[category])include(providedEntries[category],entry);
-    }
-    for(const event of events)include(providedEvents,event);
+    }},{items:relevant(events),add:event=>include(providedEvents,event)},
+      ...Object.keys(entries).filter(category=>scope==='facts'||category!=='impressions').map(category=>({items:relevant(entries[category]),add:entry=>include(providedEntries[category],entry)}))];
+    for(let index=0;queues.some(queue=>index<queue.items.length);index++)for(const queue of queues)if(index<queue.items.length)queue.add(queue.items[index]);
     input.existing.summary=state.summary||'';
     if(learningCost(system,input)>limits.inputTokens)input.existing.summary='';
     const raw=await this.budgetedGenerate(profile,system,input,{signal},scope,limits);
@@ -625,6 +645,11 @@ export class CompanionLearning {
     for(const group of groups) {
       const data=groups.length===1&&reused?.raw?reused:await this.extractBatch(id,profile,group,current,{locale,expected,signal,scope:'language',limits});
       const entries=existingEntries(current);
+      for(const category of ['expressions','jargon']) {
+        const valid=[];
+        for(const entry of entries[category])if(!await this.hasExcludedSources(id,entry.sourceIds,current))valid.push(entry);
+        entries[category]=valid;
+      }
       const operations=parseLearning(data.raw,group,data.providedEntries,data.providedRecords,data.providedEvents,'language');
       const language=await this.learnLanguage(profile,group,entries,current,operations,{locale,expected,signal,limits});
       const expressions=applyEntries(entries.expressions,language.expressions,'expressions');
@@ -658,7 +683,7 @@ export class CompanionLearning {
       input={...input,messages:messages.map(message=>({...message,id:alias(message.id)})),
         summaryState:state.summaryState?Object.fromEntries(summaryFields.map(field=>[field,(state.summaryState[field]??[]).map(entry=>({...entry,sourceIds:(entry.sourceIds??[]).map(alias)}))])):null};
     }
-    const mapping=locale==='en'?' Copy IDs exactly from messages[].id or summaryState entries’ sourceIds. Never use row numbers or attachment IDs.':' 逐字复制messages[].id或summaryState条目的sourceIds，禁止使用消息序号或附件ID。';
+    const mapping=locale==='en'?' Copy IDs exactly from messages[].id or summaryState entries’ sourceIds. Never use row numbers or attachment IDs. For partial sources, quote only the supplied text, not sourceContext.':' 逐字复制messages[].id或summaryState条目的sourceIds，禁止使用消息序号或附件ID。原文片段只可引用text，不能引用sourceContext。';
     const raw=await this.budgetedGenerate(profile,dialoguePrompts[locale].summary+'\n'+learningProtocols[locale].summary+'\n'+concise+retry+mapping,
       input,{signal,kind:'conversation-summary',summaryAttempt:attempt},'summary',limits);
     const result=structuredSummary(raw,messages,state.summaryState,this.options.summaryBytes,state.summary,aliases);
@@ -673,7 +698,9 @@ export class CompanionLearning {
     const prefix=async n=>n===page.messages.length?page:await this.store.listMessages(id,{after,limit:n});
     let selected=await prefix(count),messages=activeMessages(selected.messages,state,locale,this.getStickers());
     const limits=await this.limits(profile,'summary',signal);
-    while(selected.messages.length>1&&jsonEstimate(messages)>limits.sourceTokens) {
+    const checkpointCost=jsonEstimate({summary:previous.summaryState?'':previous.summary||'',summaryState:previous.summaryState??null});
+    const normalSourceLimit=Math.max(1,Math.min(limits.sourceTokens,limits.inputTokens-checkpointCost-1800));
+    while(selected.messages.length>1&&jsonEstimate(messages)>normalSourceLimit) {
       selected=await prefix(Math.max(1,Math.floor(selected.messages.length/2)));
       messages=activeMessages(selected.messages,state,locale,this.getStickers());
     }
@@ -686,7 +713,11 @@ export class CompanionLearning {
       checkSignal(signal);
       try {
         let summary={summary:previous.summary||'',summaryState:previous.summaryState??null};
-        const sourceLimit=attempt?Math.max(Math.min(512,limits.sourceTokens),Math.floor(limits.sourceTokens/2)):limits.sourceTokens;
+        const sourceLimit=attempt&&!sourceRetry?Math.max(Math.min(512,normalSourceLimit),Math.floor(normalSourceLimit/2)):normalSourceLimit;
+        while(selected.messages.length>1&&jsonEstimate(messages)>sourceLimit) {
+          selected=await prefix(Math.max(1,Math.floor(selected.messages.length/2)));
+          messages=activeMessages(selected.messages,state,locale,this.getStickers());
+        }
         if(messages.length) {
           const groups=learningSourceGroups(messages,sourceLimit);
           for(const group of groups) {
@@ -740,7 +771,10 @@ export class CompanionLearning {
             const operationId='learning:'+fingerprint([id,page.nextAfter,operation]).slice(0,48);
             if(operation.action==='revise') {
               const current=await memory.get(operation.recordId);
-              if(!current || current.revisionId!==operation.expectedRevisionId)fail('MEMORY_REVISION_CONFLICT');
+              if(!current)fail('MEMORY_REVISION_CONFLICT');
+              const alreadyApplied=current.payload?.text===operation.text&&operation.sourceIds.every(source=>(current.sourceRefs??[]).includes(memory.sourceRef(source)));
+              if(alreadyApplied)continue;
+              if(current.revisionId!==operation.expectedRevisionId)fail('MEMORY_REVISION_CONFLICT');
               if(current.payload?.text!==operation.text)await memory.revise({recordId:operation.recordId,expectedRevisionId:operation.expectedRevisionId,
                 text:operation.text,patch:{sourceRefs:operation.sourceIds,assertion:'model_inference'},evidence:memoryEvidence(memory,operation.evidence),operationId});
             } else {
