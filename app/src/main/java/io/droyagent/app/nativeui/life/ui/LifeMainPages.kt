@@ -67,12 +67,17 @@ import java.time.LocalDate
         else->r.optString("category")==filter.removePrefix("group:")
     } }
     if(filtered.isEmpty()) LifeNote(if(plan==null) l("点击右上角＋创建第一个任务与计划。","Tap + to create your first task and plan.") else l("当前没有符合条件的任务。","No matching tasks."))
-    else filtered.chunked(if(list)1 else 3).forEach { group ->
+    else BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns=LifeUiPolicy.gridColumns(maxWidth.value,androidx.compose.ui.platform.LocalDensity.current.fontScale,list)
+        Column(verticalArrangement=Arrangement.spacedBy(9.dp)) {
+        filtered.chunked(columns).forEach { group ->
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-            group.forEach { row -> LifeTaskCard(row,list,activeTask==row.optString("id"),busy,Modifier.weight(1f),
+            group.forEach { row -> LifeTaskCard(row,list,activeTask==row.optString("id"),busy,plan?.objects("tasks")?.any{it.optString("id")==row.optString("id")}==true,Modifier.weight(1f),
                 onClick={if(activeTask!=null)onClose() else onTask(row)},onLong={onLong(row.optString("id"))},
                 onEdit={onEdit(row)},onStats={onStats(row)},onUndo={onUndo(row)},onClose=onClose) }
-            if(!list) repeat(3-group.size){Spacer(Modifier.weight(1f))}
+            repeat(columns-group.size){Spacer(Modifier.weight(1f))}
+        }
+    }
         }
     }
     Box(Modifier.fillMaxWidth().heightIn(min=40.dp).clickable { onClose() },contentAlignment=Alignment.Center) {
@@ -81,7 +86,7 @@ import java.time.LocalDate
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable private fun LifeTaskCard(row:JSONObject,list:Boolean,expanded:Boolean,busy:Boolean,modifier:Modifier,
+@Composable private fun LifeTaskCard(row:JSONObject,list:Boolean,expanded:Boolean,busy:Boolean,canEdit:Boolean,modifier:Modifier,
     onClick:()->Unit,onLong:()->Unit,onEdit:()->Unit,onStats:()->Unit,onUndo:()->Unit,onClose:()->Unit) {
     val w=lifeWords();val l=w::t;val p=LocalLifePalette.current
     val done=row.optBoolean("done")
@@ -91,7 +96,7 @@ import java.time.LocalDate
     val actions=buildList {
         add(CustomAccessibilityAction(l("打开管理","Open management")){onLong();true})
         add(CustomAccessibilityAction(l("统计","Statistics")){onStats();true})
-        add(CustomAccessibilityAction(l("编辑","Edit")){onEdit();true})
+        if(canEdit)add(CustomAccessibilityAction(l("编辑","Edit")){onEdit();true})
         if(canUndo)add(CustomAccessibilityAction(l("撤销打卡","Undo check-in")){onUndo();true})
     }
     Surface(modifier.heightIn(min=if(list)78.dp else 132.dp).testTag("life-task-"+row.optString("id")),
@@ -123,11 +128,11 @@ import java.time.LocalDate
             if(expanded) {
                 Box(Modifier.matchParentSize().background(Color(0xF04279A6)).clickable(onClick=onClose),contentAlignment=Alignment.Center) {
                     if(list) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        OverlayAction("⋯",l("编辑","Edit"),!busy,onEdit)
+                        OverlayAction("⋯",l("编辑","Edit"),!busy&&canEdit,onEdit)
                         OverlayAction("▥",l("统计","Stats"),!busy,onStats)
                         OverlayAction("↶",l("撤销","Undo"),!busy&&canUndo,onUndo)
                     } else Column(horizontalAlignment=Alignment.CenterHorizontally) {
-                        Row { OverlayAction("⋯",l("编辑","Edit"),!busy,onEdit);OverlayAction("▥",l("统计","Stats"),!busy,onStats) }
+                        Row { OverlayAction("⋯",l("编辑","Edit"),!busy&&canEdit,onEdit);OverlayAction("▥",l("统计","Stats"),!busy,onStats) }
                         OverlayAction("↶",l("撤销","Undo"),!busy&&canUndo,onUndo)
                     }
                 }
