@@ -11,16 +11,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.droyagent.app.R
 import io.droyagent.app.nativeui.data.NativeApiException
 import io.droyagent.app.nativeui.data.NativeLocalTransport
+import io.droyagent.app.nativeui.settings.DataRepositoryConfig
+import io.droyagent.app.nativeui.settings.DataRepositoryCredentials
+import io.droyagent.app.nativeui.settings.DataRepositoryException
+import io.droyagent.app.nativeui.settings.DataRepositoryState
+import io.droyagent.app.nativeui.settings.DataRepositoryStatus
 import io.droyagent.app.nativeui.ui.DroyIconAction
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,6 +45,8 @@ private fun syncErrorResource(code: String): Int? = when (code) {
     "SYNC_RECEIPT_UNCONFIRMED" -> R.string.native_memory_sync_receipt_warning
     "SYNC_COMPANION_BUSY" -> R.string.native_memory_sync_busy
     "SYNC_AUTH_OR_PERMISSION" -> R.string.native_memory_sync_auth
+    "SYNC_REPOSITORY_CHANGED" -> R.string.native_memory_sync_repo_changed
+    "DATA_RECONNECT" -> R.string.native_memory_sync_reconnect_needed
     "SYNC_DIVERGED", "SYNC_LOCAL_CONFLICT" -> R.string.native_memory_sync_conflict
     else -> null
 }
@@ -50,15 +54,19 @@ private data class SyncResult(val id: String, val status: String, val code: Stri
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+internal fun NativeMemorySyncScreen(
+    onBack: () -> Unit,
+    onOpenDataSettings: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
-    val credentials = remember(context) { MemorySyncCredentials(context.applicationContext) }
+    val credentials = remember(context) { DataRepositoryCredentials(context.applicationContext) }
     val transport = remember { NativeLocalTransport() }
     val scope = rememberCoroutineScope()
-    // Credentials never use rememberSaveable.
-    var repository by remember { mutableStateOf("") }
-    var token by remember { mutableStateOf("") }
-    var rememberToken by remember { mutableStateOf(false) }
+    // Credentials are owned solely by Settings -> Data Repository and verified per operation.
+    var repoStatus by remember { mutableStateOf<DataRepositoryStatus?>(null) }
+    var boundRepositoryId by remember { mutableStateOf<Long?>(null) }
+    var boundRepository by remember { mutableStateOf("") }
     var connected by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
@@ -66,11 +74,22 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
     var chosen by remember { mutableStateOf(emptySet<String>()) }
     var results by remember { mutableStateOf(emptyList<SyncResult>()) }
     var error by remember { mutableStateOf<String?>(null) }
-    var credentialWarning by remember { mutableStateOf(false) }
     var receiptWarning by remember { mutableStateOf(false) }
 
-    suspend fun call(operation: String, selected: Set<String> = emptySet()): JSONObject {
-        val request = JSONObject().put("operation", operation).put("repository", repository.trim()).put("token", token.trim())
+    fun invalidateConnection() {
+        connected = false
+        boundRepositoryId = null
+        boundRepository = ""
+        chosen = emptySet()
+        items = emptyList()
+        results = emptyList()
+    }
+    suspend fun callWithConfig(cfg: DataRepositoryConfig, operation: String, selected: Set<String> = emptySet()): JSONObject {
+        val request = JSONObject()
+            .put("operation", operation)
+            .put("repository", cfg.repository)
+            .put("repositoryId", cfg.id)
+            .put("token", cfg.token)
         if (operation == "sync") {
             val choices = JSONObject()
             items.filter { it.id in selected && it.restoreChoice.isNotBlank() }.forEach { choices.put(it.id, it.restoreChoice) }
@@ -80,8 +99,25 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
         if (!envelope.optBoolean("ok")) throw NativeApiException(envelope.optJSONObject("error")?.optString("code") ?: "SYNC_OPERATION_FAILED")
         return envelope.getJSONObject("result")
     }
-    suspend fun inspect() {
-        val array = call("inspect").getJSONArray("items")
+    suspend fun inspectWithStatus(status: DataRepositoryStatus) {
+        val expectedId = status.repositoryId
+        if (status.state != DataRepositoryState.CONNECTED || expectedId == null) {
+            invalidateConnection()
+            return
+        }
+        val previousId = boundRepositoryId
+        val result = credentials.withVerified(expectedId) { cfg ->
+            Pair(cfg, callWithConfig(cfg, "inspect"))
+        }
+        val cfg = result.first
+        val payload = result.second
+        if (previousId != null && previousId != cfg.id) {
+            chosen = emptySet()
+            results = emptyList()
+        }
+        boundRepositoryId = cfg.id
+        boundRepository = cfg.repository
+        val array = payload.getJSONArray("items")
         items = (0 until array.length()).map { index ->
             val row = array.getJSONObject(index)
             val counts = row.optJSONObject("counts")
@@ -93,48 +129,43 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
         chosen = chosen.intersect(items.filter { it.selectable }.map { it.id }.toSet())
         connected = true
     }
-    fun connect() {
+    fun refresh() {
         if (busy) return
         busy = true
         error = null
-        connected = false
         scope.launch {
             try {
-                inspect()
-                try {
-                    withContext(Dispatchers.IO) {
-                        if (rememberToken) credentials.save(repository.trim(), token.trim()) else credentials.clear()
-                    }
-                    credentialWarning = false
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { credentialWarning = true }
+                val status = credentials.status()
+                repoStatus = status
+                inspectWithStatus(status)
             } catch (e: CancellationException) { throw e }
-            catch (e: NativeApiException) { error = e.code }
+            catch (e: DataRepositoryException) {
+                invalidateConnection()
+                repoStatus = credentials.status()
+                error = e.code
+            }
+            catch (e: NativeApiException) {
+                if (e.code == "SYNC_REPOSITORY_CHANGED") invalidateConnection()
+                error = e.code
+            }
             catch (_: Exception) { error = "SYNC_OPERATION_FAILED" }
             finally { busy = false }
         }
     }
-    fun invalidateConnection() {
-        connected = false
-        chosen = emptySet()
-        items = emptyList()
-        results = emptyList()
-    }
     LaunchedEffect(Unit) {
         busy = true
         try {
-            val saved = withContext(Dispatchers.IO) { credentials.load() }
-            if (saved != null) {
-                repository = saved.first
-                token = saved.second
-                rememberToken = true
-                try { inspect() }
-                catch (e: CancellationException) { throw e }
-                catch (e: NativeApiException) { error = e.code }
-                catch (_: Exception) { error = "SYNC_OPERATION_FAILED" }
-            }
+            val status = credentials.status()
+            repoStatus = status
+            inspectWithStatus(status)
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { credentialWarning = true }
+        catch (e: DataRepositoryException) {
+            invalidateConnection()
+            repoStatus = credentials.status()
+            error = e.code
+        }
+        catch (e: NativeApiException) { error = e.code }
+        catch (_: Exception) { error = "SYNC_OPERATION_FAILED" }
         finally { busy = false }
     }
     BackHandler { if (!busy) onBack() }
@@ -151,38 +182,57 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
                 Text(stringResource(R.string.native_memory_sync_intro), style = MaterialTheme.typography.bodyMedium)
             }
             item {
-                OutlinedTextField(repository, { repository = it; invalidateConnection() }, enabled = !busy,
-                    label = { Text(stringResource(R.string.native_memory_sync_repo)) },
-                    placeholder = { Text("owner/repository") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("memory-sync-repository"))
-            }
-            item {
-                OutlinedTextField(token, { token = it; invalidateConnection() }, enabled = !busy,
-                    visualTransformation = PasswordVisualTransformation(),
-                    label = { Text(stringResource(R.string.native_memory_sync_pat)) },
-                    singleLine = true, modifier = Modifier.fillMaxWidth().testTag("memory-sync-token"))
-            }
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(rememberToken, { rememberToken = it }, enabled = !busy)
-                    Text(stringResource(R.string.native_memory_sync_remember))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = ::connect, enabled = !busy && repository.isNotBlank() && token.isNotBlank(), modifier = Modifier.testTag("memory-sync-connect")) {
-                        Text(stringResource(R.string.native_memory_sync_connect))
-                    }
-                    TextButton(onClick = {
-                        token = ""; rememberToken = false; invalidateConnection()
-                        scope.launch {
-                            try { withContext(Dispatchers.IO) { credentials.clear() }; credentialWarning = false }
-                            catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { credentialWarning = true }
+                Card(Modifier.fillMaxWidth().testTag("memory-sync-repository-status")) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val status = repoStatus
+                        when (status?.state) {
+                            DataRepositoryState.CONNECTED -> {
+                                Text(stringResource(R.string.native_memory_sync_connected_repo, status.repository),
+                                    style = MaterialTheme.typography.titleSmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = ::refresh, enabled = !busy, modifier = Modifier.testTag("memory-sync-connect")) {
+                                        Text(stringResource(R.string.native_memory_sync_refresh))
+                                    }
+                                    if (onOpenDataSettings != null) {
+                                        TextButton(onClick = onOpenDataSettings, enabled = !busy, modifier = Modifier.testTag("memory-sync-open-data-settings")) {
+                                            Text(stringResource(R.string.native_memory_sync_open_data_settings))
+                                        }
+                                    }
+                                }
+                            }
+                            DataRepositoryState.RECONNECT -> {
+                                Text(stringResource(R.string.native_memory_sync_reconnect_needed),
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (onOpenDataSettings != null) {
+                                        Button(onClick = onOpenDataSettings, enabled = !busy, modifier = Modifier.testTag("memory-sync-open-data-settings")) {
+                                            Text(stringResource(R.string.native_memory_sync_open_data_settings))
+                                        }
+                                    }
+                                    TextButton(onClick = ::refresh, enabled = !busy) {
+                                        Text(stringResource(R.string.native_memory_sync_refresh))
+                                    }
+                                }
+                            }
+                            else -> {
+                                Text(stringResource(R.string.native_memory_sync_not_configured), style = MaterialTheme.typography.bodyMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (onOpenDataSettings != null) {
+                                        Button(onClick = onOpenDataSettings, enabled = !busy, modifier = Modifier.testTag("memory-sync-open-data-settings")) {
+                                            Text(stringResource(R.string.native_memory_sync_open_data_settings))
+                                        }
+                                    }
+                                    TextButton(onClick = ::refresh, enabled = !busy) {
+                                        Text(stringResource(R.string.native_memory_sync_refresh))
+                                    }
+                                }
+                            }
                         }
-                    }, enabled = !busy) { Text(stringResource(R.string.native_memory_sync_clear)) }
+                    }
                 }
             }
             if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             error?.let { code -> item { Text(syncErrorResource(code)?.let { stringResource(it) } ?: stringResource(R.string.native_memory_sync_error, code), color = MaterialTheme.colorScheme.error) } }
-            if (credentialWarning) item { Text(stringResource(R.string.native_memory_sync_credential_warning), color = MaterialTheme.colorScheme.error) }
             if (receiptWarning) item { Text(stringResource(R.string.native_memory_sync_receipt_warning), color = MaterialTheme.colorScheme.error) }
             if (connected) {
                 item {
@@ -224,7 +274,7 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
                     }
                 }
                 item {
-                    Button(onClick = { confirm = true }, enabled = !busy && chosen.isNotEmpty() && chosen.size <= 100,
+                    Button(onClick = { confirm = true }, enabled = !busy && chosen.isNotEmpty() && chosen.size <= 100 && boundRepositoryId != null,
                         modifier = Modifier.fillMaxWidth().testTag("memory-sync-submit")) {
                         Text(stringResource(R.string.native_memory_sync_button, chosen.size))
                     }
@@ -251,7 +301,7 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
         title = { Text(stringResource(R.string.native_memory_sync_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.native_memory_sync_consent, chosen.size, repository.trim()))
+                Text(stringResource(R.string.native_memory_sync_consent, chosen.size, boundRepository))
                 val restoring = items.filter { it.id in chosen && it.restoreChoice.isNotBlank() }
                 if (restoring.isNotEmpty()) {
                     Text(stringResource(R.string.native_memory_sync_restore_confirm, restoring.joinToString(", ") { it.name }))
@@ -263,6 +313,7 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
         confirmButton = {
             TextButton(onClick = {
                 confirm = false
+                val expectedId = boundRepositoryId ?: return@TextButton
                 busy = true
                 error = null
                 receiptWarning = false
@@ -270,7 +321,9 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
                 val selected = chosen.toSet()
                 scope.launch {
                     try {
-                        val value = call("sync", selected)
+                        val value = credentials.withVerified(expectedId) { cfg ->
+                            callWithConfig(cfg, "sync", selected)
+                        }
                         val array = value.getJSONArray("results")
                         results = (0 until array.length()).map { index ->
                             val row = array.getJSONObject(index)
@@ -279,9 +332,19 @@ internal fun NativeMemorySyncScreen(onBack: () -> Unit, modifier: Modifier = Mod
                         receiptWarning = !value.optBoolean("receiptSaved")
                         // Refresh local/remote flags after the confirmed operation;
                         // the result receipt is retained if the refresh fails.
-                        inspect()
+                        val status = credentials.status()
+                        repoStatus = status
+                        inspectWithStatus(status)
                     } catch (e: CancellationException) { throw e }
-                    catch (e: NativeApiException) { error = e.code }
+                    catch (e: DataRepositoryException) {
+                        invalidateConnection()
+                        repoStatus = credentials.status()
+                        error = e.code
+                    }
+                    catch (e: NativeApiException) {
+                        if (e.code == "SYNC_REPOSITORY_CHANGED") invalidateConnection()
+                        error = e.code
+                    }
                     catch (_: Exception) { error = "SYNC_OPERATION_FAILED" }
                     finally { busy = false }
                 }

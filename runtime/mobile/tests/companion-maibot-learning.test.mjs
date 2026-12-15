@@ -54,8 +54,12 @@ async function fixture(t,{respond,locale='en'}={}) {
   };
 }
 const stages=f=>f.calls.filter(call=>call.stage).map(call=>call.stage);
-const jargonExtractor=({stage,input})=>stage==='learn_jargon'?input.messages.flatMap((message,index)=>
-  message.role==='user'&&message.text.includes('moon dock')?[{content:'moon dock',id:String(index+1)}]:[]):undefined;
+const jargonExtractor=({stage,system,input})=>stage==='learn_jargon'?input.messages.flatMap((message,index)=>{
+  if(message.role!=='user')return [];
+  const tag=`<learning-source id="${index+1}" role="USER">`;
+  const text=typeof message.text==='string'?message.text:(String(system??'').split('\n').find(line=>line.startsWith(tag))??'');
+  return text.includes('moon dock')?[{content:'moon dock',id:String(index+1)}]:[];
+}):undefined;
 
 test('both languages use original style extraction and separate review before persisting sourced reusable expressions',async t=>{
   assert.deepEqual(Object.keys(maiBotLearningCopy.zh),Object.keys(maiBotLearningCopy.en));

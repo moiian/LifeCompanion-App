@@ -45,4 +45,10 @@
     <string name="native_memory_sync_legacy_warning">旧版归档未保留完整聊天删除边界，请核实这是你要恢复的备份。</string>
     <string name="native_memory_sync_legacy_confirm">旧版归档：请确认上次备份后没有另行删除消息、清空聊天或遗忘来源。如不确定，请取消并保留本机归档。已知本机长期记忆及人格必须完全一致。</string>
     <string name="native_memory_sync_legacy_accept">确认备份后无额外删除或遗忘</string>
+    <string name="native_memory_sync_repo_changed">配置的数据仓库已变化，请刷新并重新核对后再同步。</string>
+    <string name="native_memory_sync_open_data_settings">前往数据仓库设置</string>
+    <string name="native_memory_sync_not_configured">尚未连接私有数据仓库，请先在“设置 → 数据仓库”中配置并连接。</string>
+    <string name="native_memory_sync_reconnect_needed">数据仓库授权需要重新连接，请前往“设置 → 数据仓库”。</string>
+    <string name="native_memory_sync_connected_repo">已连接共享数据仓库：%1$s</string>
+    <string name="native_memory_sync_refresh">刷新</string>
 </resources>

@@ -367,6 +367,7 @@ internal class LifeGitClient(private val fixtureRequest: ((LifeGitConfig, String
             conn.connectTimeout = 15_000
             conn.readTimeout = 15_000
             conn.requestMethod = method
+            conn.setRequestProperty("User-Agent", "Droy-Life-Sync")
             conn.setRequestProperty("Accept", "application/vnd.github+json")
             conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
             conn.setRequestProperty("Authorization", "Bearer " + config.token)

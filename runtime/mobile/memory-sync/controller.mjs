@@ -61,8 +61,9 @@ async function list(runtime,remote,repository,known,{github,preview=false}={}) {
 }
 function validateInput(input){
   if(!input||typeof input!=='object'||Array.isArray(input)||
-    Object.keys(input).some(k=>!['operation','repository','token','ids','confirmed','restoreChoices'].includes(k))||
+    Object.keys(input).some(k=>!['operation','repository','repositoryId','token','ids','confirmed','restoreChoices'].includes(k))||
     !['inspect','sync'].includes(input.operation))fail('SYNC_INVALID_INPUT');
+  if(input.repositoryId!==undefined&&(!Number.isSafeInteger(input.repositoryId)||input.repositoryId<1))fail('SYNC_CONFIG_INVALID');
   if(input.operation==='sync'&&(input.confirmed!==true||!Array.isArray(input.ids)||!input.ids.length||
     input.ids.length>100||input.ids.some(id=>!validId(id))||new Set(input.ids).size!==input.ids.length))fail('SYNC_INVALID_SELECTION');
   if(input.restoreChoices!==undefined&&(input.operation!=='sync'||!input.restoreChoices||typeof input.restoreChoices!=='object'||Array.isArray(input.restoreChoices)||Object.entries(input.restoreChoices).some(([id,choice])=>!input.ids.includes(id)||typeof choice!=='string'||!/^[a-f0-9]{64}$/.test(choice))))fail('SYNC_INVALID_SELECTION');
@@ -76,12 +77,13 @@ export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=c
     if(!runtime||runtime.closed||!runtime.memorySpaces||ctx.get('droyLifecycle')?.stopping)fail('SYNC_NOT_READY');
     busy=true;
     try{
-      const github=clientFactory({repository:input.repository,token:input.token,signal});
+      const github=clientFactory({repository:input.repository,...(input.repositoryId!==undefined?{repositoryId:input.repositoryId}:{}),token:input.token,signal});
       await recoverCloudRestores(runtime,{resumeRuntime:true});
       const remote=await github.inspect(),known=receipts(runtime);
       if(!Number.isSafeInteger(remote.repositoryId)||remote.repositoryId<1)fail('SYNC_REMOTE_INVALID');
+      if(input.repositoryId!==undefined&&remote.repositoryId!==input.repositoryId)fail('SYNC_REPOSITORY_CHANGED');
       const items=await list(runtime,remote,input.repository,known,{github,preview:input.operation==='inspect'});
-      if(input.operation==='inspect')return {items};
+      if(input.operation==='inspect')return {items,repositoryId:remote.repositoryId};
       const local=new Map(items.filter(x=>x.local).map(x=>[x.id,x]));
       const cloud=new Map(remote.manifest.companions.map(x=>[x.id,x]));
       const byId=new Map(items.map(x=>[x.id,x])),results=[],uploads=[],restores=[];

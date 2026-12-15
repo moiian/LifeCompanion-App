@@ -142,6 +142,7 @@ fun NativeAppShell(
         onDispose { lifecycle?.removeObserver(observer) }
     }
     var settingsRoot by rememberSaveable { mutableStateOf(true) }
+    var checkInSubpage by rememberSaveable { mutableStateOf(false) }
     var settingsBottomInset by remember { mutableStateOf(0.dp) }
     val shellDensity = LocalDensity.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -354,6 +355,7 @@ fun NativeAppShell(
     }
     LaunchedEffect(route) {
         if (route == null) return@LaunchedEffect
+        if (route != "check-in") checkInSubpage = false
         if (route == "share") shareWasOpen = true
         else if (shareWasOpen) { shareWasOpen = false; if (shareModel.state.value.visible) shareModel.cancel() }
         if (route == "permissions") permissionWasOpen = true
@@ -497,7 +499,7 @@ fun NativeAppShell(
     LaunchedEffect(media.notice) {
         media.notice?.let { snackbar.showSnackbar(it, withDismissAction = true); media.dismissNotice() }
     }
-    val rootPage = route in rootRoutes && (route != "settings" || settingsRoot)
+    val rootPage = route in rootRoutes && (route != "settings" || settingsRoot) && (route != "check-in" || !checkInSubpage)
     // Preserve the former Tasks tab badge semantics on the message-list entry.
     val taskUnreadCount = (work.unreadSessionIds + work.decisions.map { it.sessionId }).count { session ->
         work.sessions.any { it.id == session && !it.readOnly }
@@ -617,7 +619,10 @@ fun NativeAppShell(
                     onOpenTasks = { open("workbench") }, taskUnreadCount = taskUnreadCount)
             }
             composable("check-in") {
-                NativeCheckInScreen()
+                NativeCheckInScreen(
+                    onSubpageChanged = { checkInSubpage = it },
+                    onOpenDataSettings = { open("settings-data-repository") },
+                )
             }
             composable("new-companion") {
                 ObserveNativePage(creationModel::startObserving, creationModel::stopObserving)
@@ -672,6 +677,9 @@ fun NativeAppShell(
             }
             composable("settings-models") {
                 NativeModelSettingsScreen(settings, settingsModel, onBack = ::back, embedded = false)
+            }
+            composable("settings-data-repository") {
+                NativeDataRepositoryScreen(onBack = ::back)
             }
             composable("settings") {
                 // Removing the shell bar during exit must not expand this list's viewport and

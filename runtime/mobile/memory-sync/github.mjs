@@ -21,9 +21,10 @@ export function validateManifest(value) {
   return value;
 }
 // A credential is never put in a URL, persisted, logged, or handed to a model.
-export function githubClient({repository,token,signal,request=fetch}){
+export function githubClient({repository,repositoryId,token,signal,request=fetch}){
   if(typeof repository!=='string'||!/^[-A-Za-z0-9_.]{1,100}\/[-A-Za-z0-9_.]{1,100}$/.test(repository)||
     repository.split('/').some(x=>x==='.'||x==='..')||
+    (repositoryId!==undefined&&(!Number.isSafeInteger(repositoryId)||repositoryId<1))||
     typeof token!=='string'||!/^github_pat_[A-Za-z0-9_]{20,255}$/.test(token))fail('SYNC_CONFIG_INVALID');
   const base='https://api.github.com/repos/'+repository;
   async function call(path,method='GET',body){
@@ -55,6 +56,7 @@ export function githubClient({repository,token,signal,request=fetch}){
     const meta=await call('');
     if(meta.private!==true||meta.visibility!=='private'||String(meta.full_name).toLowerCase()!==repository.toLowerCase()||meta.default_branch!=='main')fail('SYNC_PRIVATE_MAIN_REQUIRED');
     if(!Number.isSafeInteger(meta.id)||meta.id<1)fail('SYNC_REMOTE_INVALID');
+    if(repositoryId!==undefined&&meta.id!==repositoryId)fail('SYNC_REPOSITORY_CHANGED');
     const ref=await call('/git/ref/heads/main'),head=ref.object?.sha;
     if(!sha(head))fail('SYNC_REMOTE_INVALID');
     const commit=await call('/git/commits/'+head),tree=commit.tree?.sha;

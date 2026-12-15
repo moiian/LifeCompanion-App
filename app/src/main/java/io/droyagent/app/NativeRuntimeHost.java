@@ -59,6 +59,7 @@ public final class NativeRuntimeHost {
     }
 
     public static void clearCompanionNotifications(Context context, String companionId) throws Exception {
+        ReminderScheduler.cancelCompanion(context, companionId);
         ProactiveNotifications.get(context).clearCompanion(companionId);
     }
 

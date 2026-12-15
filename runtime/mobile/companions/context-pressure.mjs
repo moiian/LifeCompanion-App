@@ -309,6 +309,7 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
       }
       if(step.plan&&payload.failure?.code===step.plan.code&&step.attempts<2) {
         const plan=step.plan;delete step.plan;step.attempts++;
+        const started=Date.now();
         const engine=resolvePlannerCompactor(ctx,agent),before=measurement(agent)?.totalTokens;
         const generation=agent.session.surface.replaceGeneration;
         const progress=()=>agent.session.surface.replaceGeneration>generation;
@@ -320,21 +321,23 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
           try{sharedProgress=await refresh({signal:payload.signal,maxContextTokens,hard:plan.hard});}
           catch(cause){sharedError=cause?.code??'unknown';}
         };
-        const sharedFirst=plan.shared>=plan.gap&&plan.history<plan.gap+256;
+        const exactNativeNoGain=isNativeNoGain(agent,plan.range,false);
+        const skipNative=plan.hard?exactNativeNoGain:isNativeNoGain(agent,plan.range,true);
+        const sharedFirst=exactNativeNoGain||(plan.shared>=plan.gap&&plan.history<plan.gap+256);
         if(sharedFirst)await tryShared(plan.gap);
-        const skipNative=!plan.hard&&isNativeNoGain(agent,plan.range,true);
         if(!sharedProgress&&!skipNative&&engine&&plan.range&&(plan.hard||plan.history>=256)&&!payload.signal?.aborted) {
           try {
             await engine.compactRegion(plan.range.start,plan.range.end,agent,payload.signal);
           }catch(cause){error=compactionErrorCode(cause);}
         }
         const after=measurement(agent)?.totalTokens,nativeProgress=progress();
-        const remaining=plan.gap-Math.max(0,(before??0)-(after??0));
+        const netGain=Math.max(0,(before??0)-(after??0));
+        const remaining=plan.gap-netGain;
         if(!sharedFirst&&remaining>0)await tryShared(remaining);
         if(!nativeProgress&&!sharedProgress)stalled.set(agent,{key:plan.key,until:Date.now()+30000});
         else stalled.delete(agent);
-        trace.emit('pressure-compaction',agent.id,{turn:step.turn,step:step.step,before,after,error,
-          compactorAvailable:!!engine,autoEnabled:engine?.config?.auto,hard:plan.hard,
+        trace.emit('pressure-compaction',agent.id,{turn:step.turn,step:step.step,before,after,netGain,elapsedMs:Date.now()-started,error,
+          compactorAvailable:!!engine,autoEnabled:engine?.config?.auto,hard:plan.hard,nativeRegionSame:exactNativeNoGain,
           pressureAttempts:step.attempts,nativeProgress,sharedProgress});
         if(sharedError)trace.emit('pressure-decision',agent.id,{turn:step.turn,step:step.step,decision:'shared-failed',error:sharedError});
         if(payload.signal?.aborted)return next();
@@ -345,7 +348,7 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
         }
         // No durable or shared-context progress: preserve the canonical
         // overflow and the original history, instead of retrying unchanged.
-        trace.emit('pressure-decision',agent.id,{turn:step.turn,step:step.step,decision:'no-progress',hard:true});
+        trace.emit('pressure-decision',agent.id,{turn:step.turn,step:step.step,decision:'no-progress',hard:true,nativeRegionSame:exactNativeNoGain});
         return undefined;
       }
       if(step.localHard&&payload.failure?.code===CONTEXT_WINDOW_EXCEEDED_CODE)return undefined;

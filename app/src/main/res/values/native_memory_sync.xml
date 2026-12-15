@@ -45,4 +45,10 @@
     <string name="native_memory_sync_legacy_warning">Older archive: full chat deletion history was not retained. Verify that the backup is the one you want.</string>
     <string name="native_memory_sync_legacy_confirm">For older archives, confirm that you did not delete messages, clear history or forget additional sources after the last backup. If unsure, cancel and retain the local archive. Known local memory and persona must match exactly.</string>
     <string name="native_memory_sync_legacy_accept">Confirm no later deletions or forgetting</string>
+    <string name="native_memory_sync_repo_changed">The configured private repository changed. Refresh and review before syncing.</string>
+    <string name="native_memory_sync_open_data_settings">Open Data Repository settings</string>
+    <string name="native_memory_sync_not_configured">No private data repository is connected yet. Connect one in Settings → Data Repository.</string>
+    <string name="native_memory_sync_reconnect_needed">Data repository authorization needs reconnection in Settings → Data Repository.</string>
+    <string name="native_memory_sync_connected_repo">Shared Data Repository: %1$s</string>
+    <string name="native_memory_sync_refresh">Refresh</string>
 </resources>

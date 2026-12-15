@@ -144,7 +144,11 @@ private fun NativeSettingsFlow(
         return
     }
     if (page == "memory-sync") {
-        io.droyagent.app.nativeui.memory.NativeMemorySyncScreen(onBack = { page = "home" }, modifier = modifier)
+        io.droyagent.app.nativeui.memory.NativeMemorySyncScreen(
+            onBack = { page = "home" },
+            onOpenDataSettings = { page = "data-repository" },
+            modifier = modifier,
+        )
         return
     }
     if (page == "subtask-models") {

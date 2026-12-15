@@ -19,6 +19,7 @@ final class ProactiveNotifications {
     static final String QUIET_MESSAGE_CHANNEL = "companion_messages_quiet";
     private static final String TAG = "droy-task-notice";
     static final String COMPANION_TAG = "droy-companion-notice";
+    static final String COMPANION_REMINDER_TAG = "droy-companion-reminder";
     private static volatile ProactiveNotifications instance;
     private final Context context;
     private final SharedPreferences preferences;
@@ -156,7 +157,10 @@ final class ProactiveNotifications {
     static boolean isCompanionId(String id) { return CompanionIdentity.isValid(id); }
 
     static String companionTag(String companionId) { return COMPANION_TAG + ":" + companionId; }
-    static boolean isCompanionTag(String tag) { return COMPANION_TAG.equals(tag) || tag != null && tag.startsWith(COMPANION_TAG + ":"); }
+    static String companionReminderTag(String companionId, String reminderId) { return COMPANION_REMINDER_TAG + ":" + companionId + ":" + reminderId; }
+    static boolean isCompanionTag(String tag) {
+        return COMPANION_TAG.equals(tag) || tag != null && (tag.startsWith(COMPANION_TAG + ":") || tag.startsWith(COMPANION_REMINDER_TAG + ":"));
+    }
 
     /** IM delivery is local only and never enters the task/app action channel. */
     private synchronized JSONObject companion(JSONObject args) throws Exception {
@@ -230,7 +234,93 @@ final class ProactiveNotifications {
         long through = integer(args, "throughSequence", 0, 0);
         messageHistory.read(companion, through, count(args)); save();
         refreshCompanion(companion);
+        clearCompanionReminders(companion);
         return new JSONObject().put("ok", true).put("throughSequence", messageHistory.readThrough(companion));
+    }
+
+    /** Offline/local single-shot reminder delivery. Uses a distinct tag so it never fabricates chat sequence numbers or double-alerts on chat reconciliation. */
+    synchronized JSONObject deliverReminder(JSONObject reminder) throws Exception {
+        String companion = reminder.optString("companionId", "");
+        String reminderId = reminder.optString("reminderId", "");
+        String messageId = reminder.optString("messageId", reminderId);
+        String name = reminder.optString("companionName", companion);
+        String text = reminder.optString("text", "").trim();
+        long sentAt = reminder.optLong("firedAtUtc", System.currentTimeMillis());
+        if (!isCompanionId(companion) || !CompanionReminderStore.isValidId(reminderId) || text.isEmpty()) {
+            throw new IllegalArgumentException("REMINDER_NOTIFICATION_INVALID");
+        }
+        JSONObject result = new JSONObject().put("companionId", companion).put("reminderId", reminderId).put("published", false);
+        String receiptId = ProactiveNoticeStore.identity(companion, messageId, "reminder", "companion", "", "");
+        JSONObject previous = store.find(receiptId);
+        if (previous != null && !java.util.Set.of("failed", "unknown", "dispatching").contains(previous.optString("status"))) {
+            return result.put("status", previous.optString("status")).put("duplicate", true);
+        }
+        boolean replay = previous != null;
+        JSONObject receipt = previous == null ? new JSONObject().put("noticeId", receiptId).put("channel", "companion_reminder")
+            .put("companionId", companion).put("messageId", messageId) : previous;
+        boolean quiet = CompanionReminderStore.isQuietHoursNow(reminder.optJSONObject("quietHours"), sentAt, reminder.optString("timeZone", ""));
+        receipt.put("name", name).put("text", text).put("sentAt", sentAt).put("quiet", quiet).put("status", "dispatching");
+        if (previous == null) store.add(receipt);
+        String channel = quiet || replay ? QUIET_MESSAGE_CHANNEL : MESSAGE_CHANNEL;
+        String reason = NotificationDeliveryPolicy.messageSuppression(
+            preferences.getBoolean(MESSAGES, false), notifications.areNotificationsEnabled(),
+            enabledChannel(MESSAGE_CHANNEL) && enabledChannel(channel), NativeRuntimeHost.isCompanionVisible(companion));
+        if (reason != null) {
+            receipt.put("status", "suppressed"); save();
+            return result.put("status", reason.equals("conversation_visible") ? "suppressed" : "disabled").put("reason", reason);
+        }
+        String tag = companionReminderTag(companion, reminderId);
+        int notifyId = reminderId.hashCode() & 0x7fffffff;
+        if (replay) {
+            for (android.service.notification.StatusBarNotification active : notifications.getActiveNotifications()) {
+                if (tag.equals(active.getTag()) && active.getId() == notifyId) {
+                    receipt.put("status", "published"); save();
+                    return result.put("status", "published").put("duplicate", true);
+                }
+            }
+        }
+        receipt.put("postedChannel", channel); save();
+        try {
+            Context locale = CompanionNotificationPresentation.localized(context);
+            Intent target = new Intent(context, NativeAppActivity.class).setAction(Intent.ACTION_VIEW)
+                .putExtra("companionId", companion)
+                .setData(new android.net.Uri.Builder().scheme("droy").authority("companion").appendPath(companion).build())
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent open = PendingIntent.getActivity(context, notifyId, target,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            Notification publicVersion = new Notification.Builder(context, channel)
+                .setSmallIcon(R.drawable.ic_notification_droy)
+                .setContentTitle(locale.getString(R.string.cnotice_private))
+                .setCategory(Notification.CATEGORY_REMINDER).build();
+            Notification notice = new Notification.Builder(context, channel)
+                .setSmallIcon(R.drawable.ic_notification_droy)
+                .setContentTitle(name)
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setCategory(Notification.CATEGORY_REMINDER)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setWhen(sentAt).setShowWhen(true)
+                .setOnlyAlertOnce(quiet || replay)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion)
+                .build();
+            notifications.notify(tag, notifyId, notice);
+        } catch (SecurityException revoked) {
+            receipt.put("status", "failed"); save();
+            return result.put("status", "disabled").put("reason", "system_disabled");
+        }
+        receipt.put("status", "published"); save();
+        return result.put("status", "published").put("published", true);
+    }
+
+    synchronized void clearCompanionReminders(String companionId) {
+        if (!isCompanionId(companionId)) return;
+        String prefix = COMPANION_REMINDER_TAG + ":" + companionId + ":";
+        for (android.service.notification.StatusBarNotification posted : notifications.getActiveNotifications()) {
+            String tag = posted.getTag();
+            if (tag != null && tag.startsWith(prefix)) notifications.cancel(tag, posted.getId());
+        }
     }
 
     private JSONObject companionRemove(JSONObject args) throws Exception {
@@ -280,6 +370,7 @@ final class ProactiveNotifications {
         messageHistory.clear(companionId); save();
         notifications.cancel(companionTag(companionId), companionId.hashCode() & 0x7fffffff);
         notifications.cancel(COMPANION_TAG, companionId.hashCode() & 0x7fffffff);
+        clearCompanionReminders(companionId);
         context.getSystemService(android.content.pm.ShortcutManager.class).removeLongLivedShortcuts(java.util.List.of("companion:" + companionId));
         context.getSystemService(android.content.pm.ShortcutManager.class).removeDynamicShortcuts(java.util.List.of("companion:" + companionId));
     }

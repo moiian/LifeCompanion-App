@@ -15,37 +15,56 @@ import org.json.JSONObject
 internal object ContextTraceSanitizer {
     const val MAX_BYTES = 1024 * 1024
     private val events = setOf("startup", "receive", "enqueue", "flush", "dispatch", "delivery",
-        "learning-start", "learning-queued", "request-start", "request-end", "admission",
+        "learning-start", "learning-queued", "learning-end", "learning-yield", "request-start", "request-end", "admission",
         "pressure-compaction", "request-retry", "compaction/start", "compaction/end", "restore",
-        "turn-end", "image-offload", "pressure-decision", "retry-input-dedup")
+        "turn-end", "image-offload", "pressure-decision", "retry-input-dedup",
+        "memory-sync", "life-check-in", "reminder")
     private val enums = mapOf(
         "pricing" to setOf("basalt", "native", "fallback"),
-        "stage" to setOf("activePending", "profile", "workspace", "resolve", "agent", "resume", "mount", "create", "bind", "updateState", "dispatch"),
+        "stage" to setOf("activePending", "profile", "workspace", "resolve", "agent", "resume", "mount", "create", "bind", "updateState", "dispatch",
+            "restore-import", "restore-committed", "restore-failed", "restore-receipt"),
         "kind" to setOf("planner", "replyer", "conversation-summary", "compaction", "memory-learning", "memory-recall", "expression-selection", "sticker-selection", "proactive", "unknown"),
-        "finish" to setOf("stop", "tool-calls", "max-tokens", "error", "aborted", "completed", "blocked", "cancelled", "unknown"),
+        "finish" to setOf("stop", "tool-calls", "max-tokens", "error", "aborted", "completed", "blocked", "cancelled", "yielded", "stale", "failed", "unknown"),
         "reasoningEffort" to setOf("off", "minimal", "low", "medium", "high", "xhigh", "max", "default"),
         "visualCapability" to setOf("image", "text", "disabled", "explicit", "unknown"),
         "decision" to setOf("no-step", "retry-limit", "auto-disabled", "no-compactor", "recover", "shared-failed", "no-progress"),
         "action" to setOf("reply", "quiet", "work", "wait", "none"),
+        "lifeStage" to setOf("eligible", "undo", "suppressed", "queued", "claimed", "failed", "dispatched", "delivered", "settled"),
+        "lifeReason" to setOf("none", "invalid_or_expired", "stopped", "not_authorized", "quiet_hours", "busy", "pending_native_work",
+            "eligible", "wake_error", "wake", "wake_not_dispatched", "receipt", "quiet", "no_reply", "failed", "completed"),
+        "reminderStage" to setOf("parse", "created", "armed", "confirmed", "fired", "due_committed", "chat_reconciled", "reconciled", "notified", "cancelled", "blocked", "expired", "reconcile"),
+        "alarmMode" to setOf("exact", "inexact", "process", "none"),
+        "noticeOutcome" to setOf("delivered", "published", "suppressed", "quiet_suppressed", "disabled", "failed", "unknown", "none"),
+        "learningScope" to setOf("facts", "language", "summary"),
+        "learningStage" to setOf("facts", "learn_style", "learn_jargon", "expression_evaluation", "expression_review", "jargon_inference", "memory_query", "summary"),
         "error" to setOf("LEGACY_STEP", "SessionPersistenceCorruptionError", "SessionPersistenceNotFoundError",
             "SessionFormatUnsupportedError", "COMPANION_MODEL_REQUIRED", "COMPANION_CANCELLED",
             "COMPANION_SESSION_CONFLICT", "INVALID_CREDENTIAL", "AbortError", "CONTEXT_WINDOW_EXCEEDED",
             "DROY_CONTEXT_PRESSURE", "DROY_IMAGE_PRESSURE", "COMPANION_CONTEXT_WINDOW_EXCEEDED",
-            "COMPANION_MODEL_FAILED", "MAX_TOKENS", "ABORTED", "TIMEOUT", "EMPTY_RESPONSE",
+            "COMPANION_MODEL_FAILED", "COMPANION_REPLY_REQUIRED", "MAX_TOKENS", "ABORTED", "TIMEOUT", "EMPTY_RESPONSE",
             "COMPANION_MODEL_MAX_TOKENS", "COMPANION_CONTEXT_COMPACTION_STALLED",
             "COMPANION_CONTEXT_SOURCE_TOO_LARGE", "COMPANION_LEARNING_STALE", "COMPANION_INVALID_LEARNING",
             "COMPANION_SUMMARY_RETRY_LATER", "COMPANION_LEARNING_SOURCE_REQUIRED", "COMPANION_LEARNING_STATE_LIMIT",
+            "COMPANION_LEARNING_INPUT_BUDGET", "COMPANION_LEARNING_SOURCE_TOO_LARGE",
             "COMPACTION_NOT_SMALLER", "COMPACTION_EMPTY_SUMMARY", "COMPACTION_SURFACE_CHANGED",
-            "COMPACTION_UNBALANCED", "COMPACTION_NO_TURN", "UNSUPPORTED_CONTENT", "unknown"),
+            "COMPACTION_UNBALANCED", "COMPACTION_NO_TURN", "UNSUPPORTED_CONTENT",
+            "SYNC_RESTORE_ARCHIVE_DIVERGED", "SYNC_RESTORE_MEMORY_DIVERGED", "SYNC_RESTORE_PERSONA_DIVERGED",
+            "SYNC_RESTORE_PURGE_FENCE", "SYNC_RESTORE_NATIVE_PENDING", "SYNC_RESTORE_NATIVE_ARCHIVE_ONLY",
+            "SYNC_RESTORE_LEGACY_UNVERIFIED", "SYNC_RESTORE_CONFIRM_REQUIRED", "SYNC_RESTORE_REFRESH",
+            "SYNC_RESTORE_PENDING_OTHER", "SYNC_RESTORE_RECOVERY_CONFLICT", "COMPANION_MEMORY_CLOUD_RESTORE_PENDING",
+            "SYNC_RECEIPT_UNCONFIRMED", "SYNC_COMPANION_BUSY", "SYNC_AUTH_OR_PERMISSION",
+            "SYNC_DIVERGED", "SYNC_LOCAL_CONFLICT", "SYNC_REPOSITORY_CHANGED", "SYNC_OPERATION_FAILED", "unknown"),
     )
     private val numbers = setOf("time", "relativeMs", "request", "committed", "draftParts", "targetWidth",
         "targetHeight", "turn", "step", "window", "outputCap", "estimatedInput", "nativeEstimate",
         "threshold", "images", "visualTokens", "toolResults", "toolCalls", "snapshots", "snapshotTokens",
         "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens", "before",
         "after", "pending", "delivered", "elapsedMs", "offloadedImages", "pressureAttempts", "retiredInputs",
-        "reasoningChars", "textChars", "requestedImages", "verifiedImages", "uncovered", "steered", "quieted")
+        "reasoningChars", "textChars", "requestedImages", "verifiedImages", "uncovered", "steered", "quieted",
+        "lifeCount", "latenessMs", "netGain", "learningBudget")
     private val booleans = setOf("recovery", "hasUsage", "existing", "ready", "chatQuiet", "globalQuiet",
-        "compactorAvailable", "autoEnabled", "stepAvailable", "hard", "nativeProgress", "sharedProgress")
+        "compactorAvailable", "autoEnabled", "stepAvailable", "hard", "nativeProgress", "sharedProgress",
+        "exactAllowed", "appForeground", "deviceInteractive", "deviceIdle", "powerSave", "nativeRegionSame", "hasMore")
     private val uuid = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
 
     fun sanitize(bytes: ByteArray): ByteArray {

@@ -303,6 +303,27 @@ function structuredSummary(raw, messages, previous, maximum, legacySummary = '',
   if (Buffer.byteLength(JSON.stringify(state)) > maximum) fail('COMPANION_LEARNING_STATE_LIMIT');
   return {summaryState:state,summary:summaryFields.filter(field=>state[field].length).map(field=>field+':\n'+state[field].map(entry=>entry.text+(entry.quote ? ' “'+entry.quote+'”' : '')).join('\n')).join('\n\n')};
 }
+function utf8Tail(value, maxBytes = 1024) {
+  const chars = [...String(value ?? '')];
+  let bytes = 0, start = chars.length;
+  for (let i = chars.length - 1; i >= 0; i--) {
+    const size = Buffer.byteLength(chars[i]);
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    start = i;
+  }
+  return chars.slice(start).join('').trim();
+}
+function utf8Head(value, maxBytes = 1024) {
+  let out = '', bytes = 0;
+  for (const ch of String(value ?? '')) {
+    const size = Buffer.byteLength(ch);
+    if (bytes + size > maxBytes) break;
+    out += ch;
+    bytes += size;
+  }
+  return out.trim();
+}
 function terms(text, maximum = Infinity) {
   const result = new Set();
   const normalized = text.normalize('NFKC').toLocaleLowerCase('und');
@@ -311,7 +332,10 @@ function terms(text, maximum = Infinity) {
       const chars = [...word];
       if(chars.length===1&&!['我','你','他','她','它','的','了','在','是','有','要','想','说','好','这','那','就','都','也'].includes(word))result.add(word);
       for (let i=0;i<chars.length-1;i++) result.add(chars.slice(i,i+2).join(''));
-    } else if (word.length > 2 && !['the','and','that','this','have','with','what','about','your','you','was','are','for','can','not'].includes(word)) result.add(word);
+    } else if (word.length > 2 && !['the','and','that','this','have','with','what','about','your','you','was','are','for','can','not'].includes(word)) {
+      const bounded = utf8Head(word, 256);
+      if (bounded.length > 2) result.add(bounded);
+    }
   }
   return [...result].sort((a,b)=>b.length-a.length).slice(0,maximum);
 }
@@ -1123,7 +1147,7 @@ export class CompanionLearning {
     for(const entry of state.jargon ?? [])if(context.includes(entry.term)&&!await this.hasExcludedSources(id,entry.sourceIds,state))context+=' '+entry.meaning;
     const semantic=[];
     if(typeof memory.search==='function') {
-      const searchText=query??[...context].slice(-512).join('');
+      const searchText=query?utf8Head(query,1024):utf8Tail(context,1024);
       if(searchText.trim()) {
         const found=await memory.search({...range,query:searchText,states:['active'],limit:this.options.memoryCandidates,maxBytes:this.options.memoryBytes,signal});
         for(const record of found.items??[]) { records.set(record.recordId,record);semantic.push(record.recordId); }

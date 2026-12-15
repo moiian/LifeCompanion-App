@@ -823,13 +823,30 @@ test('a failed planner round stays retryable without duplicating the acknowledge
   assert.deepEqual((await f.store.getState('kaka')).pendingMessageIds,[]);
 });
 
-test('a planner can intentionally finish without a tool or visible message',async t=>{
+test('a planner must call companion_quiet to stay silent on direct questions; silent stop triggers one recovery then reports error',async t=>{
   const f=await fixture(t);await f.runtime.submit('kaka',{clientId:'unanswered',text:'A fictional direct question?'});await f.runtime.flush('kaka');
-  const agent=await f.runtime.agent('kaka');await f.runtime.finishTurn(await f.store.sessionOwner(agent.id),{data:{reason:{kind:'completed'}}});
+  const agent=await f.runtime.agent('kaka'),owner=await f.store.sessionOwner(agent.id);
+  // First silent stop without companion_quiet requeues once with recovery hint instead of swallowing.
+  agent.status='idle';
+  await f.runtime.finishTurn(owner,{data:{reason:{kind:'completed'}}});
+  assert.equal(f.runtime.state('kaka').error,undefined);
+  assert.deepEqual((await f.store.getState('kaka')).pendingMessageIds,['unanswered']);
+  // Second silent stop exhausts bounded recovery, preserves pending input, and surfaces explicit error.
+  await f.runtime.flush('kaka');
+  agent.status='idle';
+  await f.runtime.finishTurn(owner,{data:{reason:{kind:'completed'}}});
+  assert.equal(f.runtime.state('kaka').phase,'error');
+  assert.equal(f.runtime.state('kaka').error,'COMPANION_REPLY_REQUIRED');
+  assert.deepEqual((await f.store.getState('kaka')).pendingMessageIds,['unanswered']);
+  assert.equal((await f.store.listMessages('kaka')).messages.filter(item=>item.role==='assistant').length,0);
+  // Calling companion_quiet explicitly settles cleanly without error.
+  await f.runtime.retry('kaka');
+  await f.ctx.tools.get('companion_quiet',agent).execute({},{agent,concludeTurn(){}});
+  agent.status='idle';
+  await f.runtime.finishTurn(owner,{data:{reason:{kind:'completed'}}});
   assert.equal(f.runtime.state('kaka').phase,'idle');
   assert.equal(f.runtime.state('kaka').error,undefined);
   assert.deepEqual((await f.store.getState('kaka')).pendingMessageIds,[]);
-  assert.equal((await f.store.listMessages('kaka')).messages.filter(item=>item.role==='assistant').length,0);
 });
 
 test('a forgotten pending input is never readmitted by retry or startup recovery',async t=>{
@@ -2089,7 +2106,7 @@ test('legitimate quiet completion, proactive follow-up settlement and cancel pre
   await f.runtime.reply(owner,{intent:'Answer second'});
   agent.status='idle';
   await f.runtime.finishTurn(owner,{data:{reason:{kind:'completed'}}});
-  await f.store.updateProfile(id,{settings:{proactiveEnabled:true}});
+  await f.store.updateProfile(id,{settings:{proactiveEnabled:true,quietHours:{enabled:false,start:'22:00',end:'09:00'}}});
   f.runtime.state(id).proactiveIntent={sourceIds:['quiet-first'],decision:{action:'contact'}};
   const proactive=await f.runtime.reply(owner,{intent:'Independent follow-up'});
   assert.equal(proactive.delivered,true);
