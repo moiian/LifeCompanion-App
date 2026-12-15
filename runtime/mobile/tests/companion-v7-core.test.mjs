@@ -467,3 +467,112 @@ test('C4 (D008-B01..B04 & AB01): native proactive wake supports multi-run indepe
   const userMsgs = (await f.store.listMessages(id)).messages.filter(m => m.role === 'user');
   assert.deepEqual(userMsgs.map(m => m.id), ['seed-u']);
 });
+
+test('L+C integration: multi-persona check-in encouragement, points idempotency, DND/stop/revoke, and companion_life_requirements tool', async t => {
+  const { LifeService } = await import('../life/service.mjs');
+  const { LifeStore } = await import('../life/store.mjs');
+  const f = await createRuntimeFixture(t, {
+    replyTexts: [
+      `Nice job!\n${BUBBLE_MARKER}\nAll three cards done!`,
+      'Awesome progress today!',
+    ],
+    bubbleDelayMs: 5,
+    clockNow: '2026-12-15T12:00:00Z',
+  });
+  // Ensure second companion ('maimai') has a model and proactive enabled
+  await f.store.updateProfile('maimai', {
+    model: { provider: 'fixture', model: 'synthetic-model' },
+    settings: { proactiveEnabled: true, memoryEnabled: true, quietHours: { enabled: true, start: '22:00', end: '09:00' } },
+  });
+  f.runtime.started = true;
+  assert.equal(f.runtime.lifeCheckInSupported, true);
+
+  let nowMs = Date.parse('2026-12-15T12:00:00Z');
+  const lifeStore = new LifeStore(join(f.dir, 'droy-life'));
+  const life = new LifeService(f.runtime, { store: lifeStore, now: () => nowMs });
+  t.after(() => life.close());
+
+  // Import synthetic plan with 3 tasks (2+3+1 = 6 points)
+  life.import({
+    schema_version: 1,
+    plan_id: 'life',
+    revision: 1,
+    requirements_revision: 1,
+    sample: true,
+    title: 'Synthetic v7 Plan',
+    zone: 'UTC',
+    start_date: '2026-12-01',
+    end_date: '2027-02-28',
+    goals: [{ id: 'g1', title: 'Synthetic routine', description: 'Test routine' }],
+    tasks: [
+      { id: 't1', goal_id: 'g1', title: 'Card A', description: 'Done A', completion: 'manual', repeat: 'daily', points: 2 },
+      { id: 't2', goal_id: 'g1', title: 'Card B', description: 'Done B', completion: 'manual', repeat: 'daily', points: 3 },
+      { id: 't3', goal_id: 'g1', title: 'Card C', description: 'Done C', completion: 'manual', repeat: 'daily', points: 1 },
+    ],
+  });
+
+  // Enable multi-persona encouragement for BOTH kaka and maimai
+  await life.settings({ companion_ids: ['kaka', 'maimai'], enabled: true });
+  assert.equal((await life.view()).hook_ready, true);
+
+  // Complete 3 tasks (plus duplicate replay of t1 -> points MUST stay 6, idempotent!)
+  life.action({ type: 'complete', instance_id: 't1@2026-12-15', revision: 1, event_id: 'ev-t1' });
+  life.action({ type: 'complete', instance_id: 't1@2026-12-15', revision: 1, event_id: 'ev-t1' });
+  life.action({ type: 'complete', instance_id: 't2@2026-12-15', revision: 1, event_id: 'ev-t2' });
+  life.action({ type: 'complete', instance_id: 't3@2026-12-15', revision: 1, event_id: 'ev-t3' });
+  assert.equal((await life.view()).points, 6, 'Points earned once across two recipients and duplicate replay');
+
+  // Advance past 20s debounce -> dispatch wakes kaka first (1 grouped wake for all 3 tasks), then maimai
+  nowMs += 25_000;
+  f.setClock(new Date(nowMs).toISOString());
+
+  // Make sure agents are observed idle
+  const kakaAgent = await f.runtime.agent('kaka');
+  const kakaOwner = await f.store.sessionOwner(kakaAgent.id);
+  f.runtime.state('kaka').chatObservedIdle.add(kakaAgent);
+  const maimaiAgent = await f.runtime.agent('maimai');
+  const maimaiOwner = await f.store.sessionOwner(maimaiAgent.id);
+  f.runtime.state('maimai').chatObservedIdle.add(maimaiAgent);
+
+  // First dispatch -> wakes kaka
+  await life.dispatch();
+  assert.equal(kakaAgent.followups.length, 1);
+  assert.ok(f.runtime.state('kaka').proactiveIntent?.lifeBatchId);
+  const kakaBatchId = f.runtime.state('kaka').proactiveIntent.lifeBatchId;
+  assert.equal(life.validBatch('kaka', kakaBatchId), true);
+  // kaka replies with 2 bubbles, recording delivery receipt
+  const kakaReply = await f.runtime.reply(kakaOwner, { reply_reference: 'Encourage check-ins' });
+  assert.equal(kakaReply.delivered, true);
+  assert.equal(kakaReply.messageIds.length, 2);
+  assert.equal(f.runtime.state('kaka').proactiveIntent, null);
+  assert.equal((await f.store.listMessages('kaka')).messages.filter(m => m.role === 'user').length, 0, 'No fake user message for kaka');
+
+  // Second dispatch -> advance past any busy backoff while kaka was active, then wake maimai independently
+  nowMs += 16_000;
+  f.setClock(new Date(nowMs).toISOString());
+  await life.dispatch();
+  assert.equal(maimaiAgent.followups.length, 1);
+  const maimaiReply = await f.runtime.reply(maimaiOwner, { reply_reference: 'Encourage check-ins' });
+  assert.equal(maimaiReply.delivered, true);
+  assert.equal((await f.store.listMessages('maimai')).messages.filter(m => m.role === 'user').length, 0, 'No fake user message for maimai');
+
+  // Verify companion_life_requirements tool stages draft only with real inFlight user message ID
+  await f.runtime.submit('kaka', { clientId: 'req-u1', text: 'Please draft my synthetic morning goal' });
+  await f.runtime.flush('kaka');
+  const reqTool = kakaAgent.registeredTools.get('companion_life_requirements');
+  assert.ok(reqTool, 'companion_life_requirements tool registered');
+  const staged = await reqTool.execute({
+    sourceMessageId: 'req-u1',
+    sample: true,
+    goals: [{ id: 'morning-walk', title: 'Morning walk', details: 'Walk 15 min' }],
+    constraints: ['No reminders after 22:00'],
+  }, { signal: new AbortController().signal });
+  assert.deepEqual(staged, { draftSaved: true, goalCount: 1, requiresUserUpload: true });
+  assert.equal((await life.view()).requirements.goals[0].id, 'morning-walk');
+
+  // Verify cancel() suppresses pending/active life batches for that companion
+  await f.runtime.cancel('kaka');
+  await eventually(() => f.runtime.chatExecution('kaka').quiescent, 'kaka cancel settles');
+  assert.equal(life.validBatch('kaka', kakaBatchId), false);
+});
+

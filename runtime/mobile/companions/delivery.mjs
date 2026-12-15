@@ -40,7 +40,7 @@ export async function prepareReply({store,companionId,sourceMessageIds,parts,pro
   if(!Array.isArray(sourceMessageIds)||!Array.isArray(parts)||!parts.length)fail('COMPANION_INVALID_INPUT');
   const sources=[...new Set(sourceMessageIds.map(identifier))],state=await store.getState(companionId);
   await sourceCheck(store,companionId,state,sources);
-  const contact=proactive?{sourceIds:[...new Set((proactive.sourceIds??[]).map(identifier))]}:null;
+  const contact=proactive?{sourceIds:[...new Set((proactive.sourceIds??[]).map(identifier))],...(proactive.lifeBatchId?{lifeBatchId:identifier(proactive.lifeBatchId)}:{})}:null;
   const createdAt=new Date().toISOString(),draft={id:randomUUID(),companionId,sourceMessageIds:sources,
     ...(contact?{proactive:contact}:{}),memoryRevision:state.memoryRevision??0,baseline:state.forgottenThrough??'seq:0',createdAt,
     parts:parts.map(part=>{

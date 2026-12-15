@@ -1,7 +1,18 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import {syncDirection,validateManifest,fileFor,githubClient} from '../memory-sync/github.mjs';
-import {portableMessage,verifyNoSecrets} from '../memory-sync/snapshot.mjs';
+import { registerHooks } from 'node:module';
+
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === '@droyagent/memory/schema') return { url: new URL('../../memory/schema.mjs', import.meta.url).href, shortCircuit: true };
+    if (specifier === '@droyagent/memory/memos') return { url: new URL('../../memory/memos/store.mjs', import.meta.url).href, shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+after(() => hooks.deregister());
+
+const { syncDirection, validateManifest, fileFor, githubClient } = await import('../memory-sync/github.mjs');
+const { portableMessage, verifyNoSecrets } = await import('../memory-sync/snapshot.mjs');
 
 test('sync decisions never overwrite a divergent or removed remote identity',()=>{
   const receipt={localHash:'a',remoteHash:'a'};
