@@ -45,6 +45,7 @@ export function createNativeLife(ctx){
             case '/preview':result=s.preview(input);break;
             case '/import':s.import(input);result=await s.view();break;
             case '/action':s.action(input);result=await s.view();break;
+            case '/preview-checked':result=s.previewChecked(input);break;
             case '/import-checked':s.importChecked(input);result=await s.view();break;
             case '/edit-plan':{const receipt=s.editPlan(input);result={receipt,view:await s.view()};break;}
             case '/edit-task':{const receipt=s.editTask(input);result={receipt,view:await s.view()};break;}
