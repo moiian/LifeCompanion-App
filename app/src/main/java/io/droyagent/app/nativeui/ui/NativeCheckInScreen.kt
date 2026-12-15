@@ -299,7 +299,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
             l("确认兑换","Redeem")) {
             val result=local.rewardAction(req);val updated=result.getJSONObject("view");view=updated
             activeReward=null
-            if(result.getJSONObject("receipt").optBoolean("changed")) {
+            if(LifeUiPolicy.celebrate(result.getJSONObject("receipt").optBoolean("changed"),"redeem")) {
                 feedbackFor(updated,true)
                 celebration=JSONObject().put("title",r.optString("title")).put("balance",updated.optInt("points"))
             }else notify(l("兑换已记录，未重复扣分。","Redemption already recorded; no duplicate charge."))
@@ -350,7 +350,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     }
     fun doConfirmSync() {
         val p=syncPreview?:return
-        if(!p.ready)return
+        if(!LifeUiPolicy.canConfirmSync(p.ready,busy))return
         // Do not retry a potentially published commit. Durable pending receipts go through recover().
         syncPreview=null;choices=emptyMap();returnToSync()
         launchAction {
