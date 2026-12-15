@@ -93,3 +93,14 @@ test('history pagination and actual statistics cover all records; sample filteri
   const other={...s.plan,sample:false,revision:s.plan.revision+1,tasks:[{...s.plan.tasks[0],id:'real'}]};
   applyPlan(s,other);assert.equal(historyPage(s,{kind:'all'},epoch).total,0);assert.equal(rewardBalance(s,false),0);
 });
+
+test('confirmed reward price/version cannot silently change and duplicate receipt stays idempotent',()=>{
+ const s=fixture();target(s,3);action(s,'one');action(s,'two');action(s,'three');
+ applyReward(s,{type:'add',reward_id:'r',title:'Reward',cost:2},epoch);
+ applyReward(s,{type:'edit',reward_id:'r',expectedVersion:1,title:'Reward',cost:3,icon:'star',description:''},epoch);
+ assert.throws(()=>applyReward(s,{type:'redeem',reward_id:'r',redemption_id:'x',expectedVersion:1,expectedCost:2},epoch),/LIFE_REWARD_CONFLICT/);
+ const req={type:'redeem',reward_id:'r',redemption_id:'x',expectedVersion:2,expectedCost:3};
+ assert.equal(applyReward(s,req,epoch).changed,true);assert.equal(rewardBalance(s,true),3);
+ applyReward(s,{type:'edit',reward_id:'r',expectedVersion:2,title:'Reward',cost:4,icon:'star',description:''},epoch);
+ assert.equal(applyReward(s,req,epoch).changed,false);assert.equal(rewardBalance(s,true),3);
+});
