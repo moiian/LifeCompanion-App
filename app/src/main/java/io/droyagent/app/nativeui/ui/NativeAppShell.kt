@@ -628,27 +628,29 @@ fun NativeAppShell(
                 }
             }
             composable("workbench") {
-                WorkbenchScreen(work, workModel, onConfigureModels = { open("settings-models") }, onSchedules = { open("schedules") },
-                    onBack = ::back, showSessionTitle = false,
-                    onChooseAttachments = onChooseWorkbenchAttachments,
-                    onVoice = { workModel.mediaTargetOrNull()?.let { openVoice(NativeVoiceInputTarget(workbench = it)) } },
-                    onStandardVoice = { open("standard-voice") },
-                    voiceVisible = workVoiceVisible, voicePanel = voicePanel,
-                    voiceButton = workMic, voiceStatus = { if (workVoiceVisible) inlineVoice() },
-                    pendingVoiceId = workPendingVoiceId, pendingVoiceBubble = pendingVoiceBubble,
-                    onLoadAttachment = { message, attachment ->
-                        val session = work.selectedSessionId
-                        if (session != null && message.canOpenAttachment(attachment))
-                            toolsModel.loadMessageAttachment(session, message.seq!!, attachment.attachmentId!!)
-                        else workModel.loadLocalAttachment(requireNotNull(attachment.local))
-                    },
-                    onOpenAttachment = { message, attachment ->
-                        val session = work.selectedSessionId
-                        val seq = message.seq
-                        val id = attachment.attachmentId
-                        if (session != null && seq != null && id != null) { toolsModel.openAttachment(session, seq, id); open("tools") }
-                    }, onOpenLink = ::openWorkLink, engineModel = engineModel, onPreviewSkill = ::openSkill,
-                    onCamera = { chooseCamera(onChooseWorkbenchCamera) }, onSpaces = { open("spaces") })
+                Box(Modifier.fillMaxSize().testTag("native-task-workbench")) {
+                    WorkbenchScreen(work, workModel, onConfigureModels = { open("settings-models") }, onSchedules = { open("schedules") },
+                        onBack = ::back, showSessionTitle = false,
+                        onChooseAttachments = onChooseWorkbenchAttachments,
+                        onVoice = { workModel.mediaTargetOrNull()?.let { openVoice(NativeVoiceInputTarget(workbench = it)) } },
+                        onStandardVoice = { open("standard-voice") },
+                        voiceVisible = workVoiceVisible, voicePanel = voicePanel,
+                        voiceButton = workMic, voiceStatus = { if (workVoiceVisible) inlineVoice() },
+                        pendingVoiceId = workPendingVoiceId, pendingVoiceBubble = pendingVoiceBubble,
+                        onLoadAttachment = { message, attachment ->
+                            val session = work.selectedSessionId
+                            if (session != null && message.canOpenAttachment(attachment))
+                                toolsModel.loadMessageAttachment(session, message.seq!!, attachment.attachmentId!!)
+                            else workModel.loadLocalAttachment(requireNotNull(attachment.local))
+                        },
+                        onOpenAttachment = { message, attachment ->
+                            val session = work.selectedSessionId
+                            val seq = message.seq
+                            val id = attachment.attachmentId
+                            if (session != null && seq != null && id != null) { toolsModel.openAttachment(session, seq, id); open("tools") }
+                        }, onOpenLink = ::openWorkLink, engineModel = engineModel, onPreviewSkill = ::openSkill,
+                        onCamera = { chooseCamera(onChooseWorkbenchCamera) }, onSpaces = { open("spaces") })
+                }
             }
             composable("spaces") {
                 ObserveNativePage(workspacesModel::startObserving, workspacesModel::stopObserving)
