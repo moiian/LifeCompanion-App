@@ -74,7 +74,7 @@ export function tasksOn(plan,day) {
   const weekday=(new Date(day+'T00:00:00Z').getUTCDay()+6)%7+1;
   return plan.tasks.filter(t=>t.enabled!==false&&(t.repeat==='daily'||t.repeat==='once'&&t.date===day||t.repeat==='weekly'&&t.weekdays.includes(weekday)));
 }
-export function initialState(){return {version:1,plan:null,events:[],settings:{companion_ids:[],enabled:false},batches:[],requirements:null,rewards:[],redemptions:[],refunds:[],sync:{},preferences:{layout:'grid',sound:true,haptic:true,animation:true}};}
+export function initialState(){return {version:2,plan:null,events:[],settings:{companion_ids:[],enabled:false},batches:[],requirements:null,rewards:[],redemptions:[],refunds:[],sync:{},preferences:{layout:'grid',sound:true,haptic:true,animation:true}};}
 export function applyPlan(state,input) {
   const next=normalizePlan(input),old=state.plan;
   if(old) {
@@ -84,6 +84,7 @@ export function applyPlan(state,input) {
       return false;
     }
     if(next.zone!==old.zone)fail('LIFE_ZONE_CONFLICT');
+    if(old.schema_version===2&&next.schema_version===1&&old.sample===next.sample)fail('LIFE_PLAN_SCHEMA_DOWNGRADE');
     if(old.sample!==next.sample&&next.tasks.some(t=>old.tasks.some(o=>o.id===t.id)))fail('LIFE_SAMPLE_ID_CONFLICT');
   }
   if(next.tasks.some(t=>state.events.some(e=>e.task_id===t.id&&e.sample!==next.sample)))fail('LIFE_SAMPLE_ID_CONFLICT');
@@ -380,7 +381,7 @@ export function normalizeLedger(input) {
   if(![1,2].includes(input.schema_version)||input.plan_id!=='life')invalid();
   const v2=input.schema_version===2;
   const sample=bool(input.sample),zoneName=zone(input.zone),plan_revision=rev(input.plan_revision);
-  const active=new Map(),seen=new Set();
+  const active=new Map(),seen=new Set(),slots=new Map();
   const events=list(input.events,MAX_EVENTS).map(e=>{
     shape(e,['event_id','instance_id','task_id','day','type','revision','at','title','points','sample'],v2?['icon','undo_of']:[]);
     const event_id=id(e.event_id),task_id=id(e.task_id),day=date(e.day),at=timestamp(e.at),revision=rev(e.revision),title=str(e.title,120),points=int(e.points,-1000,1000);
@@ -388,8 +389,12 @@ export function normalizeLedger(input) {
     if(!sample&&task_id.startsWith('demo_'))invalid();
     const prev=active.get(e.instance_id);
     const icon=e.icon===undefined?undefined:id(e.icon),undo=e.undo_of===undefined?undefined:id(e.undo_of);
-    if(e.type==='complete'){if(prev||points<0||undo!==undefined)invalid();active.set(e.instance_id,{title,points,event_id,icon});}
-    else if(e.type==='undo'){if(!prev||points!==-prev.points||title!==prev.title||icon!==prev.icon||undo!==undefined&&undo!==prev.event_id)invalid();active.delete(e.instance_id);}
+    if(e.type==='complete'){
+      const key=task_id+'@'+day,slot=e.instance_id===key?1:Number(e.instance_id.split('#')[1]),max=slots.get(key)??0;
+      if(prev||points<0||undo!==undefined||(icon!==undefined||slot>1)&&slot!==max+1)invalid();
+      slots.set(key,Math.max(max,slot));active.set(e.instance_id,{title,points,event_id,icon});
+    }
+    else if(e.type==='undo'){if(!prev||points!==-prev.points||title!==prev.title||icon!==prev.icon||undo!==undefined&&undo!==prev.event_id||e.instance_id.includes('#')&&undo===undefined)invalid();active.delete(e.instance_id);}
     else invalid();
     seen.add(event_id);
     return {event_id,instance_id:e.instance_id,task_id,day,type:e.type,revision,at,title,points,sample,...(icon===undefined?{}:{icon}),...(undo===undefined?{}:{undo_of:undo})};
@@ -411,7 +416,8 @@ export function normalizeLedger(input) {
     const reward=catalog.get(r.reward_id),version=r.reward_version===undefined?1:rev(r.reward_version);
     const snap=reward?version===rewardVersion(reward)?rewardSnapshot(reward):reward.history?.[version-1]:null;
     if(r.sample!==sample||!snap||r.title!==snap.title||r.cost!==snap.cost||r.icon!==undefined&&r.icon!==snap.icon)invalid();
-    if(r.reward_version!==undefined&&r.icon===undefined)invalid();
+    if(r.reward_version!==undefined&&(r.icon===undefined||!snap.enabled))invalid();
+    if(r.reward_version===undefined&&r.icon!==undefined)invalid();
     return {id:id(r.id),reward_id:reward.id,title:snap.title,cost:snap.cost,sample,at:timestamp(r.at),
       ...(r.reward_version===undefined?{}:{reward_version:version,icon:id(r.icon)})};
   }));
@@ -452,6 +458,7 @@ export function assertLegacyFeedback(input,ledger){
   if(input===null)return;
   if(!input||![1,2].includes(input.schema_version)||input.plan_id!==ledger.plan_id||typeof input.sample!=='boolean'||!Array.isArray(input.events))fail('LIFE_LEDGER_CONFLICT');
   if(input.sample!==ledger.sample)return;
+  if(input.events.length>1000)fail('LIFE_FEEDBACK_TOO_LARGE');
   const events=new Map(ledger.events.map(e=>[e.event_id,e]));
   for(const e of input.events){
     const current=events.get(e?.event_id);
