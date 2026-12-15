@@ -134,6 +134,7 @@ internal class ContextTraceDiagnostics(context: Context) {
     suspend fun export(uri: Uri, sanitized: ByteArray) = withContext(Dispatchers.IO) {
         require(uri.scheme == "content" && sanitized.size in 1..ContextTraceSanitizer.MAX_BYTES)
         // Only the user-selected SAF destination; never upload automatically.
-        requireNotNull(app.contentResolver.openOutputStream(uri, "wt")).use { it.write(sanitized) }
+        val safe = ContextTraceSanitizer.sanitize(sanitized)
+        requireNotNull(app.contentResolver.openOutputStream(uri, "wt")).use { it.write(safe) }
     }
 }

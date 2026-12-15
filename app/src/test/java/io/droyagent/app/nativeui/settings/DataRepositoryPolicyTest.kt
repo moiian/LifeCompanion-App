@@ -17,7 +17,7 @@ class DataRepositoryPolicyTest {
 
     @Test fun consistentLegacyCredentialsRetainTheKnownRepositoryId() {
         val merged = DataRepositoryPolicy.migration(memory, life, false)!!
-        assertEquals(12L, merged.id)
+        assertEquals(12L, merged.id ?: -1L)
         assertEquals(token, merged.token)
         assertEquals(life.repository, merged.repository)
     }

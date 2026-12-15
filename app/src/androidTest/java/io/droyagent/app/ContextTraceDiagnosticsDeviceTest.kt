@@ -40,6 +40,10 @@ class ContextTraceDiagnosticsDeviceTest {
                 diagnostics.export(Uri.parse("file:///invalid"), snapshot)
                 fail("non-SAF destination accepted")
             } catch (_: IllegalArgumentException) { }
+            try {
+                diagnostics.export(Uri.parse("content://invalid.synthetic.trace.provider/document/missing"), snapshot)
+                fail("missing provider accepted")
+            } catch (_: Exception) { }
             assertFalse(diagnostics.enabled())
         } finally { directory.deleteRecursively() }
     }

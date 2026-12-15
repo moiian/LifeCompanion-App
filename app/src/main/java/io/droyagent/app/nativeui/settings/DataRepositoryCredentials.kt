@@ -175,18 +175,24 @@ internal class DataRepositoryCredentials(
     suspend fun connect(repository: String, token: String): DataRepositoryStatus = withContext(Dispatchers.IO) {
         gate.withLock {
             val config = verify(repository.trim(), token.trim(), null)
-            write(config)
-            DataRepositoryStatus(DataRepositoryState.CONNECTED, config.repository, cleanupLegacy(), config.id)
+            try {
+                write(config)
+                DataRepositoryStatus(DataRepositoryState.CONNECTED, config.repository, cleanupLegacy(), config.id)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { fail("DATA_STORE") }
         }
     }
 
     suspend fun disconnect(): DataRepositoryStatus = withContext(Dispatchers.IO) {
         gate.withLock {
             // A durable disconnected record prevents resurrection of legacy PATs.
-            write(null)
-            var warning = cleanupLegacy()
-            try { store().deleteEntry(alias) } catch (_: Exception) { warning = true }
-            DataRepositoryStatus(DataRepositoryState.UNCONFIGURED, cleanupWarning = warning)
+            try {
+                write(null)
+                var warning = cleanupLegacy()
+                try { store().deleteEntry(alias) } catch (_: Exception) { warning = true }
+                DataRepositoryStatus(DataRepositoryState.UNCONFIGURED, cleanupWarning = warning)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { fail("DATA_STORE") }
         }
     }
 

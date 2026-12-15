@@ -56,7 +56,7 @@ class DataRepositoryCredentialsDeviceTest {
             revoked = false
             assertEquals(DataRepositoryState.CONNECTED, instance().status().state)
             assertNull(old)
-            assertEquals(21L, instance().status().repositoryId)
+            assertEquals(21L, instance().status().repositoryId ?: -1L)
             assertEquals(oldToken, instance().withVerified(21L) { it.token })
             assertFalse(target.readText().contains(oldToken))
             assertFalse(target.readText().contains("example/data"))
@@ -69,9 +69,18 @@ class DataRepositoryCredentialsDeviceTest {
 
             actualId = 22L
             denied { instance().withVerified { fail("recreated repo reached sync") } }
-            assertEquals(22L, instance().connect("example/other", newToken).repositoryId)
+            assertEquals(22L, instance().connect("example/other", newToken).repositoryId ?: -1L)
             denied { instance().withVerified(21L) { fail("stale preview reached sync") } }
             assertEquals(newToken, instance().withVerified(22L) { it.token })
+
+            // Corrupted shared storage must not silently fall back to an old PAT.
+            old = LegacyDataCredential("example/data", 21L, oldToken)
+            target.writeText("corrupt synthetic record")
+            assertEquals(DataRepositoryState.RECONNECT, instance().status().state)
+            assertNotNull(old)
+            denied { instance().withVerified { fail("corrupted store reached sync") } }
+            assertEquals(22L, instance().connect("example/other", newToken).repositoryId ?: -1L)
+            assertNull(old)
 
             // Explicit disconnect must survive restart and must not revive old authorization.
             instance().disconnect()
