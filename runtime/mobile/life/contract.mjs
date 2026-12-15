@@ -211,6 +211,7 @@ export function applyCheckIn(state,input,epoch,batchId){
   shape(input,['event_id','task_id','day','revision','type'],['target_event_id']);
   const key=id(input.event_id),task=id(input.task_id),day=date(input.day),revision=rev(input.revision);
   if(!['complete','undo'].includes(input.type)||input.type==='complete'&&Object.hasOwn(input,'target_event_id'))invalid();
+  if(Object.hasOwn(input,'target_event_id'))id(input.target_event_id);
   const prior=state.events.find(e=>e.event_id===key);
   if(prior){
     if(prior.task_id!==task||prior.day!==day||prior.revision!==revision||prior.type!==input.type||
