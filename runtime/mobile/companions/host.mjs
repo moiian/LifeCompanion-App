@@ -70,6 +70,7 @@ export function createCompanionHandler({ctx,runtime,store,assets=new URL('./asse
       try {path=url.pathname.slice(base.length).split('/').filter(Boolean).map(decodeURIComponent);}
       catch {fail('COMPANION_INVALID_INPUT');}
       if(path.length===1&&path[0]==='activity'&&req.method==='GET')return send(res,200,await runtime.activity());
+      if(path.length===2&&path[0]==='reminders'&&path[1]==='reconcile'&&req.method==='POST')return send(res,200,await runtime.reconcileReminders());
       if(path[0]==='events' && req.method==='GET') {
         res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','Connection':'keep-alive','X-Accel-Buffering':'no'});
         res.write(': connected\n\n');
@@ -165,6 +166,11 @@ export function createCompanionHandler({ctx,runtime,store,assets=new URL('./asse
         return send(res,405,{error:'METHOD_NOT_ALLOWED'});
       }
       const id=path[0],profile=await store.getProfile(id);
+      if(req.method!=='GET'&&path[1]!=='cancel'&&path[1]!=='read') {
+        const space=await runtime.memorySpaces?.current?.(id).catch(()=>null);
+        if(space?.cloudRestore)fail('SYNC_RESTORE_RECOVERY_CONFLICT');
+        if(runtime.memoryManagement?.has(id))fail('COMPANION_MEMORY_MANAGEMENT_IN_PROGRESS');
+      }
       if(path.length===2&&['sticker-market','sticker-search'].includes(path[1])&&req.method==='POST') {
         const input=await body(req,4096),key=path[1]==='sticker-market'?'packId':'stickerId';
         if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==1||!Object.hasOwn(input,key))
@@ -204,8 +210,13 @@ export function createCompanionHandler({ctx,runtime,store,assets=new URL('./asse
           const ids=input.settings.stickerPackIds,known=new Set((runtime.stickerPacks?.()??[{id:'droy-default'}]).map(pack=>pack.id));
           if(!Array.isArray(ids)||ids.some(value=>!known.has(value)))fail('COMPANION_INVALID_INPUT');
         }
+        const previousModel=profile.model;
         const updated=await store.updateProfile(id,input);
         if(input.name!==undefined)await ctx.workspaceRegistry.get(updated.workspaceId)?.setTitle?.(input.name);
+        if(input.model!==undefined&&JSON.stringify(previousModel??null)!==JSON.stringify(updated.model??null)) {
+          runtime.learner?.invalidate?.(id);
+          await store.updateState(id,{learningRetry:null});
+        }
         if(input.settings?.memoryEnabled===false) {
           await runtime.invalidate(id,[],{all:true});
         }
@@ -281,7 +292,7 @@ export function createCompanionHandler({ctx,runtime,store,assets=new URL('./asse
       const online=path.some(part=>['sticker-market','sticker-search'].includes(part));
       const locale=resolveMobileLocale(ctx),raw=online&&error.name==='TimeoutError'?'COMPANION_STICKER_ONLINE_NETWORK':error.code;
       const code=typeof raw==='string'&&(/^(?:COMPANION_[A-Z_]+)$/.test(raw)
-        ||['DROY_STOPPING','INVALID_IMAGE','UNSUPPORTED_IMAGE_TYPE','IMAGE_TOO_LARGE','IMAGE_TOO_MANY_PIXELS','IMAGE_DIMENSION_TOO_LARGE'].includes(raw))?raw:'COMPANION_OPERATION_FAILED';
+        ||['DROY_STOPPING','SYNC_RESTORE_RECOVERY_CONFLICT','INVALID_IMAGE','UNSUPPORTED_IMAGE_TYPE','IMAGE_TOO_LARGE','IMAGE_TOO_MANY_PIXELS','IMAGE_DIMENSION_TOO_LARGE'].includes(raw))?raw:'COMPANION_OPERATION_FAILED';
       const copy=dialoguePrompts[locale];
       const generation=req.method==='POST'&&(path[1]==='messages'&&path.length===2||path[1]==='retry');
       const message=code==='COMPANION_MODEL_REQUIRED'?copy.missingModel
@@ -300,7 +311,7 @@ export function createCompanionHandler({ctx,runtime,store,assets=new URL('./asse
         :code==='COMPANION_NOTIFICATION_REMOVALS_PENDING'?copy.notificationRemovalsPending
         :generation?copy.generationFailed:copy.operationFailed;
       ctx.logger.warn('COMPANION_HTTP_FAILED: '+code);
-      return send(res,code==='COMPANION_OPERATION_FAILED'?500:['DROY_STOPPING','COMPANION_STICKER_ONLINE_NETWORK'].includes(code)?503:/NOT_FOUND/.test(code)?404:/CONFLICT|MANAGED|DRAFT_CLOSED/.test(code)?409:400,{
+      return send(res,code==='COMPANION_OPERATION_FAILED'?500:['DROY_STOPPING','COMPANION_STICKER_ONLINE_NETWORK'].includes(code)?503:/NOT_FOUND/.test(code)?404:/CONFLICT|MANAGED|DRAFT_CLOSED|IN_PROGRESS/.test(code)?409:400,{
         error:code,message});
     }
   };
@@ -318,6 +329,7 @@ export function installCompanions(ctx,bridge) {
       store=await CompanionStore.open({directory});
       const stickerLibrary=new StickerPackLibrary(join(directory,'sticker-packs'),{builtinCatalog:stickerCatalog});await stickerLibrary.open();
       runtime=new CompanionRuntime({ctx:scope,store,directory,stickerLibrary,options:{getClock:signal=>bridge.clock(signal),embed:createCompanionEmbedder(bridge),
+        reminders:(payload,signal)=>bridge.reminders(payload,signal),
         requestMemoryPurge:input=>bridge.companionMemory(input)},notify:async(value,signal)=>{
         const noticeSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(5000)]):undefined;
         if(value.operation==='companionRead'||value.operation==='companionRemove')return bridge.notify(value,noticeSignal);

@@ -57,6 +57,37 @@ function getLocal(db,companionId){
     messages:db.prepare('SELECT seq,data FROM messages WHERE companion_id=? ORDER BY seq').all(companionId),
     tombstones:db.prepare('SELECT message_id,client_id FROM message_tombstones WHERE companion_id=? ORDER BY message_id').all(companionId)};
 }
+function projectSnapshot(local,binding,companionId) {
+  const sequences=local.messages.map(row=>row.seq);
+  const rank=v=>{if(!cursor(v))fail('SYNC_CURSOR_INVALID');const n=Number(v.slice(4));let a=0,b=sequences.length;while(a<b){const mid=(a+b)>>1;if(sequences[mid]<=n)a=mid+1;else b=mid;}return 'seq:'+a;};
+  const state=pick(local.state,stateFields);
+  // A purge boundary in the binding is also a historical source exclusion.
+  const boundary=Math.max(Number((state.forgottenThrough??'seq:0').slice(4)),Number((binding?.sourceCaptureBoundary??'seq:0').slice(4)));
+  if(!Number.isSafeInteger(boundary)||boundary<0)fail('SYNC_CURSOR_INVALID');
+  state.forgottenThrough='seq:'+boundary;
+  const value={version:1,id:companionId,persona:portableProfile(local.profile),
+    messages:local.messages.map(row=>remapMessage(portableMessage(JSON.parse(row.data)),rank)),
+    learning:remapState(state,rank),tombstones:local.tombstones,memory:readCompanionMemorySnapshot(binding,{retained:true})};
+  validateSnapshot(value,companionId);
+  return value;
+}
+// Called only during native offline deletion, before source rows disappear.
+// Never persist the snapshot itself; the digest proves the exact portable
+// chat, learning, tombstones, persona and memory projection.
+export function captureArchiveFence(directory,companionId,binding) {
+  const db=dbFor({directory},true);
+  try {
+    db.exec('BEGIN;');
+    const local=getLocal(db,companionId);
+    if(!local || local.state.replyDraft || local.state.pendingMessageIds?.length || local.state.waitingUntil || local.state.pendingIntent)return null;
+    return hash(projectSnapshot(local,binding,companionId));
+  } finally {if(db.isTransaction)db.exec('ROLLBACK');db.close();}
+}
+function localProjection(runtime,companionId,binding,db) {
+  const local=getLocal(db,companionId);
+  if(!local)fail('SYNC_LOCAL_CHANGED');
+  return projectSnapshot(local,binding,companionId);
+}
 export async function captureCompanion(runtime,companionId){
   if(!validId(companionId))fail('SYNC_INVALID_ID');
   if(runtime.memoryManagement.has(companionId)||runtime.maintenance.active(companionId).length||!runtime.execution(companionId).quiescent)fail('SYNC_COMPANION_BUSY');
@@ -69,18 +100,7 @@ export async function captureCompanion(runtime,companionId){
       db.exec('BEGIN;');
       const local=getLocal(db,companionId);if(!local)return null;
       if(local.state.replyDraft||local.state.pendingMessageIds?.length||local.state.waitingUntil||local.state.pendingIntent)fail('SYNC_COMPANION_BUSY');
-      const sequences=local.messages.map(row=>row.seq);
-      const rank=v=>{if(!cursor(v))fail('SYNC_CURSOR_INVALID');const n=Number(v.slice(4));let a=0,b=sequences.length;while(a<b){const mid=(a+b)>>1;if(sequences[mid]<=n)a=mid+1;else b=mid;}return 'seq:'+a;};
-      const state=pick(local.state,stateFields);
-      // A purge boundary in the binding is also a historical source exclusion.
-      const boundary=Math.max(Number((state.forgottenThrough??'seq:0').slice(4)),Number((binding?.sourceCaptureBoundary??'seq:0').slice(4)));
-      if(!Number.isSafeInteger(boundary)||boundary<0)fail('SYNC_CURSOR_INVALID');
-      state.forgottenThrough='seq:'+boundary;
-      const value={version:1,id:companionId,persona:portableProfile(local.profile),
-        messages:local.messages.map(row=>remapMessage(portableMessage(JSON.parse(row.data)),rank)),
-        learning:remapState(state,rank),tombstones:local.tombstones,memory:readCompanionMemorySnapshot(binding)};
-      validateSnapshot(value,companionId);
-      return value;
+      return projectSnapshot(local,binding,companionId);
     }finally{if(db.isTransaction)db.exec('ROLLBACK');db.close();}
   }finally{runtime.memoryManagement.delete(companionId);}
 }
@@ -127,22 +147,55 @@ export function validateSnapshot(value,companionId){
   if(Buffer.byteLength(canonical(value)+'\n')>LIMIT)fail('SYNC_LIMIT');
   return value;
 }
-// Only a missing identity can be restored. Do not merge a persona into an
-// existing local identity, even if the names look identical.
-export async function restoreCompanion(runtime,value){
+// Inspect retained content without opening it for writes. Match all known
+// local memory revisions, suppression/forget sources and persona fields.
+export async function checkRetainedSnapshot(spaces,binding,value,{receipt,allowLegacy=false}={}) {
+  binding=await spaces.validateCloudRestoreSpace(binding.memorySpaceId,binding.revision);
+  const remoteHash=hash(value);
+  if(Object.hasOwn(binding,'archiveFence')) {
+    if(binding.archiveFence!==remoteHash)fail('SYNC_RESTORE_ARCHIVE_DIVERGED');
+  } else if(!allowLegacy||receipt?.remoteHash!==remoteHash||receipt?.localHash!==remoteHash)fail('SYNC_RESTORE_LEGACY_UNVERIFIED');
+  const archived=await spaces.persona(binding.memorySpaceId);
+  if(Object.entries(archived).some(([key,v])=>!Object.hasOwn(value.persona,key)||canonical(value.persona[key])!==canonical(v)))fail('SYNC_RESTORE_PERSONA_DIVERGED');
+  if(hash(readCompanionMemorySnapshot(binding,{retained:true}))!==hash(value.memory))fail('SYNC_RESTORE_MEMORY_DIVERGED');
+}
+// Only a missing identity can be restored. Never merge into an active profile.
+export async function restoreCompanion(runtime,value,{repositoryKey,receipt,allowLegacy=false,expectedSpace}={}){
   const companionId=value.id;validateSnapshot(value,companionId);
-  if(runtime.memoryManagement.has(companionId))fail('SYNC_COMPANION_BUSY');
+  if(runtime.memoryManagement.has(companionId)||runtime.maintenance.active(companionId).length)fail('SYNC_COMPANION_BUSY');
   runtime.memoryManagement.add(companionId);
-  let renamed=false;
+  let renamed=false,localHash,profileCommitted=false,activated=false;
   try{
     let db=dbFor(runtime);
     try{if(getLocal(db,companionId))fail('SYNC_LOCAL_CONFLICT');}finally{db.close();}
     const archived=value.persona,base=profileFromTemplate(archived.templateId,{id:companionId,now:archived.createdAt});
     // No saved provider credential, workspace, session, or automatic wake is restored.
     const profile={...base,...archived,settings:{...base.settings,...archived.settings,proactiveEnabled:false},model:null,workspaceId:null,chatSessionId:null};
-    const binding=await runtime.memorySpaces.ensureActiveSpace(companionId,{profile});
-    const store=await MemosMemoryStore.open({directory:binding.directory,companionId,memorySpaceId:binding.memorySpaceId,initialize:true});
-    try{await store.importSyncSnapshot(value.memory);}finally{await store.close();}
+    const remoteHash=hash(value);
+    if(!/^[a-f0-9]{64}$/u.test(repositoryKey??''))fail('SYNC_RESTORE_CONFIRM_REQUIRED');
+    const spaces=runtime.memorySpaces;
+    let binding=await spaces.current(companionId);
+    if((await spaces.list()).some(s=>s.companionId===companionId&&['purging','purged'].includes(s.state)))fail('SYNC_RESTORE_PURGE_FENCE');
+    if(binding) {
+      if(!expectedSpace||expectedSpace.memorySpaceId!==binding.memorySpaceId||expectedSpace.revision!==binding.revision)fail('SYNC_RESTORE_REFRESH');
+      if(!['active','retained'].includes(binding.state)||binding.restoreOperation||binding.sourceCaptureBoundary&&binding.sourceCaptureBoundary!=='seq:0')fail('SYNC_RESTORE_PURGE_FENCE');
+      if(binding.cloudRestore&&(binding.cloudRestore.remoteHash!==remoteHash||binding.cloudRestore.repositoryKey!==repositoryKey))fail('SYNC_RESTORE_PENDING_OTHER');
+      if(binding.state==='retained') {
+        await checkRetainedSnapshot(spaces,binding,value,{receipt,allowLegacy});
+      } else {
+        binding=await spaces.validateCloudRestoreSpace(binding.memorySpaceId,binding.revision);
+        const existing=hash(readCompanionMemorySnapshot(binding));
+        if(existing!==hash(readCompanionMemorySnapshot(null))&&existing!==hash(value.memory))fail('SYNC_RESTORE_MEMORY_DIVERGED');
+      }
+    } else {
+      if(expectedSpace)fail('SYNC_RESTORE_REFRESH');
+      binding=await spaces.ensureActiveSpace(companionId,{profile});
+    }
+    binding=await spaces.beginCloudRestore(binding.memorySpaceId,{expectedRevision:binding.revision,remoteHash,repositoryKey});
+    if(binding.state==='active') {
+      const store=await MemosMemoryStore.open({directory:binding.directory,companionId,memorySpaceId:binding.memorySpaceId,initialize:true});
+      try{await store.importSyncSnapshot(value.memory);}finally{await store.close();}
+    }
     db=dbFor(runtime);
     try{
       db.exec('BEGIN IMMEDIATE;');
@@ -171,14 +224,55 @@ export async function restoreCompanion(runtime,value){
       for(const t of value.tombstones)db.prepare('INSERT INTO message_tombstones VALUES(?,?,?)').run(companionId,t.message_id,t.client_id);
       db.prepare('INSERT INTO read_positions VALUES(?,?)').run(companionId,sequences.at(-1)??0);
       db.prepare('INSERT INTO companion_state VALUES(?,?)').run(companionId,JSON.stringify({...remapState(value.learning,map),pendingMessageIds:[],chatNeedsReset:true}));
-      db.exec('COMMIT;');
+      // Record the exact local projection (including any name adjustment) before
+      // the product-store commit; startup can finish without fetching the cloud.
+      localHash=hash(localProjection(runtime,companionId,binding,db));
+      await spaces.setCloudRestoreHash(binding.memorySpaceId,{remoteHash,repositoryKey,localHash});
+      db.exec('COMMIT;'); profileCommitted=true;
     }finally{if(db.isTransaction)db.exec('ROLLBACK');db.close();}
-  }finally{runtime.memoryManagement.delete(companionId);}
+    await spaces.finishCloudRestore(binding.memorySpaceId,{remoteHash,repositoryKey,localHash}); activated=true;
+  }finally{if(!profileCommitted||activated)runtime.memoryManagement.delete(companionId);}
   // Native runtime creates a new chat/work workspace, no historical DSH
   // execution event is replayed. Visible history and learning remain intact.
   let restartRequired=false;
   try{await runtime.prepareWorkspace(companionId);await runtime.startInstance(companionId);}
   catch{restartRequired=true;}
   runtime.emit(null,'profile');
-  return {renamed,restartRequired};
+  return {renamed,restartRequired,localHash};
+}
+
+// C: invoke immediately after memorySpaces.open, before native management
+// recovery, prepareWorkspace or startInstance. No remote request or inference.
+export async function recoverCloudRestores(runtime,{resumeRuntime=false}={}) {
+  const results=[];
+  for(const meta of await runtime.memorySpaces.list()) {
+    if(!meta.cloudRestorePending)continue;
+    const binding=await runtime.memorySpaces.get(meta.memorySpaceId),pending=binding.cloudRestore,id=binding.companionId;
+    if(runtime.maintenance.active(id).length)continue;
+    runtime.memoryManagement.add(id);
+    let committed=false,completed=false;
+    try {
+      const db=dbFor(runtime,true);
+      try {
+        db.exec('BEGIN;');
+        const local=getLocal(db,id);
+        if(!local)continue; // no profile commit: user may retry identical snapshot
+        committed=true;
+        await runtime.memorySpaces.validateCloudRestoreSpace(binding.memorySpaceId,binding.revision);
+        if(!pending.localHash||hash(projectSnapshot(local,binding,id))!==pending.localHash)fail('SYNC_RESTORE_RECOVERY_CONFLICT');
+      }finally{if(db.isTransaction)db.exec('ROLLBACK');db.close();}
+      await runtime.memorySpaces.finishCloudRestore(binding.memorySpaceId,pending); completed=true;
+      results.push({id,status:'completed'});
+    }catch(error){
+      // Keep this identity fenced on an uncertain/corrupt commit. Other
+      // companions remain usable. Initialization must skip the locked ID.
+      committed=true;
+      results.push({id,status:'blocked',code:'SYNC_RESTORE_RECOVERY_CONFLICT'});
+    }finally{if(!committed||completed)runtime.memoryManagement.delete(id);}
+    if(completed&&resumeRuntime&&runtime.started){
+      try{await runtime.prepareWorkspace(id);await runtime.startInstance(id);runtime.emit(null,'profile');}
+      catch{results.push({id,status:'restart-required'});}
+    }
+  }
+  return results;
 }

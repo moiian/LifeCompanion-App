@@ -113,7 +113,11 @@ final class ProductBridge extends NanoHTTPD {
                 policy.bindScope(admitted);
             }
             if (session.getUri().equals("/clock")) return ok(new JSONObject()
-                .put("now", System.currentTimeMillis()).put("timeZone", deviceTimeZone()));
+                .put("now", System.currentTimeMillis())
+                .put("elapsedRealtime", SystemClock.elapsedRealtime())
+                .put("bootCount", ReminderScheduler.currentBootCount(context))
+                .put("timeZone", deviceTimeZone()));
+            if (session.getUri().equals("/reminders")) return ok(ReminderScheduler.handleBridgeRequest(context, request));
             if (session.getUri().equals("/setup")) return ok(setupRequest(request));
             if (session.getUri().equals("/memory") || session.getUri().equals("/history"))
                 return memoryRequest(session.getUri(), request);

@@ -120,6 +120,7 @@ public final class NativeCompanionMemoryPurge {
             requireIdentity(result, journal.getString("operationId"), journal.getString("memorySpaceId"));
             if (!result.optBoolean("completed") || !journal.getString("companionId").equals(result.optString("companionId")))
                 throw new IOException("COMPANION_MEMORY_PURGE_INCOMPLETE");
+            try { ReminderScheduler.cancelCompanion(context, journal.getString("companionId")); } catch (Exception ignored) {}
             journal.put("phase", "complete"); journal.remove("error"); save(context, journal);
             finish(context, journal); completed = true;
         } catch (Exception error) {

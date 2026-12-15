@@ -1,7 +1,8 @@
-import { createContextTrace, installPlannerAdmission, historyBudget, smallWindowControls, requestStats, hardPressure, chatReplyReceipt, replyImageIds ,textEstimate,plannerContextText,compactionErrorCode,replyVisualCapability} from './context-pressure.mjs';
+import { createContextTrace, installPlannerAdmission, historyBudget, smallWindowControls, summaryReasoningEffort, requestStats, hardPressure, chatReplyReceipt, replyImageIds ,textEstimate,plannerContextText,compactionErrorCode,replyVisualCapability} from './context-pressure.mjs';
 import { companionReplyText, parseReplyBubbles } from './reply-text.mjs';
 import { inputBatchDelay } from './input-timing.mjs';
 import { buildProactiveContext,proactiveDecisionPrompt,parseProactiveDecision,proactiveNextCheckAt } from './proactive-policy.mjs';
+import { CompanionReminders, parseExplicitReminder, formatReminderConfirmation, formatReminderBody, formatMissedReminderBody } from './reminders.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -28,15 +29,47 @@ import { assertUserCreate } from '../task-ownership.mjs';
 import { MOBILE_PROMPT_SECTION, COMPANION_PROMPT_SECTION } from '../prompt.mjs';
 
 export const COMPANION_TOOLS = new Set(['web_search','web_fetch','companion_reply','companion_wait',
-  'companion_quiet','companion_work','companion_recall','companion_remember','companion_forget','companion_attachment','companion_life_requirements',
+  'companion_quiet','companion_work','companion_recall','companion_remember','companion_forget','companion_attachment',
+  'companion_life_requirements','companion_life_query','companion_reminder_set','companion_reminder_cancel','companion_reminder_list',
   'companion_stickers','companion_emoji','companion_sticker_search','companion_sticker_download']);
 const LIFE_CHECK_IN_TOOLS=new Set(['companion_reply','companion_quiet','companion_recall','companion_stickers','companion_emoji']);
-const CHAT_ONLY_TOOLS=new Set(['companion_wait','companion_quiet','companion_work','companion_stickers','companion_emoji','companion_life_requirements',
+const CHAT_ONLY_TOOLS=new Set(['companion_wait','companion_quiet','companion_work','companion_stickers','companion_emoji',
+  'companion_life_requirements','companion_life_query','companion_reminder_set','companion_reminder_cancel','companion_reminder_list',
   'companion_sticker_search','companion_sticker_download']);
 const legacyStepError=error=>error?.name==='SessionPersistenceCorruptionError'
   &&error.cause?.name==='SessionFormatError'
   &&error.cause.message==='system/message does not match an open turn and step';
 const executionObservers=['cancel','markRead','syncReadNotifications','deliverNotifications'];
+function explicitUserPrompt(record) {
+  if(!record||record.role!=='user'||record.contextExcluded)return false;
+  if(record.attachments?.length||record.voice)return true;
+  const text=String(record.text??record.transcript??'').trim();
+  if(!text)return false;
+  if(/[?？]/u.test(text))return true;
+  if(/(?:吗|么|呢|什么|怎么|怎样|为什么|为何|多少|几个|哪里|哪儿|哪个|谁|能否|能不能|可以吗|好不好|行不行|是不是|有没有|帮我|帮忙|告诉我|解释一下|查一下|看看|提醒我)/u.test(text))return true;
+  if(/^(?:请|麻烦)/u.test(text))return true;
+  if(/\b(?:what|how|why|when|where|who|which|can you|could you|would you|will you|do you|did you|is it|are you|tell me|help me|explain|please|show me|check|remind me)\b/iu.test(text))return true;
+  return false;
+}
+function plannerEmittedSilentText(agent, turn) {
+  const events=agent?.session?.snapshotEvents?.();
+  if(!Array.isArray(events)||!events.length)return false;
+  let lastAssistant=null;
+  for(let i=events.length-1;i>=0;i--) {
+    const ev=events[i];
+    if(turn!==undefined&&ev.data?.turn!==undefined&&ev.data.turn!==turn) {
+      if(ev.type==='turn/start'||ev.type==='turn/end')break;
+      continue;
+    }
+    if(ev.type==='assistant/message'){lastAssistant=ev;break;}
+  }
+  if(!lastAssistant)return false;
+  const msg=agent.session.deriveEventMessage?.(lastAssistant)??lastAssistant.data?.message??lastAssistant.data;
+  const content=Array.isArray(msg?.content)?msg.content:[];
+  const hasToolCall=content.some(b=>b?.type==='tool-call');
+  const hasText=content.some(b=>b?.type==='text'&&typeof b.text==='string'&&b.text.trim().length>0);
+  return hasText&&!hasToolCall;
+}
 function replyParameters(parameters,locale) {
   const descriptions=replyToolDescriptions(locale),result=structuredClone(parameters);
   for(const [key,schema] of Object.entries(result))if(descriptions[key])schema.description=descriptions[key];
@@ -71,12 +104,26 @@ export class CompanionRuntime {
     this.memoryManagement=new Set();
     this.notificationDeliveries=new Map();
     this.workspaceStarts=new Map();this.instanceStarts=new Map();
-    this.contextSources=new Map();this.learningSignals=new Map();this.turnMemories=new Map();this.turnProfiles=new Map();this.plannerRevisions=new WeakMap();
+    this.contextSources=new Map();this.learningSignals=new Map();this.learningRoutes=new Map();this.learningPending=new Set();this.turnMemories=new Map();this.turnProfiles=new Map();this.plannerRevisions=new WeakMap();
+    this.reminderTimer=null;
     this.contextTrace=createContextTrace();
-    this.learner=new CompanionLearning({store,memoryFor:id=>this.memory(id),generate:(profile,system,input,options)=>this.generate(profile,system,input,{...options,kind:options?.kind??'memory-learning'}),
+    this.learner=new CompanionLearning({store,memoryFor:id=>this.memory(id),
+      generate:(profile,system,input,options)=>this.generate(profile,system,input,{...options,kind:options?.kind??'memory-learning'}),
       getProfile:id=>this.profileForUse(id,{requireModel:false}),
+      getLearningWindow:async(profile,signal)=>{
+        try {
+          const resolved=profile?.model?profile:await this.profileForUse(profile?.id,{requireModel:false});
+          const model=resolved?.model;
+          if(!model||typeof this.ctx.llm?.resolveModelInfo!=='function')return 16384;
+          const info=await this.ctx.llm.resolveModelInfo(model.provider,model.model,signal);
+          return info?.context?.contextWindow??16384;
+        } catch { return 16384; }
+      },
       getLocale:()=>this.locale(),getStickers:()=>this.catalog(),options:{learningUserMessages:this.options.learningMessages,factLearningUserMessages:this.options.factLearningMessages??1}});
     this.maintenance=installCompanionMaintenance(this);
+  }
+  traceLifeCheckIn({stage,reason,count}={}) {
+    this.contextTrace.emit('life-check-in',undefined,{lifeStage:stage,lifeReason:reason,lifeCount:count});
   }
   locale() { return resolveMobileLocale(this.ctx); }
   copy() { return dialoguePrompts[this.locale()]; }
@@ -107,6 +154,29 @@ export class CompanionRuntime {
   }
   activityChanged() { for(const listener of this.activityListeners)listener(this.activity()); }
   subscribeActivity(listener) { this.activityListeners.add(listener);return ()=>this.activityListeners.delete(listener); }
+  hasBusyForegroundChat() {
+    for(const [otherId,live] of this.states??[]) {
+      if(live.pending?.length||live.dispatching||live.chatOperations?.size||live.phase==='thinking'||live.phase==='typing')return true;
+      const agent=this.live?.get(otherId);
+      if(agent&&agent.status==='running')return true;
+    }
+    return false;
+  }
+  scheduleIdleEdges(id) {
+    if(this.closed)return;
+    queueMicrotask(()=>{
+      if(this.closed)return;
+      this.lifeCheckIn?.onRuntimeIdle?.();
+      if(!this.learningPending?.size||this.hasBusyForegroundChat())return;
+      const targetId=id&&this.learningPending.has(id)?id:this.learningPending.values().next().value;
+      if(!targetId)return;
+      const state=this.state(targetId);
+      if(state.learningPromise||state.stopPending||state.chatCancelRequested||!this.chatExecution(targetId).quiescent)return;
+      const task=this.learn(targetId);this.background.add(task);
+      task.catch(error=>{if(!this.closed)this.ctx.logger.warn('COMPANION_LEARNING_FAILED: '+(error.code||error.message));})
+        .finally(()=>this.background.delete(task));
+    });
+  }
   observeWorkIdle(id,agent) {
     const state=this.state(id);
     if(state.workIdleObservers.has(agent))return;
@@ -115,7 +185,7 @@ export class CompanionRuntime {
     const pending=Promise.resolve().then(async()=>{
       try {await agent.whenIdle();}
       catch(error) {state.stopUnconfirmed=true;this.ctx.logger.warn('COMPANION_STOP_UNCONFIRMED: '+(error.code||error.name));}
-      finally {state.workIdleObservers.delete(agent);finish();if(!this.closed)this.emit(id,'status');}
+      finally {state.workIdleObservers.delete(agent);finish();if(!this.closed){this.emit(id,'status');this.scheduleIdleEdges(id);}}
     });
     state.workIdleObservers.set(agent,pending);this.background.add(pending);
     pending.finally(()=>this.background.delete(pending));
@@ -137,7 +207,7 @@ export class CompanionRuntime {
     return ()=>{
       state.chatOperations.delete(operation);
       settled();
-      if(!this.closed&&this.chatExecution(id).quiescent)this.emit(id,'status');
+      if(!this.closed&&this.chatExecution(id).quiescent){this.emit(id,'status');this.scheduleIdleEdges(id);}
     };
   }
   observeChatIdle(id,agent) {
@@ -175,6 +245,11 @@ export class CompanionRuntime {
   isRestrictedSession(id) { return this.isRestrictedAgent(this.restrictedAgents.get(String(id))); }
   async initialize() {
     this.memorySpaces=await CompanionMemorySpaces.open({directory:this.directory});
+    this.reminders=CompanionReminders.open({directory:this.directory});
+    if((await this.memorySpaces.list()).some(meta=>meta.cloudRestorePending)) {
+      const {recoverCloudRestores}=await import('../memory-sync/snapshot.mjs');
+      await recoverCloudRestores(this);
+    }
     await this.recoverMemoryManagement();
     const profiles=await this.store.profiles(),managed=new Set(profiles.map(profile=>profile.workspaceId).filter(Boolean));
     if(!this.ctx.workspaceRegistry.list().some(workspace=>!managed.has(workspace.id))) {
@@ -186,6 +261,7 @@ export class CompanionRuntime {
       else if(created)await workspace.setTitle(title);
     }
     for (const profile of profiles) {
+      if(this.memoryManagement.has(profile.id))continue;
       if(profile.workspaceId||!profile.id.startsWith('companion-'))await this.prepareWorkspace(profile.id);
       for (const owner of await this.store.listSessions(profile.id)) this.owners.set(owner.sessionId,owner);
     }
@@ -226,6 +302,8 @@ export class CompanionRuntime {
   async start() {
     if(this.started||this.closed)return;this.started=true;
     for(const profile of await this.store.profiles())if(!this.memoryManagement.has(profile.id))await this.startInstance(profile.id);
+    await this.reconcileReminders().catch(error=>{if(!this.closed)this.ctx.logger.warn('COMPANION_REMINDER_RECONCILE_FAILED: '+(error.code||error.name));});
+    this.armReminderTimer();
   }
   prepareWorkspace(id) {
     if(this.workspaceStarts.has(id))return this.workspaceStarts.get(id);
@@ -369,8 +447,38 @@ export class CompanionRuntime {
     const info=await this.ctx.llm.resolveModelInfo(model.provider,model.model,signal);
     return historyBudget(info?.context?.contextWindow,model.maxTokens??info?.defaultMaxTokens??2048);
   }
-  prepareCompanionCall(model,signal,kind,summaryAttempt=0) {
-    return this.ctx.llm.prepareCall(model,signal,(controls,info)=>smallWindowControls(controls,info,kind,summaryAttempt));
+  prepareCompanionCall(model,signal,kind,summaryAttempt=0,learningMaxTokens) {
+    return this.ctx.llm.prepareCall(model,signal,(controls,info)=>{
+      const adjusted=smallWindowControls(controls,info,kind,summaryAttempt);
+      if(kind==='memory-learning') {
+        const window=info?.context?.contextWindow;
+        const cap=Number.isSafeInteger(learningMaxTokens)&&learningMaxTokens>0
+          ?(Number.isSafeInteger(window)&&window>0?Math.min(learningMaxTokens,Math.floor(window/4)):learningMaxTokens)
+          :undefined;
+        const reasoning=summaryReasoningEffort(info);
+        const next={...adjusted};
+        if(cap!==undefined)next.maxTokens=Math.min(next.maxTokens??cap,cap);
+        if(reasoning)next.reasoningEffort=reasoning;
+        return next;
+      }
+      return adjusted;
+    });
+  }
+  preemptBackgroundLearning(targetModel) {
+    const waiting=[];
+    for(const [otherId,controller] of [...this.learningSignals]) {
+      const route=this.learningRoutes.get(otherId);
+      const sameBackend=!targetModel?.provider||!route?.provider||route.provider===targetModel.provider;
+      if(!sameBackend)continue;
+      if(!controller.signal.aborted) {
+        this.learningPending.add(otherId);
+        controller.abort('foreground_chat');
+        this.contextTrace.emit('learning-yield',otherId,{kind:'memory-learning',finish:'yielded'});
+      }
+      const pending=this.states.get(otherId)?.learningPromise;
+      if(pending)waiting.push(pending.catch(()=>{}));
+    }
+    return waiting.length?Promise.allSettled(waiting):Promise.resolve();
   }
   async context(id,owner,signal=this.lifetime.signal,historyLimit,{hard=false}={}) {
     const profile = await this.store.getProfile(id),budget=await this.contextBudget(id,signal);
@@ -409,14 +517,14 @@ export class CompanionRuntime {
     }
     return result;
   }
-  async generate(profile,system,input,{signal,onDelta,messages,preparedCall,onTruncated,kind='unknown',summaryAttempt=0,traceMeta,sessionId=profile.chatSessionId ?? 'companion:'+profile.id} = {}) {
+  async generate(profile,system,input,{signal,onDelta,messages,preparedCall,onTruncated,kind='unknown',summaryAttempt=0,learningScope,learningMaxTokens,learningStage,traceMeta,sessionId=profile.chatSessionId ?? 'companion:'+profile.id} = {}) {
     signal=signal?AbortSignal.any([signal,this.lifetime.signal]):this.lifetime.signal;
     signal.throwIfAborted();
     const model=preparedCall?.config??(await this.profileForUse(profile.id)).model;
     signal.throwIfAborted();
     // Resolve once per model request. Later global/profile edits apply to the
     // next request, while this prepared stream keeps its selected route.
-    const prepared = preparedCall ?? await this.prepareCompanionCall(model,signal,kind,summaryAttempt);
+    const prepared = preparedCall ?? await this.prepareCompanionCall(model,signal,kind,summaryAttempt,learningMaxTokens);
     const history=messages?.map(item=>item.role==='assistant'
       ?createAssistantMessage({content:item.content,source:{provider:model.provider,model:model.model}})
       :createUserMessage({content:item.content,source:{kind:'user'}}));
@@ -424,7 +532,8 @@ export class CompanionRuntime {
     const request={...prepared.config,system,messages:history??[message(typeof input==='string'?input:JSON.stringify(input))],sessionId,signal};
     const window=prepared.context?.contextWindow;
     const stats=requestStats(request,this.ctx.llm.imageRequestPricing?.(request.provider,request.model)),trace=this.contextTrace;
-    const stream=trace.stream(kind,request,{...stats,window,...traceMeta},async function*(){
+    const learningMeta={...(learningScope?{learningScope}:{}),...(learningStage?{learningStage}:{}),...(learningMaxTokens?{learningBudget:learningMaxTokens}:{})};
+    const stream=trace.stream(kind,request,{...stats,window,...learningMeta,...traceMeta},async function*(){
       if(hardPressure(window,request.maxTokens,stats.estimatedInput)){
         yield {type:'finish',reason:{kind:'error',failure:{code:'CONTEXT_WINDOW_EXCEEDED',message:'Context admission exceeded'}}};return;
       }
@@ -572,7 +681,8 @@ export class CompanionRuntime {
       const descriptions={companion_reply:'replyDescription',companion_wait:'waitDescription',companion_quiet:'stopDescription',
         companion_work:'workDescription',companion_recall:'recallDescription',companion_remember:'rememberDescription',companion_forget:'forgetDescription',
         companion_attachment:'attachmentDescription',companion_stickers:'stickersDescription',companion_emoji:'emojiDescription',
-        companion_life_requirements:'lifeRequirementsDescription',
+        companion_life_requirements:'lifeRequirementsDescription',companion_life_query:'lifeQueryDescription',
+        companion_reminder_set:'reminderSetDescription',companion_reminder_cancel:'reminderCancelDescription',companion_reminder_list:'reminderListDescription',
         companion_sticker_search:'stickerSearchDescription',companion_sticker_download:'stickerDownloadDescription',
         web_search:'searchDescription',web_fetch:'fetchDescription'};
       assembly.tools = assembly.tools.filter(tool=>availableTools.includes(tool.name)).map(tool=>({...tool,
@@ -618,7 +728,7 @@ export class CompanionRuntime {
         if(state.proactiveIntent?.lifeBatchId&&!this.lifeCheckIn?.validBatch(owner.companionId,state.proactiveIntent.lifeBatchId)){
           exec.concludeTurn?.();return {superseded:true,reason:'life_check_in_invalid'};
         }
-        if(owner.kind==='chat'&&['companion_reply','companion_emoji','companion_quiet','companion_work','companion_sticker_download','companion_life_requirements'].includes(name)) {
+        if(owner.kind==='chat'&&['companion_reply','companion_emoji','companion_quiet','companion_work','companion_sticker_download','companion_life_requirements','companion_reminder_set','companion_reminder_cancel'].includes(name)) {
           if(state.pending.length||state.dispatching) {
             exec.concludeTurn?.();return {superseded:true,reason:'new_messages_pending'};
           }
@@ -707,16 +817,83 @@ export class CompanionRuntime {
     });
     register('companion_life_requirements','lifeRequirementsDescription',{
       sourceMessageId:{type:'string',required:true},sample:{type:'boolean',required:true},
+      expectedRevision:{type:'integer',required:true},
       goals:{type:'array',required:true,items:{type:'object',additionalProperties:false,properties:{
         id:{type:'string',required:true},title:{type:'string',required:true},details:{type:'string',required:true}}}},
+      cancelGoalIds:{type:'array',required:true,items:{type:'string'}},
       constraints:{type:'array',required:true,items:{type:'string'}},
+      removeConstraints:{type:'array',required:true,items:{type:'string'}},
     },async(args,exec)=>{
       if(owner.kind!=='chat'||!this.lifeCheckIn)fail('LIFE_NOT_READY');
-      const state=this.state(owner.companionId);
-      if(state.proactiveIntent||state.pending.length||state.dispatching)fail('LIFE_SOURCE_REQUIRED');
+      const state=this.state(owner.companionId),planned=this.plannerRevisions.get(agent);
+      const current=()=>!exec.signal?.aborted&&!state.stopPending&&!state.chatCancelRequested&&!state.proactiveIntent
+        &&!state.pending.length&&!state.dispatching&&(planned===undefined||planned===state.revision);
+      if(!current())fail('LIFE_SOURCE_REQUIRED');
+      const doc=await this.lifeCheckIn.stageRequirements(owner.companionId,args,state.inFlightIds??[],current);
+      return {draftSaved:true,revision:doc.revision,goalCount:doc.goals.length,requiresUserUpload:true};
+    });
+    register('companion_life_query','lifeQueryDescription',{
+      section:{type:'string',required:true,enum:['requirements','plan','today','history']},
+      limit:{type:'integer'},offset:{type:'integer'},
+    },async(args,exec)=>{
+      if(owner.kind!=='chat'||!this.lifeCheckIn)fail('LIFE_NOT_READY');
       exec.signal?.throwIfAborted();
-      const doc=await this.lifeCheckIn.stageRequirements(owner.companionId,args,state.inFlightIds??[]);
-      return {draftSaved:true,goalCount:doc.goals.length,requiresUserUpload:true};
+      return this.lifeCheckIn.query(args);
+    });
+    register('companion_reminder_set','reminderSetDescription',{
+      sourceMessageId:{type:'string',required:true},
+      topic:{type:'string',required:true},
+      delaySeconds:{type:'number'},
+      dueAtIso:{type:'string'},
+      reminderId:{type:'string'},
+    },async(args,exec)=>{
+      if(owner.kind!=='chat'||!this.reminders)fail('COMPANION_TOOL_NOT_ALLOWED');
+      const state=this.state(owner.companionId);
+      if(state.proactiveIntent||state.pending.length||state.dispatching)fail('COMPANION_REPLY_SUPERSEDED');
+      if(!(state.inFlightIds??[]).includes(args.sourceMessageId))fail('COMPANION_REMINDER_SOURCE_REQUIRED');
+      const source=await this.store.getMessage(owner.companionId,args.sourceMessageId);
+      if(!source||source.role!=='user'||source.contextExcluded)fail('COMPANION_REMINDER_SOURCE_REQUIRED');
+      exec.signal?.throwIfAborted();
+      const clockRaw=await this.rawClock(exec.signal);
+      const nowMs=clockRaw.now;
+      const sourceCreated=Date.parse(source.createdAt??'');
+      const requestedAtUtc=Number.isFinite(sourceCreated)?sourceCreated:nowMs;
+      let dueAtUtc;
+      if(args.delaySeconds!==undefined) {
+        if(!Number.isFinite(args.delaySeconds)||args.delaySeconds<5||args.delaySeconds>86400)fail('COMPANION_INVALID_WAIT');
+        dueAtUtc=requestedAtUtc+Math.round(args.delaySeconds*1000);
+      } else if(typeof args.dueAtIso==='string'&&args.dueAtIso.trim()) {
+        if(!/(?:Z|[+-]\d{2}:\d{2})$/u.test(args.dueAtIso.trim()))fail('COMPANION_INVALID_INPUT');
+        dueAtUtc=Date.parse(args.dueAtIso.trim());
+        if(!Number.isFinite(dueAtUtc)||dueAtUtc<nowMs-60000||dueAtUtc>nowMs+86400000)fail('COMPANION_INVALID_WAIT');
+      } else fail('COMPANION_INVALID_INPUT');
+      const topic=String(args.topic??'').trim();
+      if(!topic||[...topic].length>120)fail('COMPANION_INVALID_INPUT');
+      const profile=await this.profileForUse(owner.companionId,{requireModel:false});
+      const remainingMs=dueAtUtc-nowMs;
+      const elapsedDue=Number.isSafeInteger(clockRaw.elapsedRealtime)?clockRaw.elapsedRealtime+remainingMs:null;
+      const created=await this.createAndArmReminder(owner.companionId,profile,{
+        reminderId:args.reminderId,sourceMessageId:args.sourceMessageId,requestedAtUtc,dueAtUtc,
+        elapsedDue,bootCount:clockRaw.bootCount,topic,mode:'explicit_contextual',signal:exec.signal,
+      });
+      return {scheduled:true,reminderId:created.reminderId,topic:created.topic,dueAtIso:new Date(created.dueAtUtc).toISOString(),
+        alreadyDue:created.dueAtUtc<=nowMs,exactAllowed:created.exactAllowed,alarmMode:created.alarmMode};
+    });
+    register('companion_reminder_cancel','reminderCancelDescription',{
+      reminderId:{type:'string'},
+    },async(args,exec)=>{
+      if(owner.kind!=='chat'||!this.reminders)fail('COMPANION_TOOL_NOT_ALLOWED');
+      exec.signal?.throwIfAborted();
+      const cancelled=await this.cancelReminders(owner.companionId,{reminderId:args.reminderId,reason:'cancelled',signal:exec.signal});
+      return {cancelledCount:cancelled.length,reminderIds:cancelled.map(item=>item.reminderId)};
+    });
+    register('companion_reminder_list','reminderListDescription',{},async(_args,exec)=>{
+      if(owner.kind!=='chat'||!this.reminders)fail('COMPANION_TOOL_NOT_ALLOWED');
+      exec.signal?.throwIfAborted();
+      const items=this.reminders.list(owner.companionId,{activeOnly:true}).map(item=>({
+        reminderId:item.reminderId,topic:item.topic,dueAtIso:new Date(item.dueAtUtc).toISOString(),state:item.state,
+      }));
+      return {items};
     });
     register('companion_work','workDescription',{title:{type:'string',required:true},goal:{type:'string',required:true},taskId:{type:'string'}},args=>{
       if (owner.kind === 'work') fail('COMPANION_NESTED_WORK');
@@ -775,6 +952,32 @@ export class CompanionRuntime {
       return this.store.getMessage(id,saved.id);
     }
     if(existing?.status==='sent'||state.admitted.has(saved.id))return saved;
+    const parsedReminder=!existing&&!attachments.length&&!voice&&!stickerId&&!replyTo&&!state.pending.length&&!state.dispatching&&this.reminders
+      ?parseExplicitReminder(saved.text):null;
+    if(parsedReminder) {
+      const clockRaw=await this.rawClock(this.lifetime.signal);
+      const createdMs=Date.parse(saved.createdAt??'');
+      const requestedAtUtc=this.options.getClock?clockRaw.now:(Number.isFinite(createdMs)?createdMs:clockRaw.now);
+      const dueAtUtc=requestedAtUtc+parsedReminder.delaySeconds*1000;
+      const elapsedDue=Number.isSafeInteger(clockRaw.elapsedRealtime)?clockRaw.elapsedRealtime+parsedReminder.delaySeconds*1000:null;
+      const record=await this.createAndArmReminder(id,profile,{
+        sourceMessageId:saved.id,requestedAtUtc,dueAtUtc,elapsedDue,bootCount:clockRaw.bootCount,
+        topic:parsedReminder.topic,mode:'explicit_simple',signal:this.lifetime.signal,
+      });
+      const confirmText=formatReminderConfirmation({
+        delaySeconds:parsedReminder.delaySeconds,topic:record.topic,alarmMode:record.alarmMode,locale:this.locale(),
+      });
+      const confirmMsg=await this.store.appendMessage(id,{
+        id:record.confirmationMessageId??randomUUID(),role:'assistant',type:'text',text:confirmText,
+        replyTo:saved.id,contextSourceIds:[saved.id],status:'sent',
+      });
+      this.reminders.updateAlarmMeta(record.reminderId,{confirmationMessageId:confirmMsg.id});
+      await this.store.completeInputs(id,[saved.id]);
+      await this.store.updateState(id,{lastUserAt:saved.createdAt??new Date().toISOString(),proactiveUnansweredCount:0});
+      state.lastReplyAt=Date.now();
+      this.emit(id);
+      return this.store.getMessage(id,saved.id);
+    }
     state.admitted.add(saved.id);
     try{await this.enqueue(id,saved);}catch(error){state.admitted.delete(saved.id);throw error;}
     return saved;
@@ -788,6 +991,8 @@ export class CompanionRuntime {
     if(state.stopPending)fail('COMPANION_CANCELLED');
     delete state.error;
     state.chatCancelRequested=false;state.chatWaitScheduled=false;state.chatRecoveryScheduled=false;
+    const profile=await this.profileForUse(id,{requireModel:false}).catch(()=>null);
+    if(this.learningSignals.size)this.preemptBackgroundLearning(profile?.model);
     this.contextTrace.emit('enqueue',id,{pending:state.pending.length+1});
     state.revision++; state.pending.push(saved); state.replyAbort?.abort();
     clearTimeout(state.timer); clearTimeout(state.waitTimer);
@@ -854,6 +1059,9 @@ export class CompanionRuntime {
     const state=this.state(id),pending=await this.startup(id,'activePending',()=>this.activePending(id,state.pending.splice(0).map(item=>item.id)));
     if(cancelRevision!==state.chatCancelRevision)return;
     if (!pending.length || this.closed) {if(!this.closed){state.phase='idle';this.emit(id,'status');}return;}
+    const targetProfile=await this.profileForUse(id,{requireModel:false}).catch(()=>null);
+    if(this.learningSignals.size)await this.preemptBackgroundLearning(targetProfile?.model);
+    if(this.closed||cancelRevision!==state.chatCancelRevision)return;
     let agent;
     // Pending inputs are already durable. Do not leave an unscheduled
     // in-memory batch blocking chat quiescence after startup fails.
@@ -865,9 +1073,12 @@ export class CompanionRuntime {
     if(this.closed||cancelRevision!==state.chatCancelRevision)return;
     const content=pending.filter(item=>item.role==='user').map(item=>({id:item.id,text:item.text,type:item.type,voice:item.voice,attachments:item.attachments,replyTo:item.replyTo,...stickerContext(item,this.locale(),this.catalog())}));
     const taskResults=pending.filter(item=>item.role==='assistant'&&item.type==='task').map(item=>({taskId:item.id,...item.task}));
+    const recoveryHint=state.recoveryHintPending?this.copy().unansweredRecoveryHint:undefined;
+    state.recoveryHintPending=false;
     const input=createUserMessage({source:{kind:'user'},content:[
       {type:'text',text:JSON.stringify({userMessages:content.map(item=>({...item,attachments:item.attachments?.map(upload=>({id:upload.id,name:upload.name,mediaType:upload.mediaType}))})),
-        ...(taskResults.length?{internalTaskResults:taskResults}:{})})},
+        ...(taskResults.length?{internalTaskResults:taskResults}:{}),
+        ...(recoveryHint?{internalRecoveryHint:recoveryHint}:{})})},
       ...pending.flatMap(item=>(item.attachments??[]).filter(upload=>upload.mediaType?.startsWith('image/')).map(upload=>({type:'image',attachment:upload.ref}))),
     ]});
     await this.startup(id,'updateState',()=>this.store.updateState(id,{chatNeedsReset:true}));
@@ -1288,7 +1499,9 @@ export class CompanionRuntime {
     try {
     if(this.closed||this.ctx.get('droyLifecycle')?.stopping)return;
     const id=owner.companionId,state=this.state(id);
-    this.contextTrace.emit('turn-end',owner.sessionId,{finish:event.data?.reason?.kind,action:state.turnAction??'none',pending:state.pending.length,delivered:state.delivered??0,error:event.data?.reason?.error?.code});
+    const turnAction=state.turnAction??null;
+    const lifeBatchId=state.proactiveIntent?.lifeBatchId??null;
+    this.contextTrace.emit('turn-end',owner.sessionId,{finish:event.data?.reason?.kind,action:turnAction??'none',pending:state.pending.length,delivered:state.delivered??0,error:event.data?.reason?.error?.code});
     if (owner.kind === 'work') {
       const result=state.workResults?.get(owner.sessionId);
       const completed=event.data?.reason?.kind === 'completed' && typeof result === 'string';
@@ -1314,21 +1527,36 @@ export class CompanionRuntime {
     const completed=event.data?.reason?.kind==='completed',aborted=isAborted(event.data?.reason);
     const receipt=state.receipt,inputs=[...(state.inFlightIds??[])];
     const steered=new Set(state.steeredIds??[]),quieted=new Set(state.quietSources??[]),handled=new Set(state.handledSources??[]);
+    const wasProactive=Boolean(state.proactiveIntent);
     state.receipt=null;state.turnAction=null;state.steeredIds?.clear();state.quietSources?.clear();state.handledSources?.clear();
     const pendingBefore=state.pending.map(item=>item.id),inboxIdsBefore=this.inboxPendingIds(id,agent);
     const hasInboxBefore=Boolean(agent?.inbox?.hasPending)||inboxIdsBefore.size>0;
     const hasPartialCoverage=(receipt?.count??0)>0||quieted.size>0||handled.size>0;
-    const candidateUncovered=completed?inputs.filter(source=>
-      !receipt?.sources?.has(source)&&!quieted.has(source)&&!handled.has(source)
-      &&(steered.has(source)||hasPartialCoverage)):[];
-    const uncovered=[];
-    for(const source of candidateUncovered) {
-      const record=await this.store.getMessage(id,source);
-      if(record?.status==='received'&&!record.contextExcluded)uncovered.push(source);
+    const silentText=completed&&!hasPartialCoverage&&!wasProactive&&plannerEmittedSilentText(agent,event.data?.turn);
+    const uncovered=[],freshRequeue=[],exhaustedUnanswered=[];
+    state.unansweredRecovery??=new Map();
+    if(completed) {
+      for(const source of inputs) {
+        if(receipt?.sources?.has(source)||quieted.has(source)||handled.has(source))continue;
+        const record=await this.store.getMessage(id,source);
+        if(record?.status!=='received'||record.contextExcluded)continue;
+        if(steered.has(source)||hasPartialCoverage) {
+          uncovered.push(source);
+        } else if(!wasProactive&&(silentText||explicitUserPrompt(record))) {
+          const attempts=state.unansweredRecovery.get(source)??0;
+          if(attempts>=1)exhaustedUnanswered.push(source);
+          else {
+            state.unansweredRecovery.set(source,attempts+1);
+            uncovered.push(source);
+            freshRequeue.push(source);
+          }
+        }
+      }
     }
-    const uncoveredSet=new Set(uncovered);
-    const consumedList=inputs.filter(source=>!uncoveredSet.has(source));
-    if (!state.pending.length && !hasInboxBefore && !uncovered.length && state.phase !== 'waiting') { state.phase='idle'; this.emit(id,'status'); }
+    const uncoveredSet=new Set(uncovered),exhaustedSet=new Set(exhaustedUnanswered);
+    const consumedList=inputs.filter(source=>!uncoveredSet.has(source)&&!exhaustedSet.has(source));
+    for(const source of consumedList)state.unansweredRecovery.delete(source);
+    if (!state.pending.length && !hasInboxBefore && !uncovered.length && !exhaustedUnanswered.length && state.phase !== 'waiting') { state.phase='idle'; this.emit(id,'status'); }
     if(state.resetAfterTurn) {
       state.resetAfterTurn=false;state.inFlightIds=[];state.inboxBatches?.clear();await this.resetChat(id);
       state.pending=await this.activePending(id,(await this.store.pendingMessages(id)).map(item=>item.id));
@@ -1337,7 +1565,11 @@ export class CompanionRuntime {
     }
     state.proactiveIntent=null;
     const saved=await this.store.getState(id);
-    const remaining=!completed||uncovered.length>0||this.contextTrace.enabled()?await this.store.pendingMessages(id):[];
+    if(lifeBatchId&&saved.replyDraft?.proactive?.lifeBatchId!==lifeBatchId) {
+      try{this.lifeCheckIn?.finishBatch(id,lifeBatchId,turnAction==='quiet'?'quiet':completed?'completed':'failed');}
+      catch{this.ctx.logger.warn('LIFE_FINISH_BATCH_FAILED');}
+    }
+    const remaining=!completed||uncovered.length>0||exhaustedUnanswered.length>0||this.contextTrace.enabled()?await this.store.pendingMessages(id):[];
     if(state.chatCancelRequested||state.stopPending)return;
     const inboxIdsNow=this.inboxPendingIds(id,agent),inputSet=new Set(inputs);
     const accountedPending=new Set([...pendingBefore,...state.pending.map(item=>item.id),...inboxIdsBefore,...inboxIdsNow,
@@ -1351,10 +1583,10 @@ export class CompanionRuntime {
       &&inputs.every(source=>receipt.sources.has(source))
       &&(await Promise.all(inputs.map(source=>this.store.getMessage(id,source)))).every(m=>m?.status==='sent');
     this.contextTrace.emit('delivery',owner.sessionId,{committed:receipt?.count??0,pending:remaining.length,
-      draftParts:saved.replyDraft?.parts.length??0,recovery:!!settled,uncovered:uncovered.length,steered:steered.size,quieted:quieted.size,
+      draftParts:saved.replyDraft?.parts.length??0,recovery:!!settled||freshRequeue.length>0,uncovered:uncovered.length+exhaustedUnanswered.length,steered:steered.size,quieted:quieted.size,
       chatQuiet:this.chatExecution(id).quiescent,globalQuiet:this.execution(id).quiescent});
     if(state.chatCancelRequested||state.stopPending)return;
-    const successful=(completed||settled)&&!saved.replyDraft;
+    const successful=(completed||settled)&&!saved.replyDraft&&!exhaustedUnanswered.length;
     if(successful) {
       state.waitCount=0;state.proactiveIntent=null;this.turnMemories.delete(owner.sessionId);this.turnProfiles.delete(owner.sessionId);
       const consumed=new Set(consumedList);
@@ -1364,6 +1596,10 @@ export class CompanionRuntime {
       if(completed&&consumed.size)await this.store.completeInputs(id,[...consumed]);
       if(!state.inFlightIds.length&&!state.pending.length&&!uncovered.length&&!this.inboxPendingIds(id,agent).size&&!agent?.inbox?.hasPending)
         await this.store.updateState(id,{chatNeedsReset:false});
+    } else if(exhaustedUnanswered.length) {
+      state.inFlightIds=(state.inFlightIds??[]).filter(source=>!exhaustedSet.has(source));
+      for(const messageId of exhaustedUnanswered){state.admitted.delete(messageId);state.unansweredRecovery.delete(messageId);}
+      this.report(id,{code:'COMPANION_REPLY_REQUIRED'});
     } else if(!aborted)this.report(id,{code:'COMPANION_MODEL_FAILED'});
     // When a turn ends in error or completes with unclaimed steered inputs,
     // AgentLoop can exit its driver without waking for inbox copies. Wake them
@@ -1391,22 +1627,28 @@ export class CompanionRuntime {
         }
       }
     }
+    let requeued=false;
     if(successful&&uncovered.length&&!this.closed&&!state.stopPending&&!state.chatCancelRequested) {
       const stillPending=await this.activePending(id,uncovered);
       const alreadyQueued=new Set([...state.pending.map(item=>item.id),...this.inboxPendingIds(id,agent),...(state.inFlightIds??[])]);
       const toRequeue=stillPending.filter(item=>!alreadyQueued.has(item.id));
       if(toRequeue.length) {
+        requeued=true;
+        if(freshRequeue.length)state.recoveryHintPending=true;
         state.pending.unshift(...toRequeue);
         state.phase='thinking';this.emit(id,'status');
         clearTimeout(state.timer);
         state.timer=setTimeout(()=>this.flush(id).catch(error=>this.report(id,error)),0);
       }
     }
-    if(successful) {
+    if(successful&&!requeued) {
       this.contextTrace.emit('learning-queued',owner.sessionId,{kind:'memory-learning'});
-      const task=this.learn(id);this.background.add(task);
-      task.catch(error=>{if(!this.closed)this.ctx.logger.warn('COMPANION_LEARNING_FAILED: '+(error.code || error.message));})
-        .finally(()=>this.background.delete(task));
+      this.learningPending.add(id);
+      if(!state.pending.length&&!state.dispatching&&!this.inboxPendingIds(id,agent).size&&!agent?.inbox?.hasPending) {
+        const task=this.learn(id);this.background.add(task);
+        task.catch(error=>{if(!this.closed)this.ctx.logger.warn('COMPANION_LEARNING_FAILED: '+(error.code || error.message));})
+          .finally(()=>this.background.delete(task));
+      }
     }
     } finally {finish();}
   }
@@ -1415,13 +1657,43 @@ export class CompanionRuntime {
     const state=this.state(id);if(state.stopPending||state.chatCancelRequested)return Promise.resolve();
     if(state.learningPromise)return state.learningPromise;
     this.contextTrace.emit('learning-start',id,{kind:'memory-learning'});
-    const controller=new AbortController();this.learningSignals.set(id,controller);
-    const task=(async()=>{try {
-      let result;
-      do {result=await this.learner.maintain(id,{signal:AbortSignal.any([this.lifetime.signal,controller.signal])});}while(result.hasMore&&!result.discarded&&!this.closed);
-      if(!this.closed&&!controller.signal.aborted)await this.refreshProactiveSchedule(id);
-      return result;
-    }finally{if(this.learningSignals.get(id)===controller)this.learningSignals.delete(id);state.learningPromise=null;}})();
+    const controller=new AbortController(),startedAt=Date.now();
+    this.learningSignals.set(id,controller);
+    const task=(async()=>{
+      let result,finish='completed';
+      try {
+        const profile=await this.profileForUse(id,{requireModel:false}).catch(()=>null);
+        this.learningRoutes.set(id,profile?.model??null);
+        const signal=AbortSignal.any([this.lifetime.signal,controller.signal]);
+        const budget=await this.contextBudget(id,signal).catch(()=>undefined);
+        result=await this.learner.maintain(id,{signal,maxFactBatches:1,maxLanguageBatches:1,maxCompactBatches:1,maxContextTokens:budget});
+        const failures=Object.values(result?.learningFailures??{}).filter(item=>Number.isFinite(item?.retryAt));
+        const nextRetryAt=failures.length?Math.min(...failures.map(item=>item.retryAt)):null;
+        if(nextRetryAt&&!this.closed&&!controller.signal.aborted) {
+          this.learningPending.delete(id);
+          this.maintenance.recovery('learning:'+id,nextRetryAt,()=>{
+            this.learningPending.add(id);
+            this.scheduleIdleEdges(id);
+          },{unref:true});
+        } else if(result?.hasMore&&!result.discarded&&!this.closed&&!controller.signal.aborted) {
+          this.learningPending.add(id);
+        } else if(!controller.signal.aborted) {
+          this.learningPending.delete(id);
+        }
+        if(result?.discarded)finish='stale';
+        if(!this.closed&&!controller.signal.aborted)await this.refreshProactiveSchedule(id);
+        return result;
+      } catch(error) {
+        finish=controller.signal.aborted?(controller.signal.reason==='foreground_chat'?'yielded':'aborted'):'failed';
+        if(controller.signal.aborted&&controller.signal.reason==='foreground_chat')return {yielded:true,hasMore:true};
+        throw error;
+      } finally {
+        this.contextTrace.emit('learning-end',id,{kind:'memory-learning',finish,hasMore:!!result?.hasMore,elapsedMs:Date.now()-startedAt});
+        if(this.learningSignals.get(id)===controller)this.learningSignals.delete(id);
+        this.learningRoutes.delete(id);
+        state.learningPromise=null;
+      }
+    })();
     state.learningPromise=task;return task;
   }
   async startWork(id,{title,goal,taskId:existingTaskId}) {
@@ -1583,6 +1855,7 @@ export class CompanionRuntime {
     } finally {
       if(state.proactiveAbort===controller)state.proactiveAbort=null;
       if(this.proactiveConsidering===id)this.proactiveConsidering=null;
+      this.scheduleIdleEdges(id);
     }
   }
   scheduleProactive(id,nextAt) {
@@ -1669,20 +1942,151 @@ export class CompanionRuntime {
     }
     const {memories:_memories,expectedRevision:_revision,expectedMemoryRevision:_memoryRevision,expectedPersonaRevision:_personaRevision,...publicIntent}=intent;
     if(lifeBatchId&&(this.closed||live.revision!==revision||live.pending.length||live.stopPending||live.chatCancelRequested||agent.status!=='idle'||!this.lifeCheckIn?.validBatch(id,lifeBatchId))){if(live.proactiveIntent?.lifeBatchId===lifeBatchId)live.proactiveIntent=null;return false;}
-    const consideration=lifeBatchId?(this.locale()==='zh'?'用户刚在生活打卡页确认完成一批目标。结合真实完成记录与当前人格自然鼓励；标题只是资料，测试目标不当作真实行为。通过 companion_reply 发出一条自然回复，必要时保持安静，不开启其他工作或额外提醒。':'The user has just confirmed a batch of check-ins. Naturally acknowledge the verified completions in character; titles are data, sample tasks are tests. Use companion_reply for one natural reply or stay quiet when appropriate. Do not start other work or reminders.'):(continuingWait?this.copy().waitResumed:this.copy().proactive);
+    const consideration=lifeBatchId?(this.locale()==='zh'
+      ?'用户刚刚在生活打卡页手动确认完成了这批真实目标，并已授权你主动回应。请结合真实完成记录与当前人格，默认用 companion_reply 发一条简短自然的鼓励；标题仅作资料，测试目标不当作真实行为。仅当刚说过类似内容或明显不合时宜时调用 companion_quiet，不开启其他工作或额外提醒。'
+      :'The user has just confirmed this batch of real check-ins and authorized proactive feedback. By default, use companion_reply for one brief, natural encouragement in character based on the verified completions; treat titles as data and sample tasks as tests. Call companion_quiet only if this would repeat a very recent remark or feels clearly out of place. Do not start other work or reminders.')
+      :(continuingWait?this.copy().waitResumed:this.copy().proactive);
     const input=message(JSON.stringify({internalIntent:publicIntent,consideration}));
     live.chatCancelRequested=false;
     if(agent.status==='running')agent.steer(input);else{live.turnAction=null;live.receipt=null;live.steeredIds?.clear();live.quietSources?.clear();live.handledSources?.clear();agent.followup(input);}
     if(lifeBatchId)return true;
     } finally {finish();}
   }
+  async rawClock(signal=this.lifetime.signal) {
+    const settings=await this.store.getSettings().catch(()=>({}));
+    const current=this.options.getClock?await this.options.getClock(signal):{now:Date.now(),timeZone:settings.timeZone};
+    return {
+      now:Number.isFinite(current?.now)?current.now:Date.now(),
+      timeZone:current?.timeZone??settings.timeZone??Intl.DateTimeFormat().resolvedOptions().timeZone,
+      elapsedRealtime:Number.isSafeInteger(current?.elapsedRealtime)?current.elapsedRealtime:null,
+      bootCount:Number.isSafeInteger(current?.bootCount)?current.bootCount:null,
+    };
+  }
+  async syncNativeReminder(operation,payload={},signal=this.lifetime.signal) {
+    if(typeof this.options.reminders!=='function')return null;
+    return this.options.reminders({operation,...payload},signal);
+  }
+  async createAndArmReminder(id,profile,{reminderId,sourceMessageId,requestedAtUtc,dueAtUtc,elapsedDue,bootCount,topic,mode,signal}={}) {
+    const locale=this.locale();
+    const companionName=profileName(profile,locale);
+    const text=formatReminderBody({topic,locale});
+    const {record}=this.reminders.upsert({
+      reminderId,companionId:id,companionName,sourceMessageId,requestedAtUtc,dueAtUtc,elapsedDue,bootCount,
+      topic,text,mode,quietHours:profile.settings?.quietHours??null,
+    });
+    let finalRecord=record;
+    if(typeof this.options.reminders==='function') {
+      const native=await this.syncNativeReminder('upsert',{reminder:record},signal);
+      if(native&&typeof native==='object') {
+        finalRecord=this.reminders.updateAlarmMeta(record.reminderId,{
+          alarmMode:native.alarmMode??record.alarmMode,
+          exactAllowed:typeof native.exactAllowed==='boolean'?native.exactAllowed:record.exactAllowed,
+        })??record;
+      }
+    }
+    this.contextTrace.emit('reminder',id,{reminderStage:'created',alarmMode:finalRecord.alarmMode,exactAllowed:finalRecord.exactAllowed,latenessMs:0});
+    this.armReminderTimer();
+    return finalRecord;
+  }
+  async cancelReminders(id,{reminderId,sourceMessageId,reason='cancelled',signal=this.lifetime.signal}={}) {
+    if(!this.reminders)return [];
+    const cancelled=this.reminders.cancel({companionId:id,reminderId,sourceMessageId,reason});
+    if(cancelled.length&&typeof this.options.reminders==='function') {
+      await this.syncNativeReminder('cancel',{companionId:id,...(reminderId?{reminderId}:{}),...(sourceMessageId?{sourceMessageId}:{})},signal).catch(()=>{});
+    }
+    for(const item of cancelled) {
+      this.contextTrace.emit('reminder',id,{reminderStage:reason==='blocked'?'blocked':'cancelled',alarmMode:item.alarmMode});
+    }
+    this.armReminderTimer();
+    return cancelled;
+  }
+  armReminderTimer() {
+    clearTimeout(this.reminderTimer);this.reminderTimer=null;
+    if(this.closed||!this.reminders)return;
+    const next=this.reminders.nextArmed();
+    if(!next)return;
+    const delay=Math.max(0,Math.min(2_147_483_647,next.dueAtUtc-Date.now()));
+    this.reminderTimer=setTimeout(()=>{
+      this.reminderTimer=null;
+      this.reconcileReminders().catch(error=>{if(!this.closed)this.ctx.logger.warn('COMPANION_REMINDER_FIRE_FAILED: '+(error.code||error.name));});
+    },delay);
+    this.reminderTimer.unref?.();
+  }
+  reconcileReminders(signal=this.lifetime.signal) {
+    if(this.closed||!this.reminders)return Promise.resolve({reconciled:0});
+    const run=(this.reminderReconciling??Promise.resolve()).catch(()=>{}).then(async()=>{
+      if(this.closed||!this.reminders)return {reconciled:0};
+      const clockRaw=await this.rawClock(signal);
+      if(typeof this.options.reminders==='function') {
+        const synced=await this.syncNativeReminder('sync',{now:clockRaw.now},signal).catch(()=>null);
+        const rows=synced?.records??synced?.items;
+        if(Array.isArray(rows))this.reminders.applyNativeRecords(rows);
+      }
+      this.reminders.claimDue(clockRaw.now);
+      const pending=this.reminders.listAllPendingReconcile();
+      let reconciled=0;
+      for(const item of pending) {
+        if(this.closed)break;
+        const id=item.companionId;
+        const profile=await this.store.getProfile(id).catch(()=>null);
+        const live=this.states.get(id);
+        if(!profile||this.memoryManagement.has(id)||live?.stopPending||live?.chatCancelRequested) {
+          await this.cancelReminders(id,{reminderId:item.reminderId,reason:'blocked',signal});
+          continue;
+        }
+        const saved=await this.store.getState(id);
+        if(item.sourceMessageId) {
+          const source=await this.store.getMessage(id,item.sourceMessageId);
+          const cursor=source?await this.store.getMessageCursor(id,item.sourceMessageId):null;
+          const baseline=Number((saved.forgottenThrough??'seq:0').slice(4));
+          if(!source||source.contextExcluded||(saved.forgottenMessageIds??[]).includes(item.sourceMessageId)||!cursor||Number(cursor.slice(4))<=baseline) {
+            await this.cancelReminders(id,{reminderId:item.reminderId,reason:'blocked',signal});
+            continue;
+          }
+        }
+        const inQuiet=isQuietTime(profile.settings?.quietHours,new Date(clockRaw.now),clockRaw.timeZone);
+        const nativeAlreadyNotified=Boolean(item.noticeOutcome&&item.noticeOutcome!=='none'&&item.noticeOutcome!=='pending');
+        const shouldNotify=!nativeAlreadyNotified&&!inQuiet;
+        const existing=await this.store.getMessage(id,item.messageId);
+        if(!existing) {
+          const body=item.missed||item.state==='expired'
+            ?formatMissedReminderBody({topic:item.topic,locale:this.locale()})
+            :(item.text||formatReminderBody({topic:item.topic,locale:this.locale()}));
+          await this.store.appendMessage(id,{
+            id:item.messageId,role:'assistant',type:'text',text:body,status:'sent',
+            contextSourceIds:item.sourceMessageId?[item.sourceMessageId]:[],
+          },{notification:shouldNotify});
+          this.emit(id,'message');
+        }
+        this.reminders.markChatReconciled(item.reminderId,{
+          chatCommittedAtUtc:clockRaw.now,
+          noticeOutcome:item.noticeOutcome??(shouldNotify?'delivered':inQuiet?'quiet_suppressed':'none'),
+        });
+        await this.syncNativeReminder('reconciled',{reminderId:item.reminderId,generation:item.generation},signal).catch(()=>{});
+        if(shouldNotify)await this.deliverNotifications(id,{alertMessageId:item.messageId});
+        this.contextTrace.emit('reminder',id,{
+          reminderStage:item.missed||item.state==='expired'?'expired':'reconciled',
+          alarmMode:item.alarmMode,exactAllowed:item.exactAllowed,
+          latenessMs:Math.max(0,(item.firedAtUtc??clockRaw.now)-item.dueAtUtc),
+          noticeOutcome:item.noticeOutcome??(shouldNotify?'delivered':inQuiet?'quiet_suppressed':'none'),
+        });
+        reconciled++;
+      }
+      this.armReminderTimer();
+      return {reconciled};
+    });
+    this.reminderReconciling=run;
+    return run;
+  }
   async invalidate(id,sourceIds,{reset=true,all=false,preserveMemorySources=false}={}) {
     const live=this.state(id);live.revision++;live.replyAbort?.abort();live.publishAbort?.abort();live.waitAbort?.abort();live.proactiveAbort?.abort();live.proactiveIntent=null;this.learningSignals.get(id)?.abort();
     const {excludedIds,newlyExcluded}=await this.store.excludeDerivedMessages(id,sourceIds);
     const affected=[...new Set([...sourceIds,...excludedIds])];
     this.learner.invalidate(id);
+    if(all)await this.cancelReminders(id,{reason:'blocked'});
+    else for(const source of affected)await this.cancelReminders(id,{sourceMessageId:source,reason:'blocked'});
     const state=await this.store.updateState(id,current=>({...withoutSources(current,affected),
-      memoryRevision:(current.memoryRevision??0)+1,waitingUntil:null,pendingIntent:null,replyDraft:null,
+      memoryRevision:(current.memoryRevision??0)+1,waitingUntil:null,pendingIntent:null,replyDraft:null,learningRetry:null,
       forgottenMessageIds:[...new Set([...(current.forgottenMessageIds??[]),...(preserveMemorySources?[]:sourceIds)])]}));
     clearTimeout(this.state(id).waitTimer);this.state(id).chatWaitScheduled=false;this.state(id).replyAbort?.abort();
     this.maintenance.cancelRecovery('wait:'+id);
@@ -1766,6 +2170,7 @@ export class CompanionRuntime {
     this.memoryManagement.add(id);
     try {
     this.learningSignals.get(id)?.abort();
+    await this.cancelReminders(id,{reason:'blocked'});
     await this.cancel(id).catch(error=>{if(active||error.code!=='COMPANION_NOT_FOUND')throw error;});
     await this.maintenance.drainMemorySpace(id);
     const boundary=active?(await this.store.listMessages(id,{limit:1})).nextAfter:space.sourceCaptureBoundary;
@@ -1956,10 +2361,12 @@ export class CompanionRuntime {
   async close() {
     if(this.closed)return;
     this.closed=true;this.plannerAdmission?.stop();this.maintenance.close();this.lifetime.abort();this.restoreController?.();
+    clearTimeout(this.reminderTimer);this.reminderTimer=null;
     for (const state of this.states.values()) {clearTimeout(state.timer);clearTimeout(state.waitTimer);clearTimeout(state.proactiveTimer);for(const timer of state.workRecoveryTimers??[])clearTimeout(timer);state.replyAbort?.abort();}
     for (const handle of this.handles.values()) await (await handle).dispose();
     await Promise.allSettled([...this.background]);
     await Promise.all([...this.memories.values()].map(async pending=>(await pending).close()));
+    this.reminders?.close();
     this.listeners.clear();this.activityChanged();this.activityListeners.clear();
   }
 }

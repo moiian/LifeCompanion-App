@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="data_repo_title">数据仓库</string>
+    <string name="data_repo_intro">只连接一次私有 GitHub 仓库，供记忆和生活数据共用。两项同步仍需手动操作，分别使用 Memory/ 和 Task/ 目录。</string>
+    <string name="data_repo_connected">已保存连接</string>
+    <string name="data_repo_unconfigured">未连接</string>
+    <string name="data_repo_reconnect">需要重新连接。旧凭据不一致、无法解密或未通过验证。请填写你希望使用的仓库和令牌，验证成功前保留原凭据及数据。</string>
+    <string name="data_repo_cleanup_warning">共享授权已保存，但旧凭据清理未完成。重新打开本页或断开连接可重试。</string>
+    <string name="data_repo_name">仓库（所有者/仓库名）</string>
+    <string name="data_repo_pat">细粒度个人访问令牌（PAT）</string>
+    <string name="data_repo_scope">只授权这一私有仓库，开启 Contents 读写和 Metadata 读取。应用核验仓库身份、私有状态及 main 读取权限，写入权限在获准同步时确认。GitHub 授权作用于整个仓库，不是目录级权限。</string>
+    <string name="data_repo_connect">验证并连接</string>
+    <string name="data_repo_disconnect">断开连接</string>
+    <string name="data_repo_error">连接验证或保存失败。请检查网络、仓库、令牌、main 分支及权限。验证失败时保留已有授权。</string>
+    <string name="data_repo_replace_title">替换共享仓库授权？</string>
+    <string name="data_repo_replace_body">此操作同时影响记忆和生活同步。新连接验证成功后才替换原凭据，不迁移或删除本地、远端数据。</string>
+    <string name="data_repo_disconnect_body">是否移除本设备两项同步的仓库授权？本地记忆、任务和 GitHub 数据均保留。需要时请另在 GitHub 撤销令牌。</string>
+    <string name="trace_title">上下文诊断</string>
+    <string name="trace_intro">可选的本地上下文、计时与交付诊断。默认关闭，沿用运行时的记录开关。导出不包含聊天正文或令牌。</string>
+    <string name="trace_enable">记录上下文诊断</string>
+    <string name="trace_export_intro">关闭记录不会删除已有日志。导出时过滤并限制日志大小，由你选择保存位置。不会自动上传，请选择可信的目标。</string>
+    <string name="trace_export">导出诊断日志</string>
+    <string name="trace_exported">诊断日志已保存。</string>
+    <string name="trace_cancelled">已取消导出。</string>
+    <string name="trace_export_error">导出失败：日志可能不存在、为空、过大、损坏，或选择的保存位置不可用。</string>
+    <string name="trace_toggle_error">无法读取或修改记录开关，请重新打开本页重试。</string>
+</resources>

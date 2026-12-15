@@ -564,10 +564,13 @@ test('L+C integration: multi-persona check-in encouragement, points idempotency,
   const staged = await reqTool.execute({
     sourceMessageId: 'req-u1',
     sample: true,
+    expectedRevision: 0,
     goals: [{ id: 'morning-walk', title: 'Morning walk', details: 'Walk 15 min' }],
+    cancelGoalIds: [],
     constraints: ['No reminders after 22:00'],
+    removeConstraints: [],
   }, { signal: new AbortController().signal });
-  assert.deepEqual(staged, { draftSaved: true, goalCount: 1, requiresUserUpload: true });
+  assert.deepEqual(staged, { draftSaved: true, revision: 1, goalCount: 1, requiresUserUpload: true });
   assert.equal((await life.view()).requirements.goals[0].id, 'morning-walk');
 
   // Verify cancel() suppresses pending/active life batches for that companion

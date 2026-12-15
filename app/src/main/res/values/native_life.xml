@@ -59,4 +59,8 @@
     <string name="life_redemptions">Redemption history</string>
     <string name="life_redeem_confirm">Redeem %1$s for %2$d points?</string>
     <string name="life_notify_proactive_off">Proactive contact is off; this companion will not contact you.</string>
+    <string name="life_ledger_hint">Check-ins, reward catalog and redemptions are backed up separately from planning feedback. Back up or restore manually after reviewing the data.</string>
+    <string name="life_backup_ledger">Back up points and rewards</string>
+    <string name="life_restore_ledger">Restore points and rewards</string>
+    <string name="life_ledger_restore_hint">Balance after restore: %1$d. Only a compatible continuation of local history can be restored. No check-in notifications are replayed.</string>
 </resources>

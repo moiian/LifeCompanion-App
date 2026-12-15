@@ -39,9 +39,9 @@ function readLogical(db, id, spaceId) {
   validateCompanionMemorySnapshot(snapshot,id);
   return snapshot;
 }
-export function readCompanionMemorySnapshot(binding) {
+export function readCompanionMemorySnapshot(binding, { retained = false } = {}) {
   if(!binding)return structuredClone(EMPTY_COMPANION_MEMORY);
-  if(binding.state!=='active'||binding.migration!=='complete')fail();
+  if((binding.state!=='active'&&!(retained&&binding.state==='retained'))||binding.migration!=='complete')fail();
   const path=join(binding.directory,'memory.sqlite');
   if(!existsSync(path)) {
     if(existsSync(binding.directory+'.identity.json'))fail();

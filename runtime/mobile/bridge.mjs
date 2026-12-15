@@ -126,6 +126,7 @@ export function createBridge({ port = process.env.DROY_BRIDGE_PORT, token = proc
     history(payload, signal) { return post('/history', payload, signal ?? AbortSignal.timeout(15000)); },
     voice(payload, signal) { return post('/voice', payload, signal ?? AbortSignal.timeout(15000)); },
     notify(payload, signal) { return post('/notify', payload, signal); },
+    reminders(payload, signal) { return post('/reminders', payload, signal ?? AbortSignal.timeout(5000)); },
     async audio(payload, caller) {
       const signal = caller ? AbortSignal.any([caller, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000);
       if (payload.taskId && getScope) payload = { ...payload, ...await getScope({ taskId: String(payload.taskId),
