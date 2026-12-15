@@ -1,6 +1,7 @@
 package io.droyagent.app.nativeui.companion.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -39,6 +40,8 @@ fun CompanionMessagesScreen(
     modifier: Modifier = Modifier,
     imageLoader: CompanionImageLoader = model::loadImage,
     onAddCompanion: (() -> Unit)? = null,
+    onOpenTasks: (() -> Unit)? = null,
+    taskUnreadCount: Int = 0,
 ) {
     PreloadCompanionBackground(state.selectedBackgroundJson, imageLoader)
     val scope = rememberCoroutineScope()
@@ -81,6 +84,31 @@ fun CompanionMessagesScreen(
             }
             if (state.error != null) item(key = "error") {
                 CompanionError(state.error, model::dismissError, model::refresh, Modifier.padding(16.dp))
+            }
+            if (onOpenTasks != null) item(key = "task-assistant", contentType = "task-entry") {
+                Row(Modifier.fillMaxWidth().clickable(role = Role.Button, enabled = !opening, onClick = onOpenTasks)
+                    .heightIn(min = 80.dp).padding(horizontal = 20.dp, vertical = 8.dp)
+                    .testTag("native-task-assistant"),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.size(56.dp)) {
+                        Box(contentAlignment = Alignment.Center) {
+                            DroyIcon(R.drawable.native_ui_workbench, null)
+                        }
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(stringResource(R.string.native_shell_task_assistant), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.native_shell_task_assistant_description), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (taskUnreadCount > 0) {
+                        val description = stringResource(R.string.native_review_unread, taskUnreadCount)
+                        Badge(Modifier.testTag("native-task-assistant-unread").semantics { contentDescription = description }) {
+                            Text(if (taskUnreadCount > 99) "99+" else taskUnreadCount.toString())
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
             if (state.runtime.ready && !state.loading && state.conversations.isEmpty()) item(key = "empty") {
                 Box(Modifier.fillMaxWidth().padding(vertical = 80.dp), contentAlignment = Alignment.Center) {

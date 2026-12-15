@@ -73,6 +73,7 @@ fun WorkbenchScreen(state: NativeWorkbenchState, model: NativeWorkbenchViewModel
     onLoadAttachment: (suspend (NativeMessage, NativeMessageAttachment) -> ByteArray)? = null,
     onConfigureModels: (() -> Unit)? = null,
     pendingVoiceId: String? = null, pendingVoiceBubble: (@Composable () -> Unit)? = null,
+    showSessionTitle: Boolean = onBack != null,
 ) {
     NativeTaskPresentation(state.selectedSessionId)
     val presentation = LocalNativeProductPresentation.current.presentation
@@ -139,7 +140,7 @@ fun WorkbenchScreen(state: NativeWorkbenchState, model: NativeWorkbenchViewModel
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             WorkbenchBar(
-                title = if (onBack != null) state.sessions.firstOrNull { it.id == state.selectedSessionId }
+                title = if (showSessionTitle) state.sessions.firstOrNull { it.id == state.selectedSessionId }
                     ?.title?.takeIf(String::isNotBlank) ?: stringResource(R.string.native_new_session)
                     else presentation?.workbenchTitleOverride ?: stringResource(R.string.native_workbench),
                 workspaceTitle = if (!state.workspaceResolved) stringResource(R.string.native_workspace_resolving)
@@ -315,7 +316,8 @@ private fun WorkbenchBar(title: String, workspaceTitle: String, ready: Boolean, 
     Surface(color = MaterialTheme.colorScheme.surface) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = if (onBack == null) 24.dp else 8.dp, end = 8.dp).heightIn(min = 80.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            if (onBack != null) DroyIconAction(R.drawable.native_companion_arrow_back, stringResource(R.string.native_companion_back), onBack)
+            if (onBack != null) DroyIconAction(R.drawable.native_companion_arrow_back, stringResource(R.string.native_companion_back), onBack,
+                Modifier.testTag("native-workbench-back"))
             Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
                 Text(title, style = if (onBack == null) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("native-workbench-title"))
