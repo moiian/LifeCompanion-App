@@ -8,6 +8,7 @@ import { selectNativeSessionModel } from './native-models.mjs';
 import { createNativeDecisions } from './native-decisions.mjs';
 import { createNativeSettings } from './native-settings.mjs';
 import { createNativeSchedules } from './native-schedules.mjs';
+import { createNativeLife } from './native-life.mjs';
 import { createNativeWorkbenchMedia } from './native-workbench-media.mjs';
 import { createNativeMemory } from './native-memory.mjs';
 import { createNativeVoice } from './native-voice.mjs';
@@ -209,6 +210,7 @@ export function createNativeApi(ctx, { decisions } = {}) {
   const active = new Set();
   const settings = createNativeSettings(ctx);
   const schedules = createNativeSchedules(ctx);
+  const life = createNativeLife(ctx);
   const uploads = createNativeWorkbenchMedia(ctx);
   const memory = createNativeMemory(ctx);
   const voice = createNativeVoice(ctx);
@@ -221,8 +223,9 @@ export function createNativeApi(ctx, { decisions } = {}) {
   const navigation = createNativeNavigationService(ctx);
   const userTasks = createNativeUserTasks(ctx, { engine, advanced });
   return {
-    userTasks,
+    userTasks, life,
     async dispose() {
+      life.dispose();
       for (const controller of active) controller.abort();
       engine.dispose();
       await tools.dispose();
@@ -243,6 +246,10 @@ export function createNativeApi(ctx, { decisions } = {}) {
         if (path !== base && !path.startsWith(`${base}/`)) throw new NativeApiError('NATIVE_NOT_FOUND', 404, 'missing');
         if (path === `${base}/settings` || path.startsWith(`${base}/settings/`)) {
           await settings.handle(req, res, cancellation.signal);
+          return;
+        }
+        if (path === `${base}/life` || path.startsWith(`${base}/life/`)) {
+          await life.handle(req, res, cancellation.signal);
           return;
         }
         if (path === `${base}/schedules` || path.startsWith(`${base}/schedules/`)) {
@@ -385,6 +392,7 @@ export function installNativeApi(ctx) {
   return ctx.inject(['sessionController', 'workspaceController', 'droyCompanions', 'sessionProjections'], scope => {
     scope.sessionProjections.register(nativeTurnBoundaryProjection);
     const api = createNativeApi(scope, { decisions });
+    api.life.start();
     scope.webServer.register({ kind: 'exact', path: base, handler: api.handle });
     scope.webServer.register({ kind: 'prefix', path: base, handler: api.handle });
     scope.provide('droyNativeApi', true);

@@ -1,0 +1,64 @@
+import {TextDecoder} from 'node:util';
+import {LifeService} from './life/service.mjs';
+import {MAX_DOCUMENT_BYTES,lifeError} from './life/contract.mjs';
+const base='/droy/native/life';
+const maxBody=MAX_DOCUMENT_BYTES+8192;
+const fail=code=>{throw lifeError(code);};
+function json(res,status,value){
+  if(res.destroyed||res.writableEnded)return;
+  res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
+  res.end(JSON.stringify(value));
+}
+async function body(req){
+  if(!/^application\/json(?:\s*;|\s*$)/i.test(req.headers['content-type']??'')||Number(req.headers['content-length'])>maxBody)fail('LIFE_INVALID_DOCUMENT');
+  const chunks=[];let size=0;
+  for await(const chunk of req){size+=chunk.length;if(size>maxBody)fail('LIFE_INVALID_DOCUMENT');chunks.push(chunk);}
+  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{fail('LIFE_INVALID_DOCUMENT');}
+}
+const codes=new Set(['LIFE_INVALID_DOCUMENT','LIFE_STALE_PLAN','LIFE_PLAN_CONFLICT','LIFE_ZONE_CONFLICT','LIFE_SAMPLE_ID_CONFLICT','LIFE_EVENT_CONFLICT',
+  'LIFE_STALE_DAY','LIFE_TASK_NOT_FOUND','LIFE_HISTORY_FULL','LIFE_FEEDBACK_TOO_LARGE','LIFE_SCHEMA_UNSUPPORTED','LIFE_COMPANION_NOT_FOUND','LIFE_HOOK_NOT_READY','LIFE_SOURCE_REQUIRED','LIFE_NOT_READY']);
+/** Called only after the shared native API's requireMobileSession succeeds. */
+export function createNativeLife(ctx){
+  let service;
+  const get=()=>{
+    const rt=ctx.get?.('droyCompanions')??ctx.droyCompanions;
+    if(!rt||rt.closed||typeof rt.directory!=='string'||!rt.maintenance)fail('LIFE_NOT_READY');
+    if(!service)service=new LifeService(rt);
+    return service;
+  };
+  return {
+    start(){
+      // A failure in the optional life feature must not stop normal chat startup.
+      try{get().arm();}catch{ctx.logger?.warn('LIFE_START_NOT_READY');}
+    },
+    dispose(){service?.close();service=undefined;},
+    async handle(req,res,signal){
+      try{
+        const url=new URL(req.url,'http://127.0.0.1'),path=url.pathname;
+        if(url.search||!path.startsWith(base))fail('LIFE_INVALID_DOCUMENT');
+        const route=path.slice(base.length),s=get();
+        let result;
+        if(route===''&&req.method==='GET')result=await s.view();
+        else if(req.method==='POST'){
+          const input=await body(req);signal?.throwIfAborted();
+          switch(route){
+            case '/preview':result=s.preview(input);break;
+            case '/import':s.import(input);result=await s.view();break;
+            case '/action':s.action(input);result=await s.view();break;
+            case '/settings':await s.settings(input);result=await s.view();break;
+            case '/requirements':s.requirements(input);result=await s.view();break;
+            case '/feedback':
+              if(!input||Object.keys(input).length!==1||!Object.hasOwn(input,'revision'))fail('LIFE_INVALID_DOCUMENT');
+              result=s.feedback(input.revision);break;
+            default:fail('LIFE_INVALID_DOCUMENT');
+          }
+        }else fail('LIFE_INVALID_DOCUMENT');
+        json(res,200,{ok:true,result});
+      }catch(e){
+        const code=codes.has(e?.code)?e.code:'LIFE_OPERATION_FAILED';
+        const status=code==='LIFE_NOT_READY'||code==='LIFE_HOOK_NOT_READY'?503:code==='LIFE_OPERATION_FAILED'?500:/CONFLICT|STALE/.test(code)?409:400;
+        json(res,status,{ok:false,error:{code,message:code}});
+      }
+    }
+  };
+}
