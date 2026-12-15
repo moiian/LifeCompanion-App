@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizePlan,normalizeRequirements,initialState,applyPlan,applyAction,lifeView,setSettings,batchFacts,feedbackDocument,tasksOn,dayAt,applyReward} from '../life/contract.mjs';
+import {normalizePlan,normalizeRequirements,initialState,applyPlan,applyAction,lifeView,setSettings,batchFacts,feedbackDocument,tasksOn,dayAt,applyReward,patchRequirements,lifeQuery,ledgerDocument,normalizeLedger,assertLedgerExtension,assertLegacyFeedback,restoreLedger} from '../life/contract.mjs';
 const epoch=Date.parse('2030-01-02T10:00:00+08:00');
 const plan={schema_version:1,plan_id:'life',revision:1,requirements_revision:1,sample:true,title:'Synthetic',zone:'Asia/Shanghai',
 start_date:'2030-01-01',end_date:'2030-01-31',goals:[{id:'demo',title:'Demo',description:''}],
@@ -37,9 +37,9 @@ test('plan update retains earned values and rejects stale or conflicting docs',(
  assert.equal(lifeView(s,epoch).points,2);assert.throws(()=>applyPlan(s,plan));assert.throws(()=>act(s,'two','b'));
  assert.equal(act(s,'undo','a','undo',epoch,2).changed,true);assert.equal(lifeView(s,epoch).points,0);
 });
-test('burst merge, bounded debounce, undo and authorization',()=>{
+test('pending facts never delay first eligibility; undo and authorization',()=>{
  const s=fixture();act(s,'one');act(s,'two','b','complete',epoch+15000);act(s,'three','c','complete',epoch+50000);
- assert.equal(s.batches.length,1);const b=s.batches[0];assert.equal(b.due,epoch+60000);
+ assert.equal(s.batches.length,1);const b=s.batches[0];assert.equal(b.due,epoch);
  assert.equal(batchFacts(s,b,epoch+60000).length,3);
  act(s,'four','b','undo',epoch+55000);assert.equal(batchFacts(s,b,epoch+60000).length,2);
  b.status='claimed';act(s,'five','a','undo',epoch+59000);assert.equal(batchFacts(s,b,epoch+60000).length,0);
@@ -82,4 +82,40 @@ test('multi-recipient preference is durable data; each event earns once, each se
  assert.equal(batchFacts(s,s.batches[0],epoch+36000).length,0);
  setSettings(s,{companion_ids:[],enabled:true});
  assert.equal(lifeView(s,epoch).settings.enabled,false);
+});
+
+test('late pending event retains its own five minute lifetime',()=>{
+ const s=fixture();act(s,'one');act(s,'two','b','complete',epoch+299000);
+ assert.equal(s.batches[0].due,epoch);
+ assert.deepEqual(batchFacts(s,s.batches[0],epoch+300001).map(e=>e.event_id),['two']);
+});
+test('incremental draft preserves unrelated goals, rejects stale changes, and supports cancellation',()=>{
+ const s=fixture(),patch={sample:true,expectedRevision:0,goals:[{id:'a',title:'A',details:''}],cancelGoalIds:[],constraints:['time'],removeConstraints:[]};
+ const d=patchRequirements(s,patch,epoch);assert.equal(d.revision,1);
+ const second=patchRequirements(s,{...patch,expectedRevision:1,goals:[{id:'b',title:'B',details:''}],constraints:['budget']},epoch);
+ assert.equal(second.revision,2);assert.deepEqual(second.goals.map(g=>g.id),['a','b']);assert.deepEqual(second.constraints,['time','budget']);
+ assert.throws(()=>patchRequirements(s,{...patch,expectedRevision:1},epoch),/LIFE_REQUIREMENTS_CONFLICT/);
+ const third=patchRequirements(s,{...patch,expectedRevision:2,goals:[{id:'b',title:'New B',details:''}],cancelGoalIds:['a'],constraints:[],removeConstraints:['time']},epoch);
+ assert.equal(third.revision,3);assert.deepEqual(third.goals.map(g=>g.title),['New B']);assert.deepEqual(third.constraints,['budget']);
+ const before=JSON.stringify(s);assert.equal(lifeQuery(s,{section:'requirements'},epoch).revision,3);assert.equal(lifeQuery(s,{section:'today'},epoch).total,3);assert.equal(lifeQuery(s,{section:'plan'},epoch).plan.tasks.length,3);assert.equal(lifeQuery(s,{section:'history'},epoch).events.length,0);assert.equal(JSON.stringify(s),before);
+});
+test('reward ledger restores 6 to 4, preserves old feedback, prevents replay and rejects divergent histories',()=>{
+ const s=fixture();act(s,'one');act(s,'two','b');act(s,'three','c');assert.equal(lifeView(s,epoch).points,6);
+ applyReward(s,{type:'add',reward_id:'r',title:'Synthetic reward',cost:2},epoch);
+ applyReward(s,{type:'redeem',reward_id:'r',redemption_id:'x'},epoch);
+ const remote=ledgerDocument(s,2),feedback=feedbackDocument(s,3);
+ assert.equal(feedback.schema_version,1);assert.equal(feedback.events.length,3);
+ assertLegacyFeedback(feedback,remote);assert.throws(()=>assertLegacyFeedback({...feedback,events:[...feedback.events,{event_id:'unknown'}]},remote),/LIFE_LEDGER_CONFLICT/);
+ const fresh=fixture();assert.equal(restoreLedger(fresh,remote),4);assert.equal(fresh.batches.length,0);
+ assert.equal(restoreLedger(fresh,remote),4);assert.equal(fresh.events.length,3);assert.equal(fresh.redemptions.length,1);
+ applyReward(fresh,{type:'redeem',reward_id:'r',redemption_id:'x'},epoch);assert.equal(lifeView(fresh,epoch).points,4);
+ act(fresh,'undo','a','undo',epoch+1000);assert.equal(lifeView(fresh,epoch).points,2);
+ assert.throws(()=>restoreLedger(fresh,remote),/LIFE_LEDGER_CONFLICT/);
+ assertLedgerExtension(remote,ledgerDocument(fresh));
+ const divergent=fixture();act(divergent,'different');assert.throws(()=>restoreLedger(divergent,remote),/LIFE_LEDGER_CONFLICT/);
+ assert.throws(()=>normalizeLedger({...remote,events:[...remote.events,remote.events[0]]}));
+ assert.throws(()=>normalizeLedger({...remote,redemptions:[{...remote.redemptions[0],cost:3}]}));
+ assert.throws(()=>normalizeLedger({...remote,events:[{...remote.events[0],type:'undo',points:-2}]}));
+ applyReward(s,{type:'disable',reward_id:'r'},epoch);const disabled=ledgerDocument(s);assertLedgerExtension(remote,disabled);assert.throws(()=>assertLedgerExtension(disabled,remote));
+ assert.equal(restoreLedger(fixture(),disabled),4);
 });
