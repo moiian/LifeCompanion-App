@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   context-preflight:
-    if: github.repository == 'moiian/Droy' && github.ref == 'refs/heads/dev/context-stability'
+    if: github.repository == 'moiian/LifeCompanion-App' && github.ref == 'refs/heads/dev/context-stability'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -51,7 +51,7 @@ jobs:
   build:
     needs: context-preflight
     # Only explicit APK requests build, and only after all host checks on this SHA.
-    if: success() && needs.context-preflight.result == 'success' && github.repository == 'moiian/Droy' && github.ref == 'refs/heads/dev/context-stability' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[apk]')) && !contains(github.event.head_commit.message, '[context-probe]')
+    if: success() && needs.context-preflight.result == 'success' && github.repository == 'moiian/LifeCompanion-App' && github.ref == 'refs/heads/dev/context-stability' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[apk]')) && !contains(github.event.head_commit.message, '[context-probe]')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -125,15 +125,17 @@ jobs:
         env:
           DEV_KEYSTORE: ${{ secrets.DROY_DEV_KEYSTORE_BASE64 }}
         run: |
+          set -euo pipefail
           mkdir -p "$HOME/.android"
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
           umask 077
-          if [ -n "$DEV_KEYSTORE" ]; then
-            printf '%s' "$DEV_KEYSTORE" | base64 --decode > "$HOME/.android/debug.keystore"
-            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey > /dev/null
-            echo 'Stable development key configured' >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'Ephemeral debug key: this APK may not update previous development builds.' >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$DEV_KEYSTORE" ]; then
+            echo 'DROY_DEV_KEYSTORE_BASE64 secret is required for fixed development signing.' >&2
+            exit 1
           fi
+          printf '%s' "$DEV_KEYSTORE" | base64 --decode > "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey > /dev/null
+          echo 'Stable development key configured' >> "$GITHUB_STEP_SUMMARY"
       - name: Install locked DSH dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund --prefix runtime/dsh
       - name: Development build and Gradle unit tests (host tests passed on this SHA)
@@ -147,10 +149,22 @@ jobs:
           mkdir -p dist
           cp "$apk" dist/Droy-Dev-arm64.apk
           "$sdk/apksigner" verify --verbose --print-certs dist/Droy-Dev-arm64.apk | tee dist/signature.txt
+          expected_cert_sha256="84ae8361ede8fc7439a525082e64c25b2acb9c4b37563a3a8ee1278d29d8dbee"
+          actual_cert_sha256="$(grep -m1 -E 'Signer #1 certificate SHA-256 digest:' dist/signature.txt | awk '{print tolower($NF)}' | tr -d ':')"
+          if [ "$actual_cert_sha256" != "$expected_cert_sha256" ]; then
+            echo "APK signer certificate SHA-256 mismatch: expected=$expected_cert_sha256 actual=${actual_cert_sha256:-missing}" >&2
+            exit 1
+          fi
           (cd dist && sha256sum Droy-Dev-arm64.apk | tee SHA256SUMS.txt)
           git rev-parse HEAD > dist/COMMIT.txt
-          cat dist/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
-          cat dist/signature.txt >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### Fixed Dev Signing Certificate SHA-256"
+            echo "\`$actual_cert_sha256\` (matched)"
+            echo "### APK File SHA-256"
+            cat dist/SHA256SUMS.txt
+            echo "### apksigner Output"
+            cat dist/signature.txt
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload development artifact (no release)
         uses: actions/upload-artifact@v4
         with:
