@@ -153,10 +153,11 @@ export function applyAction(state,input,epoch,batchId) {
   if(!validInstance(instance_id,task_id,day,plan.schema_version===2||type==='undo'))invalid();
   const active=activeCompletions(state.events).get(instance_id);
   if(type==='complete'&&!task)fail('LIFE_TASK_NOT_FOUND');
-  if(type==='complete'&&plan.schema_version===2&&!active){
+  if(type==='complete'&&!active){
     if([...activeCompletions(state.events).values()].filter(e=>e.sample===plan.sample&&e.task_id===task_id&&e.day===day).length>=(task.target??1))fail('LIFE_TASK_FULL');
-    if(instance_id!==nextInstance(state,task_id,day))fail('LIFE_EVENT_CONFLICT');
+    if(plan.schema_version===2&&instance_id!==nextInstance(state,task_id,day))fail('LIFE_EVENT_CONFLICT');
   }
+  if(active&&active.sample!==plan.sample)fail('LIFE_SAMPLE_ID_CONFLICT');
   if(type==='undo'&&!active||type==='complete'&&active)return {changed:false,event:null};
   if(state.events.length>=MAX_EVENTS)fail('LIFE_HISTORY_FULL');
   const base=type==='complete'?{title:task.title,points:task.points,sample:plan.sample}:{title:active.title,points:-active.points,sample:active.sample};
@@ -226,32 +227,63 @@ export function rewardBalance(state,sample) {
   const earned=state.events.filter(e=>e.sample===sample).reduce((n,e)=>n+e.points,0);
   return earned-(state.redemptions??[]).filter(r=>r.sample===sample).reduce((n,r)=>n+r.cost,0)+(state.refunds??[]).filter(r=>r.sample===sample).reduce((n,r)=>n+r.cost,0);
 }
+const rewardSnapshot=r=>({title:r.title,cost:r.cost,enabled:r.enabled,icon:r.icon??'reward',description:r.description??''});
+const rewardVersion=r=>r.version??1;
+function editRewardEntry(r,patch){
+  const prior=rewardSnapshot(r),next={...prior,...patch};
+  if(JSON.stringify(prior)===JSON.stringify(next))return false;
+  const history=[...(r.history??[]),prior];if(history.length>=256)fail('LIFE_REWARD_LIMIT');
+  Object.assign(r,next,{version:rewardVersion(r)+1,history});
+  return true;
+}
 export function applyReward(state,input,epoch) {
   if(!state.plan)fail('LIFE_TASK_NOT_FOUND');
   const sample=state.plan.sample;
-  state.rewards??=[];state.redemptions??=[];
+  state.rewards??=[];state.redemptions??=[];state.refunds??=[];
   if(input?.type==='add'){
-    shape(input,['type','reward_id','title','cost']);
+    shape(input,['type','reward_id','title','cost'],['icon','description']);
     const reward_id=id(input.reward_id),title=str(input.title,120),cost=int(input.cost,1,100000);
     const prior=state.rewards.find(r=>r.id===reward_id);
-    if(prior){if(prior.title!==title||prior.cost!==cost||prior.sample!==sample)fail('LIFE_REWARD_CONFLICT');return;}
+    if(prior){if(prior.title!==title||prior.cost!==cost||prior.sample!==sample||input.icon!==undefined&&prior.icon!==input.icon||input.description!==undefined&&prior.description!==input.description)fail('LIFE_REWARD_CONFLICT');return {changed:false};}
     if(state.rewards.length>=128)fail('LIFE_REWARD_LIMIT');
-    state.rewards.push({id:reward_id,title,cost,sample,enabled:true});
-  }else if(input?.type==='disable'){
-    shape(input,['type','reward_id']);
+    const extra=input.icon!==undefined||input.description!==undefined?{icon:id(input.icon??'reward'),description:str(input.description??'',1200,true),version:1,history:[]}:{};
+    state.rewards.push({id:reward_id,title,cost,sample,enabled:true,...extra});return {changed:true};
+  }else if(['disable','restore','edit'].includes(input?.type)){
+    const editing=input.type==='edit';
+    shape(input,editing?['type','reward_id','expectedVersion','title','cost','icon','description']:['type','reward_id'],editing?[]:['expectedVersion']);
     const reward=state.rewards.find(r=>r.id===id(input.reward_id)&&r.sample===sample);
     if(!reward)fail('LIFE_REWARD_NOT_FOUND');
-    reward.enabled=false;
+    if(input.expectedVersion!==undefined&&rev(input.expectedVersion)!==rewardVersion(reward))fail('LIFE_REWARD_CONFLICT');
+    const patch=editing?{title:str(input.title,120),cost:int(input.cost,1,100000),icon:id(input.icon),description:str(input.description,1200,true)}:{enabled:input.type==='restore'};
+    // Keep old v1 disable compatible; once edited every change is versioned.
+    if(input.type==='disable'&&!reward.version&&input.expectedVersion===undefined){
+      const changed=reward.enabled;reward.enabled=false;return {changed};
+    }
+    return {changed:editRewardEntry(reward,patch)};
   }else if(input?.type==='redeem'){
     shape(input,['type','reward_id','redemption_id']);
     const reward_id=id(input.reward_id),redemption_id=id(input.redemption_id);
     const prior=state.redemptions.find(r=>r.id===redemption_id);
-    if(prior){if(prior.reward_id!==reward_id||prior.sample!==sample)fail('LIFE_REWARD_CONFLICT');return;}
+    if(prior){if(prior.reward_id!==reward_id||prior.sample!==sample)fail('LIFE_REWARD_CONFLICT');return {changed:false,receipt:prior};}
     const reward=state.rewards.find(r=>r.id===reward_id&&r.sample===sample&&r.enabled);
     if(!reward)fail('LIFE_REWARD_NOT_FOUND');
     if(rewardBalance(state,sample)<reward.cost)fail('LIFE_REWARD_BALANCE');
     if(state.redemptions.length>=MAX_EVENTS)fail('LIFE_HISTORY_FULL');
-    state.redemptions.push({id:redemption_id,reward_id,title:reward.title,cost:reward.cost,sample,at:new Date(epoch).toISOString()});
+    const receipt={id:redemption_id,reward_id,title:reward.title,cost:reward.cost,sample,at:new Date(epoch).toISOString(),
+      ...(reward.version?{reward_version:reward.version,icon:reward.icon}:{})};
+    state.redemptions.push(receipt);return {changed:true,receipt};
+  }else if(input?.type==='refund'){
+    shape(input,['type','redemption_id','refund_id']);
+    const redemption_id=id(input.redemption_id),refund_id=id(input.refund_id);
+    const existing=state.refunds.find(r=>r.id===refund_id);
+    if(existing){if(existing.redemption_id!==redemption_id||existing.sample!==sample)fail('LIFE_REWARD_CONFLICT');return {changed:false,receipt:existing};}
+    const receipt=state.redemptions.find(r=>r.id===redemption_id&&r.sample===sample);
+    if(!receipt)fail('LIFE_REWARD_NOT_FOUND');
+    if(state.refunds.some(r=>r.redemption_id===redemption_id))fail('LIFE_ALREADY_REFUNDED');
+    if(state.refunds.length>=MAX_EVENTS)fail('LIFE_HISTORY_FULL');
+    const refund={id:refund_id,redemption_id,reward_id:receipt.reward_id,title:receipt.title,cost:receipt.cost,sample,at:new Date(epoch).toISOString(),
+      ...(receipt.icon?{icon:receipt.icon}:{})};
+    state.refunds.push(refund);return {changed:true,receipt:refund};
   }else invalid();
 }
 
@@ -299,6 +331,13 @@ export function lifeQuery(state,input,epoch) {
   if(input.section==='history')return {sample,events:page(state.events.filter(e=>e.sample===sample).reverse()).map(({title,day,type,at})=>({title,day,type,at}))};
   invalid();
 }
+function rewardView(state,r){
+  const refunded=new Set((state.refunds??[]).map(x=>x.redemption_id));
+  const active=(state.redemptions??[]).filter(x=>x.sample===r.sample&&x.reward_id===r.id&&!refunded.has(x.id));
+  const {history:_history,...fields}=r;
+  return {...fields,version:rewardVersion(r),icon:r.icon??'reward',description:r.description??'',redeemed_count:active.length,
+    latest_redemption:active.at(-1)??null};
+}
 export function lifeView(state,epoch) {
   const p=state.plan,active=activeCompletions(state.events.filter(e=>e.sample===(p?.sample===true)));
   const day=p?dayAt(epoch,p.zone):null;
@@ -315,7 +354,8 @@ export function lifeView(state,epoch) {
   }
   const sample=p?.sample===true,balance=rewardBalance(state,sample);
   return {plan:p,day,rows,points:Math.max(0,balance),balance,history:state.events.filter(e=>e.sample===sample).slice(-100).reverse(),
-    rewards:(state.rewards??[]).filter(r=>r.sample===sample&&r.enabled),redemptions:(state.redemptions??[]).filter(r=>r.sample===sample).slice(-100).reverse(),
+    rewards:(state.rewards??[]).filter(r=>r.sample===sample&&r.enabled).map(r=>rewardView(state,r)),archived_rewards:(state.rewards??[]).filter(r=>r.sample===sample&&!r.enabled).map(r=>rewardView(state,r)),redemptions:(state.redemptions??[]).filter(r=>r.sample===sample).slice(-100).reverse(),
+    refunds:(state.refunds??[]).filter(r=>r.sample===sample).slice(-100).reverse(),
     preferences:state.preferences??{layout:'grid',sound:true,haptic:true,animation:true},
     settings:normalizeSettings(state.settings),requirements:state.requirements,pending:state.batches.filter(b=>b.status==='pending').length,
     last_batch:state.batches.at(-1)?.status??null};
@@ -331,57 +371,86 @@ export function feedbackDocument(state,revision) {
 // A separate versioned backup preserves the DOT feedback v1 wire format.
 // Full completion facts are necessary to restore old frozen points and undo.
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function normalizeRewardSnapshot(r){
+  shape(r,['title','cost','enabled','icon','description']);
+  return {title:str(r.title,120),cost:int(r.cost,1,100000),enabled:bool(r.enabled),icon:id(r.icon),description:str(r.description,1200,true)};
+}
 export function normalizeLedger(input) {
-  shape(input,['schema_version','revision','sample','plan_id','plan_revision','zone','events','rewards','redemptions']);
-  if(input.schema_version!==1||input.plan_id!=='life')invalid();
+  shape(input,['schema_version','revision','sample','plan_id','plan_revision','zone','events','rewards','redemptions',...(input?.schema_version===2?['refunds']:[])]);
+  if(![1,2].includes(input.schema_version)||input.plan_id!=='life')invalid();
+  const v2=input.schema_version===2;
   const sample=bool(input.sample),zoneName=zone(input.zone),plan_revision=rev(input.plan_revision);
   const active=new Map(),seen=new Set();
   const events=list(input.events,MAX_EVENTS).map(e=>{
-    shape(e,['event_id','instance_id','task_id','day','type','revision','at','title','points','sample']);
+    shape(e,['event_id','instance_id','task_id','day','type','revision','at','title','points','sample'],v2?['icon','undo_of']:[]);
     const event_id=id(e.event_id),task_id=id(e.task_id),day=date(e.day),at=timestamp(e.at),revision=rev(e.revision),title=str(e.title,120),points=int(e.points,-1000,1000);
-    if(e.sample!==sample||e.instance_id!==task_id+'@'+day||seen.has(event_id)||revision>plan_revision||dayAt(Date.parse(at),zoneName)!==day)invalid();
+    if(e.sample!==sample||!validInstance(e.instance_id,task_id,day,v2)||seen.has(event_id)||revision>plan_revision||dayAt(Date.parse(at),zoneName)!==day)invalid();
     if(!sample&&task_id.startsWith('demo_'))invalid();
     const prev=active.get(e.instance_id);
-    if(e.type==='complete'){if(prev||points<0)invalid();active.set(e.instance_id,{title,points});}
-    else if(e.type==='undo'){if(!prev||points!==-prev.points||title!==prev.title)invalid();active.delete(e.instance_id);}
+    const icon=e.icon===undefined?undefined:id(e.icon),undo=e.undo_of===undefined?undefined:id(e.undo_of);
+    if(e.type==='complete'){if(prev||points<0||undo!==undefined)invalid();active.set(e.instance_id,{title,points,event_id,icon});}
+    else if(e.type==='undo'){if(!prev||points!==-prev.points||title!==prev.title||icon!==prev.icon||undo!==undefined&&undo!==prev.event_id)invalid();active.delete(e.instance_id);}
     else invalid();
     seen.add(event_id);
-    return {event_id,instance_id:e.instance_id,task_id,day,type:e.type,revision,at,title,points,sample};
+    return {event_id,instance_id:e.instance_id,task_id,day,type:e.type,revision,at,title,points,sample,...(icon===undefined?{}:{icon}),...(undo===undefined?{}:{undo_of:undo})};
   });
   const rewards=unique(list(input.rewards,128).map(r=>{
-    shape(r,['id','title','cost','sample','enabled']);if(r.sample!==sample)invalid();
-    return {id:id(r.id),title:str(r.title,120),cost:int(r.cost,1,100000),sample,enabled:bool(r.enabled)};
+    shape(r,['id','title','cost','sample','enabled',...(r.version!==undefined&&v2?['version','icon','description','history']:[])]);if(r.sample!==sample)invalid();
+    const base={id:id(r.id),title:str(r.title,120),cost:int(r.cost,1,100000),sample,enabled:bool(r.enabled)};
+    if(r.version!==undefined){
+      if(!v2)invalid();
+      const version=int(r.version,1,256),history=list(r.history,255).map(normalizeRewardSnapshot);
+      if(history.length!==version-1)invalid();
+      return {...base,icon:id(r.icon),description:str(r.description,1200,true),version,history};
+    }
+    return base;
   }));
   const catalog=new Map(rewards.map(r=>[r.id,r]));
   const redemptions=unique(list(input.redemptions,MAX_EVENTS).map(r=>{
-    shape(r,['id','reward_id','title','cost','sample','at']);
-    const reward=catalog.get(r.reward_id);
-    if(r.sample!==sample||!reward||r.title!==reward.title||r.cost!==reward.cost)invalid();
-    return {id:id(r.id),reward_id:reward.id,title:reward.title,cost:reward.cost,sample,at:timestamp(r.at)};
+    shape(r,['id','reward_id','title','cost','sample','at'],v2?['reward_version','icon']:[]);
+    const reward=catalog.get(r.reward_id),version=r.reward_version===undefined?1:rev(r.reward_version);
+    const snap=reward?version===rewardVersion(reward)?rewardSnapshot(reward):reward.history?.[version-1]:null;
+    if(r.sample!==sample||!snap||r.title!==snap.title||r.cost!==snap.cost||r.icon!==undefined&&r.icon!==snap.icon)invalid();
+    if(r.reward_version!==undefined&&r.icon===undefined)invalid();
+    return {id:id(r.id),reward_id:reward.id,title:snap.title,cost:snap.cost,sample,at:timestamp(r.at),
+      ...(r.reward_version===undefined?{}:{reward_version:version,icon:id(r.icon)})};
   }));
-  const doc={schema_version:1,revision:rev(input.revision),sample,plan_id:'life',plan_revision,zone:zoneName,events,rewards,redemptions};
+  const byRedemption=new Map(redemptions.map(r=>[r.id,r])),refunded=new Set();
+  const refunds=v2?unique(list(input.refunds,MAX_EVENTS).map(r=>{
+    shape(r,['id','redemption_id','reward_id','title','cost','sample','at'],['icon']);
+    const orig=byRedemption.get(r.redemption_id);
+    if(!orig||refunded.has(r.redemption_id)||r.sample!==sample||r.reward_id!==orig.reward_id||r.title!==orig.title||r.cost!==orig.cost||r.icon!==orig.icon)invalid();
+    refunded.add(r.redemption_id);
+    return {id:id(r.id),redemption_id:orig.id,reward_id:orig.reward_id,title:orig.title,cost:orig.cost,sample,at:timestamp(r.at),...(orig.icon?{icon:orig.icon}:{})};
+  })):[];
+  const doc={schema_version:input.schema_version,revision:rev(input.revision),sample,plan_id:'life',plan_revision,zone:zoneName,events,rewards,redemptions,...(v2?{refunds}:{})};
   if(new TextEncoder().encode(JSON.stringify(doc)).length>MAX_DOCUMENT_BYTES)fail('LIFE_FEEDBACK_TOO_LARGE');
   return doc;
 }
 export function ledgerDocument(state,revision=1) {
   const p=state.plan;if(!p)fail('LIFE_TASK_NOT_FOUND');
   const filter=rows=>rows.filter(r=>r.sample===p.sample);
-  return normalizeLedger({schema_version:1,revision,sample:p.sample,plan_id:p.plan_id,plan_revision:p.revision,zone:p.zone,
-    events:filter(state.events),rewards:filter(state.rewards??[]),redemptions:filter(state.redemptions??[])});
+  const events=filter(state.events),rewards=filter(state.rewards??[]),redemptions=filter(state.redemptions??[]),refunds=filter(state.refunds??[]);
+  const v2=p.schema_version===2||events.some(e=>e.icon||e.undo_of||e.instance_id.includes('#'))||rewards.some(r=>r.version)||redemptions.some(r=>r.reward_version)||refunds.length>0;
+  return normalizeLedger({schema_version:v2?2:1,revision,sample:p.sample,plan_id:p.plan_id,plan_revision:p.revision,zone:p.zone,
+    events,rewards,redemptions,...(v2?{refunds}:{})});
 }
 function prefix(a,b){return a.length<=b.length&&a.every((row,i)=>same(row,b[i]));}
 export function assertLedgerExtension(older,newer) {
   if(older.sample!==newer.sample||older.zone!==newer.zone||older.plan_id!==newer.plan_id||older.plan_revision>newer.plan_revision
-    ||!prefix(older.events,newer.events)||!prefix(older.redemptions,newer.redemptions))fail('LIFE_LEDGER_CONFLICT');
+    ||!prefix(older.events,newer.events)||!prefix(older.redemptions,newer.redemptions)||!prefix(older.refunds??[],newer.refunds??[]))fail('LIFE_LEDGER_CONFLICT');
   const newerRewards=new Map(newer.rewards.map(r=>[r.id,r]));
   for(const r of older.rewards){
     const n=newerRewards.get(r.id);
-    if(!n||n.title!==r.title||n.cost!==r.cost||!r.enabled&&n.enabled)fail('LIFE_LEDGER_CONFLICT');
+    if(!n||rewardVersion(n)<rewardVersion(r)||!prefix(r.history??[],n.history??[]))fail('LIFE_LEDGER_CONFLICT');
+    const nextAtOld=rewardVersion(n)===rewardVersion(r)?rewardSnapshot(n):n.history?.[rewardVersion(r)-1];
+    const prior=rewardSnapshot(r);
+    if(!nextAtOld||!same(prior,nextAtOld)&&!(!r.version&&prior.enabled&&same({...prior,enabled:false},nextAtOld)))fail('LIFE_LEDGER_CONFLICT');
   }
 }
 export function assertLegacyFeedback(input,ledger){
   if(input===null)return;
-  if(!input||input.schema_version!==1||input.plan_id!==ledger.plan_id||typeof input.sample!=='boolean'||!Array.isArray(input.events))fail('LIFE_LEDGER_CONFLICT');
+  if(!input||![1,2].includes(input.schema_version)||input.plan_id!==ledger.plan_id||typeof input.sample!=='boolean'||!Array.isArray(input.events))fail('LIFE_LEDGER_CONFLICT');
   if(input.sample!==ledger.sample)return;
   const events=new Map(ledger.events.map(e=>[e.event_id,e]));
   for(const e of input.events){
@@ -395,10 +464,10 @@ export function restoreLedger(state,input) {
   if(remote.plan_revision>local.plan_revision)fail('LIFE_STALE_PLAN');
   assertLedgerExtension(local,{...remote,plan_revision:local.plan_revision});
   const other=rows=>rows.filter(r=>r.sample!==remote.sample);
-  const otherEvents=other(state.events),otherRewards=other(state.rewards??[]),otherRedemptions=other(state.redemptions??[]);
+  const otherEvents=other(state.events),otherRewards=other(state.rewards??[]),otherRedemptions=other(state.redemptions??[]),otherRefunds=other(state.refunds??[]);
   if(otherEvents.some(e=>remote.events.some(r=>r.event_id===e.event_id||r.instance_id===e.instance_id))
-    ||otherRewards.some(e=>remote.rewards.some(r=>r.id===e.id))||otherRedemptions.some(e=>remote.redemptions.some(r=>r.id===e.id)))fail('LIFE_LEDGER_CONFLICT');
-  if(otherEvents.length+remote.events.length>MAX_EVENTS||otherRewards.length+remote.rewards.length>128||otherRedemptions.length+remote.redemptions.length>MAX_EVENTS)fail('LIFE_HISTORY_FULL');
+    ||otherRewards.some(e=>remote.rewards.some(r=>r.id===e.id))||otherRedemptions.some(e=>remote.redemptions.some(r=>r.id===e.id))||otherRefunds.some(e=>(remote.refunds??[]).some(r=>r.id===e.id)))fail('LIFE_LEDGER_CONFLICT');
+  if(otherEvents.length+remote.events.length>MAX_EVENTS||otherRewards.length+remote.rewards.length>128||otherRedemptions.length+remote.redemptions.length>MAX_EVENTS||otherRefunds.length+(remote.refunds??[]).length>MAX_EVENTS)fail('LIFE_HISTORY_FULL');
   // No replays from remote history; invalidate only live batches of this domain
   // if the completion history actually changed. Do not touch selection/plan.
   if(!same(local.events,remote.events))for(const b of state.batches)if(['pending','claimed','sent'].includes(b.status))b.status='suppressed';
@@ -409,5 +478,6 @@ export function restoreLedger(state,input) {
   state.rewards.push(...remote.rewards.filter(r=>!existing.has(r.id)));
   state.redemptions??=[];
   state.redemptions.push(...remote.redemptions.slice(local.redemptions.length));
+  state.refunds??=[];state.refunds.push(...(remote.refunds??[]).slice((local.refunds??[]).length));
   return rewardBalance(state,remote.sample);
 }
