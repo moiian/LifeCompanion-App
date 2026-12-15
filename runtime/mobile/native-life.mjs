@@ -40,7 +40,7 @@ export function createNativeLife(ctx){
         let result;
         if(route===''&&req.method==='GET')result=await s.view();
         else if(req.method==='POST'){
-          const input=await body(req,route==='/sync-preview'?4*MAX_DOCUMENT_BYTES+16384:route==='/ledger-preview'?2*MAX_DOCUMENT_BYTES+8192:maxBody);signal?.throwIfAborted();
+          const input=await body(req,route==='/sync-preview'?4*MAX_DOCUMENT_BYTES+16384:route==='/ledger-preview'?3*MAX_DOCUMENT_BYTES+8192:maxBody);signal?.throwIfAborted();
           switch(route){
             case '/preview':result=s.preview(input);break;
             case '/import':s.import(input);result=await s.view();break;
