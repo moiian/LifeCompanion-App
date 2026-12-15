@@ -1,5 +1,6 @@
 package io.droyagent.app.nativeui.life.ui
 
+import io.droyagent.app.R
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -52,20 +53,20 @@ internal class LifeEditorState(
     private val initial=snapshot()
     fun dirty()=snapshot()!=initial
     fun validation():String? {
-        val l=words::t
-        if(name.isBlank()) return l("请填写名称。","Enter a name.")
-        if(!task) return if(cost.toIntOrNull()?.let { it in 1..100000 }!=true) l("兑换价格须为1–100000。","Cost must be 1–100000.") else null
+        val l=words::r
+        if(name.isBlank()) return l(R.string.life_u_56ee7c51)
+        if(!task) return if(cost.toIntOrNull()?.let { it in 1..100000 }!=true) l(R.string.life_u_a48c78dd) else null
         if(cost.toIntOrNull()?.let { it in 0..1000 }!=true || target.toIntOrNull()?.let { it in 1..99 }!=true || completion.isBlank())
-            return l("请填写完成条件、0–1000金币和1–99次目标。","Enter a completion condition, 0–1000 coins and a target of 1–99.")
-        if(needsGoal && goalTitle.isBlank()) return l("请填写所属目标。","Enter a goal.")
-        if(repeat=="weekly" && weekdays.isEmpty()) return l("至少选择一个星期几。","Choose at least one weekday.")
+            return l(R.string.life_u_74c14104)
+        if(needsGoal && goalTitle.isBlank()) return l(R.string.life_u_0c5f02ed)
+        if(repeat=="weekly" && weekdays.isEmpty()) return l(R.string.life_u_136230b6)
         val from=runCatching { LocalDate.parse(start) }.getOrNull()
         val to=runCatching { LocalDate.parse(end) }.getOrNull()
         if(newPlan && (planTitle.isBlank() || from==null || to==null || to<from || to>from.plusDays(365) || runCatching { ZoneId.of(zone) }.isFailure))
-            return l("请填写计划名称、有效时区及不超过365天的起止日期。","Enter a plan name, valid zone and dates spanning at most 365 days.")
+            return l(R.string.life_u_9b48918f)
         if(repeat=="once") {
             val day=runCatching { LocalDate.parse(once) }.getOrNull()
-            if(day==null||from==null||to==null||day<from||day>to) return l("一次性任务日期必须在计划有效期内。","One-time date must be within the plan.")
+            if(day==null||from==null||to==null||day<from||day>to) return l(R.string.life_u_00f61d7e)
         }
         return null
     }
@@ -102,34 +103,34 @@ internal class LifeEditorState(
 }
 
 @Composable internal fun LifeEditorPage(e:LifeEditorState,busy:Boolean,onIcons:()->Unit,onArchive:()->Unit) {
-    val w=lifeWords();val l=w::t
+    val w=lifeWords();val l=w::r
     Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally) {
         Box(Modifier.size(72.dp).clickable(enabled=!busy,onClick=onIcons),contentAlignment=Alignment.Center) { LifeArtwork(e.icon,54.dp) }
-        LifeSmall(l("点击更换图标","Tap to change icon"))
+        LifeSmall(l(R.string.life_u_785802a3))
     }
     if(e.newPlan) {
-        LifeHeading(l("创建生活计划","Create a life plan"))
+        LifeHeading(l(R.string.life_u_d004abd5))
         LifePanel {
-            LifeField(l("计划名称","Plan name"),e.planTitle,{e.planTitle=it},!busy,max=160)
-            LifeField(l("起始日期 YYYY-MM-DD","Start YYYY-MM-DD"),e.start,{e.start=it},!busy,max=10)
-            LifeField(l("结束日期 YYYY-MM-DD","End YYYY-MM-DD"),e.end,{e.end=it},!busy,max=10)
-            LifeField(l("计划时区","Plan time zone"),e.zone,{e.zone=it},!busy,max=80)
-            LifeToggle(l("合成测试计划","Sample test plan"),e.sample,!busy){e.sample=it}
-            LifeSmall(l("真实计划与测试计划的积分及记录独立。","Real and sample plan records remain separate."))
+            LifeField(l(R.string.life_u_6a3d2fed),e.planTitle,{e.planTitle=it},!busy,max=160)
+            LifeField(l(R.string.life_u_a4c62d33),e.start,{e.start=it},!busy,max=10)
+            LifeField(l(R.string.life_u_8bb02030),e.end,{e.end=it},!busy,max=10)
+            LifeField(l(R.string.life_u_5731f244),e.zone,{e.zone=it},!busy,max=80)
+            LifeToggle(l(R.string.life_u_07d18fbb),e.sample,!busy){e.sample=it}
+            LifeSmall(l(R.string.life_u_34e45a40))
         }
     }
-    LifeHeading(l("基本信息","Basic information"))
+    LifeHeading(l(R.string.life_u_bb3b57b7))
     LifePanel {
-        LifeField(if(e.task) l("任务名称","Task name") else l("心愿名称","Wish name"),e.name,{e.name=it},!busy)
+        LifeField(if(e.task) l(R.string.life_u_801e7d48) else l(R.string.life_u_e290418c),e.name,{e.name=it},!busy)
         if(e.task) {
-            LifeSmall(l("所属分组","Category"))
+            LifeSmall(l(R.string.life_u_b5194307))
             val groups=(listOf("general","health","sports","study","life")+e.category).distinct()
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 groups.forEach { g -> FilterChip(e.category==g,{e.category=g},{Text(w.group(g))},enabled=!busy) }
             }
-            if(e.needsGoal) LifeField(l("所属目标","Goal name"),e.goalTitle,{e.goalTitle=it},!busy)
+            if(e.needsGoal) LifeField(l(R.string.life_u_00d226e2),e.goalTitle,{e.goalTitle=it},!busy)
             else {
-                LifeSmall(l("所属计划目标","Plan goal"))
+                LifeSmall(l(R.string.life_u_b9e87a9d))
                 e.plan?.objects("goals").orEmpty().forEach { goal ->
                     Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().clickable(enabled=!busy){e.goalId=goal.getString("id")}) {
                         RadioButton(e.goalId==goal.getString("id"),{e.goalId=goal.getString("id")},enabled=!busy)
@@ -138,52 +139,52 @@ internal class LifeEditorState(
                 }
             }
         }
-        LifeField(if(e.task) l("单次获得金币","Coins per check-in") else l("兑换所需金币","Coin cost"),e.cost,{e.cost=it.filter(Char::isDigit)},!busy,max=6)
+        LifeField(if(e.task) l(R.string.life_u_989e7bfa) else l(R.string.life_u_33e3386e),e.cost,{e.cost=it.filter(Char::isDigit)},!busy,max=6)
     }
-    LifeHeading(if(e.task) l("打卡计划","Schedule") else l("兑换规则","Redemption rule"))
+    LifeHeading(if(e.task) l(R.string.life_u_c95ee2cf) else l(R.string.life_u_d7036d08))
     LifePanel {
         if(e.task) {
             val modes=listOf("daily","weekly","once")
-            LifeSegments(listOf(l("每天","Daily"),l("每周指定","Weekdays"),l("一次性","Once")),modes.indexOf(e.repeat),!busy){e.repeat=modes[it]}
-            LifeField(l("每日完成次数","Daily target"),e.target,{e.target=it.filter(Char::isDigit)},!busy,max=2)
+            LifeSegments(listOf(l(R.string.life_u_7e7ba704),l(R.string.life_u_23526e3a),l(R.string.life_u_4e8d70a4)),modes.indexOf(e.repeat),!busy){e.repeat=modes[it]}
+            LifeField(l(R.string.life_u_05a41f42),e.target,{e.target=it.filter(Char::isDigit)},!busy,max=2)
             if(e.repeat=="weekly") {
-                LifeSmall(l("执行日期","Scheduled days"))
+                LifeSmall(l(R.string.life_u_6918eb40))
                 val days=if(w.chinese) listOf("一","二","三","四","五","六","日") else listOf("M","T","W","T","F","S","S")
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                     days.forEachIndexed { i,day -> FilterChip(i+1 in e.weekdays,{e.weekdays=if(i+1 in e.weekdays)e.weekdays-(i+1) else e.weekdays+(i+1)},
                         {Text(day,fontSize=12.sp)},modifier=Modifier.widthIn(min=44.dp),enabled=!busy) }
                 }
             }
-            if(e.repeat=="once") LifeField(l("执行日期 YYYY-MM-DD","Date YYYY-MM-DD"),e.once,{e.once=it},!busy,max=10)
+            if(e.repeat=="once") LifeField(l(R.string.life_u_587a1cfa),e.once,{e.once=it},!busy,max=10)
             val rule=when(e.repeat) {
-                "weekly" -> l("每周指定日","Selected weekdays")+" "+e.weekdays.sorted().joinToString(", ")
+                "weekly" -> l(R.string.life_u_90198466)+" "+e.weekdays.sorted().joinToString(", ")
                 "once" -> e.once
-                else -> l("每天","Daily")
+                else -> l(R.string.life_u_7e7ba704)
             }
-            LifeNote(rule+" · "+l("每天目标","Target/day")+" "+e.target+" · "+l("单次金币","Coins/check-in")+" "+e.cost)
-            e.original?.optJSONObject("time_window")?.let { LifeSmall(l("原建议时间","Existing suggested time")+": "+it.optString("start")+"–"+it.optString("end")) }
-        } else LifeSmall(l("不限兑换次数；兑换时校验实际可用金币。","Unlimited redemptions, subject to available coins."))
+            LifeNote(rule+" · "+l(R.string.life_u_7bb69ea2)+" "+e.target+" · "+l(R.string.life_u_7cbd7c90)+" "+e.cost)
+            e.original?.optJSONObject("time_window")?.let { LifeSmall(l(R.string.life_u_7eff1c83)+": "+it.optString("start")+"–"+it.optString("end")) }
+        } else LifeSmall(l(R.string.life_u_2f7e3514))
     }
-    LifeHeading(l("详细描述","Details"))
+    LifeHeading(l(R.string.life_u_be451a1c))
     LifePanel {
-        LifeField(l("描述（可选）","Description (optional)"),e.description,{e.description=it},!busy,true,1200)
-        if(e.task) LifeField(l("完成条件","Completion condition"),e.completion,{e.completion=it},!busy,true,500)
+        LifeField(l(R.string.life_u_c2bb95b6),e.description,{e.description=it},!busy,true,1200)
+        if(e.task) LifeField(l(R.string.life_u_3c65c499),e.completion,{e.completion=it},!busy,true,500)
     }
     if(e.original!=null) {
         TextButton(onClick=onArchive,enabled=!busy,modifier=Modifier.fillMaxWidth().testTag("life-editor-archive")) {
-            Text(if(e.enabled) l("停用并保留历史","Archive and keep history") else l("恢复启用","Restore"),color=MaterialTheme.colorScheme.error)
+            Text(if(e.enabled) l(R.string.life_u_eb60a1ad) else l(R.string.life_u_bd7a21d1),color=MaterialTheme.colorScheme.error)
         }
     }
 }
 
 @Composable internal fun LifeIconPicker(current:String,onSelect:(String)->Unit) {
-    val w=lifeWords();val l=w::t
+    val w=lifeWords();val l=w::r
     var query by remember { mutableStateOf("") }
-    LifeField(l("搜索图标","Search icons"),query,{query=it},max=80)
+    LifeField(l(R.string.life_u_876a17aa),query,{query=it},max=80)
     val groups=lifeGlyphs.filter { it.group!="feedback" }.filter {
         query.isBlank() || it.key.contains(query,true)||it.zh.contains(query,true)||it.en.contains(query,true)||w.group(it.group).contains(query,true)
     }.groupBy { it.group }
-    if(groups.isEmpty()) LifeNote(l("未找到图标","No matching icons"))
+    if(groups.isEmpty()) LifeNote(l(R.string.life_u_684664e8))
     groups.forEach { (group,glyphs) ->
         LifeHeading(w.group(group))
         glyphs.chunked(6).forEach { row ->
