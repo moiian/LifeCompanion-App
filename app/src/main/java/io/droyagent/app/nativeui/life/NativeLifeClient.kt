@@ -29,6 +29,10 @@ internal class NativeLifeClient {
     suspend fun requirements(value: JSONObject) = call("/requirements", value)
     suspend fun reward(value: JSONObject) = call("/reward", value)
     suspend fun feedback(revision: Long) = call("/feedback", JSONObject().put("revision", revision))
+    suspend fun ledgerPreview(mode: String, remote: JSONObject?, feedback: JSONObject?) = call("/ledger-preview", JSONObject()
+        .put("mode", mode).put("remote", remote ?: JSONObject.NULL).put("feedback", feedback ?: JSONObject.NULL))
+    suspend fun ledgerRestore(document: JSONObject, expected: String) = call("/ledger-restore", JSONObject()
+        .put("document", document).put("expected", expected))
     private suspend fun call(path: String, body: JSONObject? = null): JSONObject {
         val envelope = transport.json("/droy/native/life" + path, if (body == null) "GET" else "POST", body)
         if (!envelope.optBoolean("ok")) throw NativeApiException(envelope.optJSONObject("error")?.optString("code") ?: "LIFE_OPERATION_FAILED")
@@ -42,10 +46,17 @@ internal data class LifeGitConfig(val repo: String, val id: Long, val token: Str
     override fun toString() = "LifeGitConfig(redacted)"
 }
 internal enum class LifeFile(val path: String) {
-    PLAN("Task/plan.json"), REQUIREMENTS("Task/requirements.json"), FEEDBACK("Task/feedback.json")
+    PLAN("Task/plan.json"), REQUIREMENTS("Task/requirements.json"), FEEDBACK("Task/feedback.json"),
+    LEDGER("Task/ledger.json"), SAMPLE_LEDGER("Task/ledger-sample.json");
+    companion object {
+        fun ledger(sample: Boolean) = if (sample) SAMPLE_LEDGER else LEDGER
+    }
 }
 internal data class LifeGitFile(val sha: String, val json: JSONObject)
-internal data class LifeUpload(val file: LifeFile, val sha: String, val json: JSONObject)
+internal data class LifeUpload(val file: LifeFile, val sha: String?, val json: JSONObject, val repoId: Long,
+    val feedbackSha: String? = null)
+internal data class LifeRestore(val file: LifeFile, val sha: String, val document: JSONObject,
+    val expected: String, val balance: Int, val repoId: Long, val feedbackSha: String?)
 
 private fun syncFail(code: String): Nothing = throw LifeSyncException(code)
 private const val DOC_LIMIT = 256 * 1024
@@ -123,6 +134,11 @@ internal class LifeGitClient {
     suspend fun read(config: LifeGitConfig, file: LifeFile): LifeGitFile = withContext(Dispatchers.IO) {
         verifyPrivate(config); readFile(config, file)
     }
+    suspend fun readOptional(config: LifeGitConfig, file: LifeFile): LifeGitFile? = withContext(Dispatchers.IO) {
+        verifyPrivate(config)
+        try { readFile(config, file) }
+        catch (e: LifeSyncException) { if (e.code == "LIFE_GIT_MISSING") null else throw e }
+    }
     private fun readFile(config: LifeGitConfig, file: LifeFile): LifeGitFile {
         val raw = request(config, "/contents/" + file.path + "?ref=main", "GET")
         val sha = raw.optString("sha")
@@ -136,13 +152,22 @@ internal class LifeGitClient {
         catch (_: Exception) { syncFail("LIFE_GIT_DOCUMENT") }
     }
     suspend fun write(config: LifeGitConfig, upload: LifeUpload) = withContext(Dispatchers.IO) {
-        if (upload.file == LifeFile.PLAN) syncFail("LIFE_GIT_PATH")
+        if (upload.file == LifeFile.PLAN || config.id != upload.repoId) syncFail("LIFE_GIT_PATH")
         verifyPrivate(config)
-        val bytes = (upload.json.toString(2) + "\n").toByteArray(Charsets.UTF_8)
+        val ledger = upload.file == LifeFile.LEDGER || upload.file == LifeFile.SAMPLE_LEDGER
+        if (!ledger && upload.sha == null) syncFail("LIFE_GIT_CONFLICT")
+        if (ledger) {
+            val feedback = try { readFile(config, LifeFile.FEEDBACK) }
+                catch (e: LifeSyncException) { if (e.code == "LIFE_GIT_MISSING") null else throw e }
+            if (feedback?.sha != upload.feedbackSha) syncFail("LIFE_GIT_CONFLICT")
+        }
+        val bytes = (upload.json.toString() + "\n").toByteArray(Charsets.UTF_8)
         if (bytes.size > DOC_LIMIT) syncFail("LIFE_GIT_DOCUMENT")
-        val result = request(config, "/contents/" + upload.file.path, "PUT", JSONObject()
-            .put("message", "Update approved life data").put("branch", "main").put("sha", upload.sha)
-            .put("content", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+        val body = JSONObject().put("message", "Update approved life data").put("branch", "main")
+            .put("content", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        // Omit SHA only for first creation; GitHub rejects creation over an existing file.
+        upload.sha?.let { body.put("sha", it) }
+        val result = request(config, "/contents/" + upload.file.path, "PUT", body)
         val sha = result.optJSONObject("content")?.optString("sha")
         if (sha.isNullOrBlank() || readFile(config, upload.file).sha != sha) syncFail("LIFE_GIT_UNCONFIRMED")
     }
