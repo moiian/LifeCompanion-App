@@ -103,7 +103,8 @@ internal class LifeSyncCoordinator(
         val remote = snapshot.files[file] ?: throw LifeSyncException("LIFE_GIT_MISSING")
         val feedback = snapshot.files[LifeFile.FEEDBACK]?.json
         if (feedback != null && feedback.getBoolean("sample") != snapshot.sample) throw LifeSyncException("LIFE_GIT_CONFLICT")
-        val result = local.ledgerPreview("restore", remote.json, feedback)
+        val remotePlan = snapshot.files[LifeFile.PLAN]?.json ?: throw LifeSyncException("LIFE_PLAN_CONFLICT")
+        val result = local.ledgerRestorePreview(remote.json, feedback, remotePlan)
         LifeLedgerRestorePreview(cfg.repository, cfg.id, snapshot.head, file, remote.sha,
             result.getJSONObject("document"), result.getString("expected"), result.getInt("balance"))
     } }
