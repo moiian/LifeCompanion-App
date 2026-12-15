@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {LifeStore} from './store.mjs';
+import {LifeStore} from '../life/store.mjs';
 test('local state survives reopen; failed transaction rolls back',()=>{
  const d=mkdtempSync(join(tmpdir(),'life-fixture-'));let store;
  try{

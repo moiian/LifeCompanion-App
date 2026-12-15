@@ -292,7 +292,7 @@ fun NativeCheckInScreen() {
                 Text(stringResource(R.string.life_import_hint), style = MaterialTheme.typography.bodySmall)
                 error?.let { Text(stringResource(R.string.life_error, it), color = MaterialTheme.colorScheme.error) }
             } },
-            confirmButton = { TextButton(enabled = !busy, onClick = { launchAction { view = local.import(proposed); preview = null; paste = ""; tab = 0 } }) { Text(stringResource(R.string.life_import)) } },
+            confirmButton = { TextButton(enabled = !busy, onClick = { launchAction { view = local.importPlan(proposed); preview = null; paste = ""; tab = 0 } }) { Text(stringResource(R.string.life_import)) } },
             dismissButton = { TextButton(enabled = !busy, onClick = { preview = null }) { Text(stringResource(R.string.life_cancel)) } })
     }
     upload?.let { proposed ->

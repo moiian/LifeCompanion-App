@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizePlan,normalizeRequirements,initialState,applyPlan,applyAction,lifeView,setSettings,batchFacts,feedbackDocument,tasksOn,dayAt} from './contract.mjs';
+import {normalizePlan,normalizeRequirements,initialState,applyPlan,applyAction,lifeView,setSettings,batchFacts,feedbackDocument,tasksOn,dayAt} from '../life/contract.mjs';
 const epoch=Date.parse('2030-01-02T10:00:00+08:00');
 const plan={schema_version:1,plan_id:'life',revision:1,requirements_revision:1,sample:true,title:'Synthetic',zone:'Asia/Shanghai',
 start_date:'2030-01-01',end_date:'2030-01-31',goals:[{id:'demo',title:'Demo',description:''}],
