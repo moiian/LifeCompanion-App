@@ -85,7 +85,7 @@ data class NativeShellMedia(
     val dismissNotice: () -> Unit = {},
 )
 
-private val rootRoutes = setOf("messages", "workbench", "settings")
+private val rootRoutes = setOf("messages", "settings")
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -498,6 +498,10 @@ fun NativeAppShell(
         media.notice?.let { snackbar.showSnackbar(it, withDismissAction = true); media.dismissNotice() }
     }
     val rootPage = route in rootRoutes && (route != "settings" || settingsRoot)
+    // Preserve the former Tasks tab badge semantics on the message-list entry.
+    val taskUnreadCount = (work.unreadSessionIds + work.decisions.map { it.sessionId }).count { session ->
+        work.sessions.any { it.id == session && !it.readOnly }
+    }
     DisposableEffect(route, pageResumed, work.selectedSessionId) {
         workModel.presentSession(work.selectedSessionId.takeIf { pageResumed && (route == "workbench" || route == "work-session/{id}") })
         onDispose { workModel.presentSession(null) }
@@ -581,15 +585,11 @@ fun NativeAppShell(
                 }) {
                 val tabs = listOf(
                     Triple("messages", R.string.native_shell_messages, R.drawable.native_ui_chat_bubble),
-                    Triple("workbench", R.string.native_workbench, R.drawable.native_ui_workbench),
                     Triple("settings", R.string.native_shell_settings, R.drawable.native_settings_settings),
                 )
                 tabs.forEach { (id, title, icon) ->
                     val unread = when (id) {
                         "messages" -> companions.companions.sumOf { it.unreadCount }
-                        "workbench" -> (work.unreadSessionIds + work.decisions.map { it.sessionId }).count { session ->
-                            work.sessions.any { it.id == session && !it.readOnly }
-                        }
                         else -> 0
                     }
                     NavigationBarItem(selected = route == id, onClick = { root(id) }, icon = {
@@ -612,7 +612,8 @@ fun NativeAppShell(
             popExitTransition = { if (initialState.destination.route in rootRoutes && targetState.destination.route in rootRoutes) motion.rootExit else motion.popExit }) {
             composable("messages") {
                 CompanionMessagesScreen(companions, companionModel, onOpenChat = ::openCompanion,
-                    onOpenUserProfile = { open("user-profile") }, onAddCompanion = { open("new-companion") })
+                    onOpenUserProfile = { open("user-profile") }, onAddCompanion = { open("new-companion") },
+                    onOpenTasks = { open("workbench") }, taskUnreadCount = taskUnreadCount)
             }
             composable("new-companion") {
                 ObserveNativePage(creationModel::startObserving, creationModel::stopObserving)
@@ -628,6 +629,7 @@ fun NativeAppShell(
             }
             composable("workbench") {
                 WorkbenchScreen(work, workModel, onConfigureModels = { open("settings-models") }, onSchedules = { open("schedules") },
+                    onBack = ::back, showSessionTitle = false,
                     onChooseAttachments = onChooseWorkbenchAttachments,
                     onVoice = { workModel.mediaTargetOrNull()?.let { openVoice(NativeVoiceInputTarget(workbench = it)) } },
                     onStandardVoice = { open("standard-voice") },
