@@ -48,4 +48,14 @@
     <string name="life_confirm_upload">确认上传数据</string>
     <string name="life_upload_hint">请核对全部内容。Git 历史可能保留旧版本；不要上传聊天、凭据或其他不必要的私人信息。</string>
     <string name="life_upload">确认上传</string>
+    <string name="life_rewards">奖励</string>
+    <string name="life_reward_adjustment">账务余额：%1$d。后续积分可恢复可用余额，不追回已兑换奖励。</string>
+    <string name="life_reward_hint">自定义可选奖励。兑换仅记录本地凭证，不购买商品，也不限制正常休息和陪伴。</string>
+    <string name="life_redeem">兑换</string>
+    <string name="life_reward_disable">停用奖励</string>
+    <string name="life_reward_add">添加奖励</string>
+    <string name="life_reward_name">奖励名称</string>
+    <string name="life_reward_cost">兑换所需积分</string>
+    <string name="life_redemptions">兑换记录</string>
+    <string name="life_redeem_confirm">确定消耗 %2$d 积分兑换「%1$s」吗？</string>
 </resources>

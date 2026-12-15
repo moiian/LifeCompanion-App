@@ -73,7 +73,7 @@ export function tasksOn(plan,day) {
   const weekday=(new Date(day+'T00:00:00Z').getUTCDay()+6)%7+1;
   return plan.tasks.filter(t=>t.repeat==='daily'||t.repeat==='once'&&t.date===day||t.repeat==='weekly'&&t.weekdays.includes(weekday));
 }
-export function initialState(){return {version:1,plan:null,events:[],settings:{companion_id:null,enabled:false},batches:[],requirements:null};}
+export function initialState(){return {version:1,plan:null,events:[],settings:{companion_id:null,enabled:false},batches:[],requirements:null,rewards:[],redemptions:[]};}
 export function applyPlan(state,input) {
   const next=normalizePlan(input),old=state.plan;
   if(old) {
@@ -147,6 +147,42 @@ export function applyAction(state,input,epoch,batchId) {
   state.batches=state.batches.filter(b=>['pending','claimed'].includes(b.status)||epoch-b.expires<86400000);
   return {changed:true,event};
 }
+
+// Rewards are local, user-defined and purely virtual receipts. No payment,
+// purchase, network or model action follows from redemption.
+export function rewardBalance(state,sample) {
+  const earned=state.events.filter(e=>e.sample===sample).reduce((n,e)=>n+e.points,0);
+  return earned-(state.redemptions??[]).filter(r=>r.sample===sample).reduce((n,r)=>n+r.cost,0);
+}
+export function applyReward(state,input,epoch) {
+  if(!state.plan)fail('LIFE_TASK_NOT_FOUND');
+  const sample=state.plan.sample;
+  state.rewards??=[];state.redemptions??=[];
+  if(input?.type==='add'){
+    shape(input,['type','reward_id','title','cost']);
+    const reward_id=id(input.reward_id),title=str(input.title,120),cost=int(input.cost,1,100000);
+    const prior=state.rewards.find(r=>r.id===reward_id);
+    if(prior){if(prior.title!==title||prior.cost!==cost||prior.sample!==sample)fail('LIFE_REWARD_CONFLICT');return;}
+    if(state.rewards.length>=128)fail('LIFE_REWARD_LIMIT');
+    state.rewards.push({id:reward_id,title,cost,sample,enabled:true});
+  }else if(input?.type==='disable'){
+    shape(input,['type','reward_id']);
+    const reward=state.rewards.find(r=>r.id===id(input.reward_id)&&r.sample===sample);
+    if(!reward)fail('LIFE_REWARD_NOT_FOUND');
+    reward.enabled=false;
+  }else if(input?.type==='redeem'){
+    shape(input,['type','reward_id','redemption_id']);
+    const reward_id=id(input.reward_id),redemption_id=id(input.redemption_id);
+    const prior=state.redemptions.find(r=>r.id===redemption_id);
+    if(prior){if(prior.reward_id!==reward_id||prior.sample!==sample)fail('LIFE_REWARD_CONFLICT');return;}
+    const reward=state.rewards.find(r=>r.id===reward_id&&r.sample===sample&&r.enabled);
+    if(!reward)fail('LIFE_REWARD_NOT_FOUND');
+    if(rewardBalance(state,sample)<reward.cost)fail('LIFE_REWARD_BALANCE');
+    if(state.redemptions.length>=MAX_EVENTS)fail('LIFE_HISTORY_FULL');
+    state.redemptions.push({id:redemption_id,reward_id,title:reward.title,cost:reward.cost,sample,at:new Date(epoch).toISOString()});
+  }else invalid();
+}
+
 export function lifeView(state,epoch) {
   const p=state.plan,active=activeCompletions(state.events);
   const day=p?dayAt(epoch,p.zone):null;
@@ -157,9 +193,9 @@ export function lifeView(state,epoch) {
   for(const e of active.values())if(e.day===day&&!rows.some(r=>r.instance_id===e.instance_id)){
     rows.push({id:e.task_id,title:e.title,description:'',completion:'',instance_id:e.instance_id,done:true,earned:e.points,points:e.points,archived:true});
   }
-  const realPoints=state.events.filter(e=>!e.sample).reduce((a,e)=>a+e.points,0);
-  const samplePoints=state.events.filter(e=>e.sample).reduce((a,e)=>a+e.points,0);
-  return {plan:p,day,rows,points:p?.sample?samplePoints:realPoints,history:state.events.slice(-100).reverse(),
+  const sample=p?.sample===true,balance=rewardBalance(state,sample);
+  return {plan:p,day,rows,points:Math.max(0,balance),balance,history:state.events.slice(-100).reverse(),
+    rewards:(state.rewards??[]).filter(r=>r.sample===sample&&r.enabled),redemptions:(state.redemptions??[]).filter(r=>r.sample===sample).slice(-100).reverse(),
     settings:state.settings,requirements:state.requirements,pending:state.batches.filter(b=>b.status==='pending').length,
     last_batch:state.batches.at(-1)?.status??null};
 }

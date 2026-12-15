@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {join,dirname} from 'node:path';
 import {LifeStore} from './store.mjs';
-import {applyPlan,applyAction,lifeView,setSettings,batchFacts,normalizeRequirements,feedbackDocument,lifeError,normalizePlan} from './contract.mjs';
+import {applyPlan,applyAction,lifeView,setSettings,batchFacts,normalizeRequirements,feedbackDocument,lifeError,normalizePlan,applyReward} from './contract.mjs';
 import {isQuietTime} from '../companions/dialogue.mjs';
 import {localizedProfile} from '../companions/profiles.mjs';
 const KEY='life-check-in';
@@ -42,6 +42,7 @@ export class LifeService {
     if(!m||m.role!=='user'||m.contextExcluded)fail('LIFE_SOURCE_REQUIRED');
     return this.requirements({schema_version:1,revision:1,sample:args.sample,updated_at:new Date(this.now()).toISOString(),goals:args.goals,constraints:args.constraints});
   }
+  reward(input){this.store.mutate(s=>applyReward(s,input,this.now()));}
   feedback(revision){return feedbackDocument(this.store.read(),revision);}
   validBatch(id,batchId){
     if(this.closed||!this.hookReady||typeof batchId!=='string')return false;

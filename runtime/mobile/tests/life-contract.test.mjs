@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizePlan,normalizeRequirements,initialState,applyPlan,applyAction,lifeView,setSettings,batchFacts,feedbackDocument,tasksOn,dayAt} from '../life/contract.mjs';
+import {normalizePlan,normalizeRequirements,initialState,applyPlan,applyAction,lifeView,setSettings,batchFacts,feedbackDocument,tasksOn,dayAt,applyReward} from '../life/contract.mjs';
 const epoch=Date.parse('2030-01-02T10:00:00+08:00');
 const plan={schema_version:1,plan_id:'life',revision:1,requirements_revision:1,sample:true,title:'Synthetic',zone:'Asia/Shanghai',
 start_date:'2030-01-01',end_date:'2030-01-31',goals:[{id:'demo',title:'Demo',description:''}],
@@ -51,4 +51,17 @@ test('no feedback from different sample domain, expiry and stale day',()=>{
  assert.equal(feedbackDocument(s,2).events.length,1);
  applyPlan(s,{...plan,sample:false,revision:2,goals:[{id:'g',title:'Real',description:''}],tasks:[{...plan.tasks[0],id:'r',goal_id:'g'}]});
  assert.equal(feedbackDocument(s,3).events.length,0);assert.equal(lifeView(s,epoch).points,0);
+});
+
+test('reward redemption is atomic with balance and idempotency; undo is not blocked',()=>{
+ const s=fixture();act(s,'one');act(s,'two','b');
+ applyReward(s,{type:'add',reward_id:'r1',title:'Synthetic reward',cost:4},epoch);
+ assert.equal(lifeView(s,epoch).points,5);
+ applyReward(s,{type:'redeem',reward_id:'r1',redemption_id:'x1'},epoch);
+ applyReward(s,{type:'redeem',reward_id:'r1',redemption_id:'x1'},epoch);
+ assert.equal(lifeView(s,epoch).points,1);assert.equal(s.redemptions.length,1);
+ assert.throws(()=>applyReward(s,{type:'redeem',reward_id:'r1',redemption_id:'x2'},epoch));
+ act(s,'undo','a','undo',epoch+1000);assert.equal(lifeView(s,epoch).balance,-1);assert.equal(lifeView(s,epoch).points,0);
+ applyReward(s,{type:'disable',reward_id:'r1'},epoch);assert.equal(lifeView(s,epoch).rewards.length,0);
+ assert.equal(lifeView(s,epoch).redemptions.length,1);
 });

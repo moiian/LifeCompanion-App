@@ -48,4 +48,14 @@
     <string name="life_confirm_upload">Confirm data upload</string>
     <string name="life_upload_hint">Review all contents. Git history may retain earlier versions; do not upload chats, credentials or unnecessary private information.</string>
     <string name="life_upload">Upload</string>
+    <string name="life_rewards">Rewards</string>
+    <string name="life_reward_adjustment">Accounting balance: %1$d. Future points restore availability; completed redemptions are not reclaimed.</string>
+    <string name="life_reward_hint">Create your own optional rewards. Redemption is a local receipt, not a purchase or a restriction on normal rest and companionship.</string>
+    <string name="life_redeem">Redeem</string>
+    <string name="life_reward_disable">Archive reward</string>
+    <string name="life_reward_add">Add reward</string>
+    <string name="life_reward_name">Reward name</string>
+    <string name="life_reward_cost">Points cost</string>
+    <string name="life_redemptions">Redemption history</string>
+    <string name="life_redeem_confirm">Redeem %1$s for %2$d points?</string>
 </resources>

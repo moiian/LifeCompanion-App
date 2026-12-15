@@ -58,6 +58,9 @@ fun NativeCheckInScreen() {
     var token by remember { mutableStateOf("") }
     var paste by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
+    var rewardTitle by remember { mutableStateOf("") }
+    var rewardCost by remember { mutableStateOf("") }
+    var redeem by remember { mutableStateOf<JSONObject?>(null) }
 
     fun launchAction(operation: suspend () -> Unit) {
         if (busy) return
@@ -84,7 +87,7 @@ fun NativeCheckInScreen() {
     val profiles = view?.rows("companions").orEmpty()
     val target = settings?.nullable("companion_id")
     val hookReady = view?.optBoolean("hook_ready") == true
-    val tabs = listOf(R.string.life_today, R.string.life_plan, R.string.life_history, R.string.life_sync)
+    val tabs = listOf(R.string.life_today, R.string.life_plan, R.string.life_history, R.string.life_rewards, R.string.life_sync)
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).statusBarsPadding()
         .testTag("native-check-in").padding(horizontal = 20.dp)) {
@@ -96,7 +99,7 @@ fun NativeCheckInScreen() {
             }
             TextButton(onClick = { launchAction {
                 if (configured) preview = local.preview(git.read(credentials.load(), LifeFile.PLAN).json)
-                else { tab = 3; configDialog = true }
+                else { tab = 4; configDialog = true }
             } }, enabled = !busy, modifier = Modifier.testTag("life-sync-plan")) { Text(stringResource(R.string.life_update)) }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -194,6 +197,51 @@ fun NativeCheckInScreen() {
                         }
                     }
                 }
+            } else if (tab == 3) {
+                Text(stringResource(R.string.life_points, view?.optInt("points") ?: 0), style = MaterialTheme.typography.headlineSmall)
+                if ((view?.optInt("balance") ?: 0) < 0) Text(stringResource(R.string.life_reward_adjustment, view!!.optInt("balance")), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.life_reward_hint), style = MaterialTheme.typography.bodySmall)
+                if (plan?.optBoolean("sample") == true) Text(stringResource(R.string.life_sample))
+                view?.rows("rewards").orEmpty().forEach { reward ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(reward.optString("title"), style = MaterialTheme.typography.titleMedium)
+                                    Text(stringResource(R.string.life_points, reward.optInt("cost")))
+                                }
+                                Button(enabled = !busy && (view?.optInt("points") ?: 0) >= reward.optInt("cost"),
+                                    onClick = { redeem = reward }) { Text(stringResource(R.string.life_redeem)) }
+                            }
+                            TextButton(enabled = !busy, onClick = { launchAction {
+                                view = local.reward(JSONObject().put("type", "disable").put("reward_id", reward.getString("id")))
+                            } }) { Text(stringResource(R.string.life_reward_disable)) }
+                        }
+                    }
+                }
+                HorizontalDivider()
+                Text(stringResource(R.string.life_reward_add), style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(value = rewardTitle, onValueChange = { if (it.length <= 120) rewardTitle = it },
+                    label = { Text(stringResource(R.string.life_reward_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = rewardCost, onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) rewardCost = it },
+                    label = { Text(stringResource(R.string.life_reward_cost)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Button(enabled = !busy && plan != null && rewardTitle.isNotBlank() && rewardCost.toIntOrNull()?.let { it in 1..100000 } == true,
+                    onClick = { launchAction {
+                        view = local.reward(JSONObject().put("type", "add").put("reward_id", UUID.randomUUID().toString())
+                            .put("title", rewardTitle.trim()).put("cost", rewardCost.toInt()))
+                        rewardTitle = ""; rewardCost = ""
+                    } }) { Text(stringResource(R.string.life_reward_add)) }
+                HorizontalDivider()
+                Text(stringResource(R.string.life_redemptions), style = MaterialTheme.typography.titleMedium)
+                view?.rows("redemptions").orEmpty().forEach { receipt ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(receipt.optString("title"))
+                            Text(receipt.optString("at"), style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text("-" + receipt.optInt("cost"))
+                    }
+                }
             } else {
                 Text(stringResource(R.string.life_connection), style = MaterialTheme.typography.titleLarge)
                 Text(if (configured) credentials.repo() else stringResource(R.string.life_unconfigured))
@@ -266,6 +314,14 @@ fun NativeCheckInScreen() {
                 } }) { Text(stringResource(R.string.life_upload_feedback)) }
             }
         }
+    }
+    redeem?.let { reward ->
+        AlertDialog(onDismissRequest = { if (!busy) redeem = null }, title = { Text(stringResource(R.string.life_redeem)) },
+            text = { Text(stringResource(R.string.life_redeem_confirm, reward.optString("title"), reward.optInt("cost"))) },
+            confirmButton = { TextButton(enabled = !busy, onClick = { launchAction {
+                view = local.reward(JSONObject().put("type", "redeem").put("reward_id", reward.getString("id")).put("redemption_id", UUID.randomUUID().toString())); redeem = null
+            } }) { Text(stringResource(R.string.life_redeem)) } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { redeem = null }) { Text(stringResource(R.string.life_cancel)) } })
     }
     if (configDialog) AlertDialog(onDismissRequest = { if (!busy) { configDialog = false; token = "" } },
         title = { Text(stringResource(R.string.life_connect)) },
