@@ -273,7 +273,7 @@ function applyEvents(previous, operations, messages) {
   }
   return [...entries.values()];
 }
-function structuredSummary(raw, messages, previous, maximum, legacySummary = '', aliases = new Map()) {
+function structuredSummary(raw, messages, previous, maximum, legacySummary = '', aliases = new Map(), priorQuotes = new Map()) {
   const value = parseJson(raw);
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('COMPANION_INVALID_LEARNING');
   const sources = new Set(messages.map(message=>message.id));
@@ -281,12 +281,17 @@ function structuredSummary(raw, messages, previous, maximum, legacySummary = '',
   const allowUnsourced=Boolean(legacySummary&&!previous)||summaryFields.some(field=>(previous?.[field] ?? []).some(entry=>!entry.sourceIds?.length));
   for (const field of summaryFields) for (const entry of previous?.[field] ?? []) {
     for (const id of entry.sourceIds ?? []) sources.add(id);
-    if (entry.quote) for(const id of entry.sourceIds ?? []) quotes.set(id,[...(quotes.get(id) ?? []),entry.quote]);
+    // A prior summary may cite several messages for one sentence. Its quote
+    // is not evidence that every cited source actually contained that quote.
+    // Add only source-specific quotes checked against the durable original.
+    if(entry.quote)for(const id of entry.sourceIds??[])if(priorQuotes.get(id)?.has(entry.quote))
+      quotes.set(id,[...(quotes.get(id)??[]),entry.quote]);
   }
   const state = Object.fromEntries(summaryFields.map(field=>{
     if (!Array.isArray(value[field]) || value[field].length > 40) fail('COMPANION_INVALID_LEARNING');
     return [field,value[field].map(entry=>{
       if (!entry || !Array.isArray(entry.sourceIds) || !entry.sourceIds.length&&!allowUnsourced) fail('COMPANION_LEARNING_SOURCE_REQUIRED');
+      if(aliases.size&&entry.sourceIds.some(id=>!aliases.has(id)))fail('COMPANION_LEARNING_SOURCE_REQUIRED');
       const sourceIds=[...new Set(entry.sourceIds.map(id=>aliases.get(id)??id))];
       if(sourceIds.some(id=>!sources.has(id)))fail('COMPANION_LEARNING_SOURCE_REQUIRED');
       const text=safeText(entry.text);
@@ -327,6 +332,7 @@ export class CompanionLearning {
     this.store=store; this.memoryFor=memoryFor; this.generate=generate; this.getLocale=getLocale;
     this.getProfile=getProfile; this.getStickers=getStickers; this.getLearningWindow=getLearningWindow;
     this.options={...defaults,...options}; this.running=new Map(); this.transientContexts=new Map(); this.summaryFailures=new Map();
+    this.learningHints=new Map();
     for (const key of Object.keys(defaults)) if (key!=='semanticRecall'&&(!Number.isSafeInteger(this.options[key]) || this.options[key]<1)) fail('COMPANION_LEARNING_CONFIGURATION');
     if(typeof this.options.semanticRecall!=='boolean')fail('COMPANION_LEARNING_CONFIGURATION');
     if (this.options.batchMessages>200 || this.options.memoryCandidates>100 || this.options.recallLimit>100 || this.options.memoryBytes<256 || this.options.memoryBytes>262144
@@ -339,13 +345,29 @@ export class CompanionLearning {
     operation.finally(()=>{if(this.running.get(id)===operation)this.running.delete(id);}).catch(()=>{});
     return operation;
   }
-  invalidate(id) { this.transientContexts.delete(id); this.summaryFailures.delete(id); }
+  invalidate(id) { this.transientContexts.delete(id); this.summaryFailures.delete(id); this.learningHints.delete(id); }
   async hasExcludedSources(id,sources,state,{memoryRefs=false}={}) {
     const forgotten=new Set(state.forgottenMessageIds ?? []),prefix='im:'+id+':';
+    const baseline=Number(baselineCursor(state).slice(4));
     for(const source of sources ?? []) {
-      if(memoryRefs&&!source.startsWith(prefix))continue;
+      if(typeof source!=='string')return true;
+      if(memoryRefs&&!source.startsWith(prefix)) {
+        // A legacy non-chat reference is not a local message. A reference
+        // explicitly belonging to another companion is never eligible.
+        if(source.startsWith('im:'))return true;
+        continue;
+      }
       const sourceId=memoryRefs?source.slice(prefix.length):source;
-      if(forgotten.has(sourceId)||(await this.store.getMessage(id,sourceId))?.contextExcluded)return true;
+      if(forgotten.has(sourceId))return true;
+      const message=await this.store.getMessage(id,sourceId);
+      if(message?.contextExcluded)return true;
+      // Retained legacy records may predate local chat import. Preserve the
+      // baseline-zero behavior, but never let an unknown old source cross
+      // an explicit forget-all fence.
+      if(baseline>0) {
+        const cursor=message?await this.store.getMessageCursor(id,sourceId):null;
+        if(!cursor||Number(cursor.slice(4))<=baseline)return true;
+      }
     }
     return false;
   }
@@ -403,8 +425,20 @@ export class CompanionLearning {
     // batch/fragment size. Explicit force and every third cooldown expiry
     // probe the normal budget again.
     const resume=prior&&!force&&prior.attempts%3!==0&&prior.code!=='COMPANION_LEARNING_SOURCE_TOO_LARGE'?prior:null;
-    let maxMessages=Math.max(1,Math.min(this.options.batchMessages,12,resume?.maxMessages??12));
-    let limits={...base,sourceTokens:Math.max(1,Math.min(base.sourceTokens,resume?.sourceTokens??base.sourceTokens))};
+    // A successful smaller retry is evidence about this model and stage.
+    // Avoid paying the same known failed admission on every next page.
+    // Hints are tiny, local, bounded and expire; no prompt/result is cached.
+    const hintKey=fingerprint([model,expected,locale,base]);
+    const found=this.learningHints.get(id)?.[scope];
+    const hint=!force&&!prior&&found?.key===hintKey&&found.until>Date.now()?found:null;
+    let maxMessages=Math.max(1,Math.min(this.options.batchMessages,12,resume?.maxMessages??hint?.maxMessages??12));
+    let limits={...base,sourceTokens:Math.max(1,Math.min(base.sourceTokens,resume?.sourceTokens??hint?.sourceTokens??base.sourceTokens))};
+    const rememberHint=(value)=>{
+      const old=this.learningHints.get(id)??{};
+      this.learningHints.delete(id);
+      this.learningHints.set(id,{...old,[scope]:value});
+      while(this.learningHints.size>64)this.learningHints.delete(this.learningHints.keys().next().value);
+    };
     for(let attempt=0;attempt<2;attempt++) {
       await this.guard(id,expected,signal);
       const page=await this.learningPage(id,after,state,limits,maxMessages);
@@ -415,6 +449,15 @@ export class CompanionLearning {
       if(scope==='facts'&&!force&&!page.hasMore&&users.length>0&&users.length<3&&users.every(briefAcknowledgement))return {waiting:true};
       try {
         const data=users.length?await prepare(messages,limits,page):null;
+        if(users.length&&(attempt||resume||hint)) {
+          const successes=attempt||resume?1:(hint.successes??0)+1;
+          // After four successful batches, gradually probe upward. A short
+          // final page does not force subsequent batches to stay tiny.
+          const grow=successes>=4;
+          rememberHint({key:hintKey,until:Date.now()+120000,successes:grow?0:successes,
+            maxMessages:Math.min(12,grow?Math.max(maxMessages+1,Math.ceil(maxMessages*1.5)):maxMessages),
+            sourceTokens:Math.min(base.sourceTokens,grow?Math.ceil(limits.sourceTokens*1.5):limits.sourceTokens)});
+        }
         return {page,messages,data};
       }catch(error) {
         checkSignal(signal);await this.guard(id,expected,signal);
@@ -470,7 +513,10 @@ export class CompanionLearning {
       if(!message||message.role!=='user'||!message.text.trim())fail('COMPANION_LEARNING_SOURCE_REQUIRED');
       return message;
     };
-    const styles=await stage('learn_style',{chat_str:chat},{messages});
+    // The upstream prompt already contains the exact chat text. Preserve
+    // its durable ID/metadata map, without sending the same text twice.
+    const sourceMap=messages.map(({text,...message})=>message);
+    const styles=await stage('learn_style',{chat_str:chat},{messages:sourceMap});
     if(!Array.isArray(styles)||styles.length>20)fail('COMPANION_INVALID_LEARNING');
     const withdrawnStyles=new Set(operations.expressions.filter(operation=>operation.action!=='add')
       .map(operation=>entries.expressions.find(entry=>entry.id===operation.targetId)?.expression).filter(Boolean));
@@ -492,7 +538,7 @@ export class CompanionLearning {
       }
       if(reviewed.get(key))expressions.push(operation);
     }
-    const extracted=await stage('learn_jargon',{chat_str:chat},{messages});
+    const extracted=await stage('learn_jargon',{chat_str:chat},{messages:sourceMap});
     if(!Array.isArray(extracted)||extracted.length>30)fail('COMPANION_INVALID_LEARNING');
     const proposalsByTerm=new Map();
     const propose=(term,sourceIds)=>{
@@ -548,7 +594,7 @@ export class CompanionLearning {
       const inferred=await stage('jargon_inference_with_context',{
         content:candidate.term,bot_name:profile.name,raw_content_list:JSON.stringify(evidence),
         previous_meaning_section:previous?copy.previous+'\n'+previous.meaning:'',previous_meaning_instruction:previous?copy.refine:'',
-      },{term:candidate.term,messages:evidence,previousMeaning:previous?.meaning??''});
+      },{term:candidate.term,messages:evidence.map(({text,...message})=>message),previousMeaning:previous?.meaning??''});
       if(typeof inferred?.no_info!=='boolean')fail('COMPANION_INVALID_LEARNING');
       candidate.lastInferenceCount=candidate.sourceIds.length;
       if(inferred.no_info)continue;
@@ -559,7 +605,7 @@ export class CompanionLearning {
         {term:candidate.term,contextual:inferred,general});
       if(typeof compared?.is_similar!=='boolean')fail('COMPANION_INVALID_LEARNING');
       if(compared.is_similar) {
-        if(previous)jargon.push({action:'remove',targetId:previous.id,sourceIds:candidate.sourceIds});
+        if(previous)jargon.push({action:'remove',targetId:previous.id,sourceIds:evidence.map(message=>message.id)});
       } else jargon.push({action:previous?'replace':'add',...(previous?{targetId:previous.id}:{}),term:candidate.term,meaning,sourceIds:evidence.map(message=>message.id)});
     }
     return {expressions,jargon,jargonCandidates:[...pending.values()]};
@@ -598,12 +644,18 @@ export class CompanionLearning {
     const candidates=memory?await memory.query({limit:this.options.memoryCandidates,maxBytes:this.options.memoryBytes}):{};
     // Reuse deterministic retrieval and semantic index matches, not an extra
     // model selection call for every background extraction.
-    const associated=memory?await this.recall(id,messages,{signal,limit:this.options.memoryCandidates,semanticSelection:false}):{items:[]};
+    const associated=memory?await this.recall(id,messages,{signal,limit:this.options.memoryCandidates,semanticSelection:false,learningBatch:true}):{items:[]};
     const unique=new Map([...associated.items,...(candidates.items ?? candidates.records ?? [])].map(record=>[record.recordId,record]));
     const records=[];let candidateBytes=0;
     for(const record of unique.values()) {
+      if(record.companionId&&record.companionId!==id)fail('COMPANION_SOURCE_SCOPE');
+      if(record.state&&!['active','candidate'].includes(record.state))continue;
       if(await this.hasExcludedSources(id,record.sourceRefs,state,{memoryRefs:true}))continue;
-      const bytes=Buffer.byteLength(JSON.stringify(record));
+      // Budget the fields that will actually be sent. Bounded evidence
+      // excerpts on recalled records are not part of the extraction prompt.
+      const bytes=Buffer.byteLength(JSON.stringify({recordId:record.recordId,revisionId:record.revisionId,
+        kind:record.kind,text:record.payload?.text,sourceIds:record.sourceRefs,state:record.state,
+        assertion:record.assertion,validFrom:record.validFrom,validUntil:record.validUntil}));
       if(records.length<this.options.memoryCandidates&&candidateBytes+bytes<=this.options.memoryBytes){records.push(record);candidateBytes+=bytes;}
     }
     if(records.some(record=>record.companionId && record.companionId!==id))fail('COMPANION_SOURCE_SCOPE');
@@ -697,7 +749,21 @@ export class CompanionLearning {
     const mapping=locale==='en'?' Copy IDs exactly from messages[].id or summaryState entries’ sourceIds. Never use row numbers or attachment IDs. For partial sources, quote only the supplied text, not sourceContext.':' 逐字复制messages[].id或summaryState条目的sourceIds，禁止使用消息序号或附件ID。原文片段只可引用text，不能引用sourceContext。';
     const raw=await this.budgetedGenerate(profile,dialoguePrompts[locale].summary+'\n'+learningProtocols[locale].summary+'\n'+concise+retry+mapping,
       input,{signal,kind:'conversation-summary',summaryAttempt:attempt},'summary',limits);
-    const result=structuredSummary(raw,messages,state.summaryState,this.options.summaryBytes,state.summary,aliases);
+    const priorQuotes=new Map(),checked=new Map();
+    for(const field of summaryFields)for(const entry of state.summaryState?.[field]??[])if(entry.quote) {
+      for(const id of entry.sourceIds??[]) {
+        checkSignal(signal);
+        if(!checked.has(id)) {
+          const source=await this.store.getMessage(profile.id,id);
+          checked.set(id,source&&!source.contextExcluded?(source.text||source.transcript||''):'');
+        }
+        if(checked.get(id).includes(entry.quote)) {
+          if(!priorQuotes.has(id))priorQuotes.set(id,new Set());
+          priorQuotes.get(id).add(entry.quote);
+        }
+      }
+    }
+    const result=structuredSummary(raw,messages,state.summaryState,this.options.summaryBytes,state.summary,aliases,priorQuotes);
     if(pressure&&(!result.summary||jsonEstimate({summary:'',summaryState:result.summaryState,messages:[]})>=jsonEstimate(input)))
       fail('COMPANION_CONTEXT_COMPACTION_STALLED');
     return result;
@@ -786,7 +852,10 @@ export class CompanionLearning {
               const alreadyApplied=current.payload?.text===operation.text&&operation.sourceIds.every(source=>(current.sourceRefs??[]).includes(memory.sourceRef(source)));
               if(alreadyApplied)continue;
               if(current.revisionId!==operation.expectedRevisionId)fail('MEMORY_REVISION_CONFLICT');
-              if(current.payload?.text!==operation.text)await memory.revise({recordId:operation.recordId,expectedRevisionId:operation.expectedRevisionId,
+              // Even unchanged wording can carry an explicit new source.
+              // Only an already-applied revision with the same evidence may
+              // be skipped; never advance past a newly validated correction.
+              await memory.revise({recordId:operation.recordId,expectedRevisionId:operation.expectedRevisionId,
                 text:operation.text,patch:{sourceRefs:operation.sourceIds,assertion:'model_inference'},evidence:memoryEvidence(memory,operation.evidence),operationId});
             } else {
               const existing=records.find(record=>record.kind===operation.kind&&record.payload?.text===operation.text);
@@ -934,7 +1003,7 @@ export class CompanionLearning {
       foregroundBatches++;
     }
   }
-  async recall(id,messages,{signal,limit=this.options.recallLimit,query,from,to,semanticSelection=this.options.semanticRecall}={}) {
+  async recall(id,messages,{signal,limit=this.options.recallLimit,query,from,to,semanticSelection=this.options.semanticRecall,learningBatch=false}={}) {
     checkSignal(signal);
     if(!Number.isInteger(limit)||limit<1||limit>100)fail('COMPANION_INVALID_INPUT');
     if(query !== undefined) {
@@ -953,7 +1022,9 @@ export class CompanionLearning {
     const expected=revision(state), memory=await this.memoryFor(id);
     const recent=await memory.query({...range,states:['active'],limit:this.options.memoryCandidates,maxBytes:this.options.memoryBytes});
     const records=new Map((recent.items ?? recent.records ?? []).map(record=>[record.recordId,record]));
-    let context=messages.filter(message=>message.role==='user').slice(-3).map(message=>message.text || message.transcript || '').join(' ');
+    const userTexts=messages.filter(message=>message.role==='user'&&!message.contextExcluded)
+      .map(message=>message.text||message.transcript||'').filter(Boolean);
+    let context=(learningBatch?userTexts:userTexts.slice(-3)).join(' ');
     for(const entry of state.jargon ?? [])if(context.includes(entry.term)&&!await this.hasExcludedSources(id,entry.sourceIds,state))context+=' '+entry.meaning;
     const semantic=[];
     if(typeof memory.search==='function') {
@@ -979,7 +1050,14 @@ export class CompanionLearning {
         for(const record of found.items ?? found.records ?? [])records.set(record.recordId,record);
       }
     }
-    const searchTerms=[...new Set([...plan.terms,...terms(query ?? context,this.options.recallTerms)])].slice(0,this.options.recallTerms*2);
+    // Learning pages may contain older corrections in their first messages.
+    // Give each real user source a bounded lexical search opportunity instead
+    // of deriving all terms from only the newest three messages.
+    const queues=learningBatch?userTexts.map(text=>terms(text,2)):[];
+    const batchTerms=[];
+    for(let round=0;round<2;round++)for(const queue of queues)if(queue[round])batchTerms.push(queue[round]);
+    const searchTerms=[...new Set([...plan.terms,...batchTerms,...terms(query ?? context,this.options.recallTerms)])]
+      .slice(0,learningBatch?Math.max(12,this.options.recallTerms*2):this.options.recallTerms*2);
     context+=' '+plan.terms.join(' ');
     for(const term of searchTerms) {
       checkSignal(signal);
