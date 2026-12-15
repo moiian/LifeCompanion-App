@@ -4,9 +4,8 @@ import io.droyagent.app.R
 import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioTrack
+import android.media.MediaPlayer
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.foundation.background
@@ -39,8 +38,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.sin
 
 internal fun JSONObject.objects(key:String):List<JSONObject> =
     optJSONArray(key)?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty()
@@ -196,38 +193,35 @@ internal fun checkInFeedback(view:View,enabled:Boolean,reward:Boolean) {
     if(enabled) view.performHapticFeedback(if(reward && android.os.Build.VERSION.SDK_INT>=30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK)
 }
 
-/** Original synthesized short UI chime, no downloaded audio or extra library.
- * Sonification stream obeys system volume; skip in silent/vibrate/DND. */
+/** Kenney Interface Sounds (1.0), CC0. See res/raw/life_tabler_notice.txt.
+ * Play only for a real successful action; respect silent/vibrate/DND and system volume. */
 internal suspend fun playLifeChime(context:Context,enabled:Boolean,reward:Boolean) {
     if(!enabled) return
-    withContext(Dispatchers.Default) {
-        var track:AudioTrack?=null
+    withContext(Dispatchers.IO) {
+        var player:MediaPlayer?=null
         try {
             val am=context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val nm=context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if(am.ringerMode!=AudioManager.RINGER_MODE_NORMAL || am.getStreamVolume(AudioManager.STREAM_SYSTEM)==0 ||
-                nm.currentInterruptionFilter!=NotificationManager.INTERRUPTION_FILTER_ALL) return@withContext
-            val rate=22050
-            val notes=if(reward) intArrayOf(523,659,784,1047) else intArrayOf(740,988)
-            val step=rate*90/1000
-            val length=rate*140/1000
-            val pcm=ShortArray(step*(notes.size-1)+length)
-            for((i,freq) in notes.withIndex()) for(j in 0 until length) {
-                val env=minOf(1.0,j/(rate*.012))*(1.0-j.toDouble()/length)
-                val sample=(sin(2*PI*freq*j/rate)*env*1800).toInt()
-                pcm[i*step+j]=(pcm[i*step+j].toInt()+sample).coerceIn(-32768,32767).toShort()
+            if(am.ringerMode!=AudioManager.RINGER_MODE_NORMAL ||
+                am.getStreamVolume(AudioManager.STREAM_SYSTEM)==0 ||
+                nm.currentInterruptionFilter!=NotificationManager.INTERRUPTION_FILTER_ALL ||
+                android.provider.Settings.System.getInt(context.contentResolver,
+                    android.provider.Settings.System.SOUND_EFFECTS_ENABLED,1)==0) return@withContext
+            val sound=if(reward) R.raw.life_reward_success else R.raw.life_checkin_success
+            val audio=MediaPlayer()
+            player=audio
+            audio.setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+            context.resources.openRawResourceFd(sound).use { fd ->
+                audio.setDataSource(fd.fileDescriptor,fd.startOffset,fd.length)
             }
-            val audio=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-                .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).setTransferMode(AudioTrack.MODE_STATIC)
-                .setBufferSizeInBytes(pcm.size*2).build()
-            track=audio
-            if(audio.state==AudioTrack.STATE_INITIALIZED && audio.write(pcm,0,pcm.size)==pcm.size) {
-                audio.play();delay(pcm.size*1000L/rate+80)
-            }
+            audio.prepare()
+            audio.setVolume(.45f,.45f)
+            audio.start()
+            delay(audio.duration.toLong().coerceIn(0L,2000L)+100L)
         } catch(e:CancellationException) { throw e }
         catch(_:Exception) { /* Feedback failure must not undo a committed business event. */ }
-        finally { track?.release() }
+        finally { player?.release() }
     }
 }
