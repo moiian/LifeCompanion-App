@@ -130,3 +130,13 @@ test('ledger preview is read-only, missing remote creates first revision, stale 
  stale.complete('different');assert.throws(()=>stale.s.ledgerRestore({document:pending.document,expected:pending.expected}),/LIFE_LEDGER_CONFLICT/);
  assert.equal(stale.store.read().events.length,1);
 });
+
+test('quiet and no-reply terminal outcomes never dispatch the same claim again',async()=>{
+ for(const outcome of ['quiet','no_reply','failed']){
+   const f=fixture();await f.s.settings({companion_id:f.profile.id,enabled:true});
+   f.complete('a');await f.s.dispatch();const {id,intent}=f.calls[0];
+   f.s.finishBatch(id,intent.lifeBatchId,outcome);
+   assert.equal(f.store.read().batches[0].status,outcome);assert.equal(f.s.validBatch(id,intent.lifeBatchId),false);
+   f.s.onRuntimeIdle();await f.s.dispatch();assert.equal(f.calls.length,1);
+ }
+});
