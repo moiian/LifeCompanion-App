@@ -22,7 +22,7 @@ test('local state survives reopen; failed transaction rolls back',()=>{
 
 test('legacy pending due migration and real SQLite restored ledger survive reopen',()=>{
  const d=mkdtempSync(join(tmpdir(),'life-ledger-fixture-'));let store;
- const epoch=Date.parse('2030-01-02T10:00:00Z'),plan={schema_version:1,plan_id:'life',revision:1,requirements_revision:1,sample:true,title:'Fixture',zone:'UTC',start_date:'2030-01-01',end_date:'2030-01-31',goals:[{id:'g',title:'Fixture',description:''}],tasks:[{id:'a',goal_id:'g',title:'A',description:'',completion:'manual',repeat:'daily',points:6}]};
+ const epoch=Date.parse('2030-01-02T10:00:00Z'),plan={schema_version:1,plan_id:'life',revision:1,requirements_revision:1,sample:false,title:'Fixture',zone:'UTC',start_date:'2030-01-01',end_date:'2030-01-31',goals:[{id:'g',title:'Fixture',description:''}],tasks:[{id:'a',goal_id:'g',title:'A',description:'',completion:'manual',repeat:'daily',points:6}]};
  try{
   store=new LifeStore(d);
   store.mutate(s=>{applyPlan(s,plan);setSettings(s,{companion_id:'fixture',enabled:true});
@@ -32,11 +32,11 @@ test('legacy pending due migration and real SQLite restored ledger survive reope
    applyReward(s,{type:'redeem',reward_id:'r',redemption_id:'x'},epoch);
   });
   store.close();store=new LifeStore(d);assert.equal(store.read().batches[0].due,epoch);
-  assert.equal(rewardBalance(store.read(),true),4);const ledger=ledgerDocument(store.read());
+  assert.equal(rewardBalance(store.read(),false),4);const ledger=ledgerDocument(store.read());
   store.close();store=new LifeStore(join(d,'fresh'));
   store.mutate(s=>applyPlan(s,plan));store.mutate(s=>restoreLedger(s,ledger));
   store.close();store=new LifeStore(join(d,'fresh'));
-  assert.equal(rewardBalance(store.read(),true),4);assert.equal(store.read().batches.length,0);assert.equal(store.read().redemptions.length,1);
+  assert.equal(rewardBalance(store.read(),false),4);assert.equal(store.read().batches.length,0);assert.equal(store.read().redemptions.length,1);
  }finally{store?.close();rmSync(d,{recursive:true,force:true});}
 });
 

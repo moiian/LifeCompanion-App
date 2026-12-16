@@ -40,7 +40,7 @@ jobs:
           node --expose-internals runtime/mobile/tests/profile-smoke.mjs
           node --expose-internals runtime/mobile/tests/profile-memory-active-smoke.mjs
       - name: Full mobile host tests
-        run: node --expose-internals --test runtime/mobile/tests/*.test.mjs
+        run: node --expose-internals --test --test-concurrency=4 runtime/mobile/tests/*.test.mjs
       - name: Other independent host tests
         run: |
           node --test runtime/media-input/tests/*.test.mjs

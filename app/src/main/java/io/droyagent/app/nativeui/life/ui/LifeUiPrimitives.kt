@@ -6,6 +6,9 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.foundation.background
@@ -27,10 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -195,33 +194,66 @@ internal fun checkInFeedback(view:View,enabled:Boolean,reward:Boolean) {
 
 /** Kenney Interface Sounds (1.0), CC0. See res/raw/life_tabler_notice.txt.
  * Play only for a real successful action; respect silent/vibrate/DND and system volume. */
-internal suspend fun playLifeChime(context:Context,enabled:Boolean,reward:Boolean) {
-    if(!enabled) return
-    withContext(Dispatchers.IO) {
+internal fun playLifeChime(context:Context,enabled:Boolean,reward:Boolean) {
+    // A committed receipt owns this short-lived playback, not the Composable's
+    // coroutine scope. The main looper receives MediaPlayer completion/error.
+    val app=context.applicationContext
+    val handler=Handler(Looper.getMainLooper())
+    val kind=if(reward) "reward" else "check_in"
+    fun trace(reason:String) { Log.d("LifeChime","kind=$kind reason=$reason") }
+    fun gate():String? {
+        if(!enabled)return "app_disabled"
+        val am=app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val nm=app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        return LifeUiPolicy.soundBlock(enabled,
+            am.ringerMode==AudioManager.RINGER_MODE_NORMAL,
+            am.getStreamVolume(AudioManager.STREAM_SYSTEM)>0,
+            nm.currentInterruptionFilter==NotificationManager.INTERRUPTION_FILTER_ALL,
+            android.provider.Settings.System.getInt(app.contentResolver,
+                android.provider.Settings.System.SOUND_EFFECTS_ENABLED,1)!=0)
+    }
+    val play=Runnable {
         var player:MediaPlayer?=null
+        var released=false
+        lateinit var timeout:Runnable
+        fun finish(reason:String) {
+            if(released)return
+            released=true
+            handler.removeCallbacks(timeout)
+            try { player?.release() } catch(_:Exception) { trace("release_failed") }
+            player=null
+            trace(reason)
+        }
+        timeout=Runnable { finish("timeout") }
         try {
-            val am=context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val nm=context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if(am.ringerMode!=AudioManager.RINGER_MODE_NORMAL ||
-                am.getStreamVolume(AudioManager.STREAM_SYSTEM)==0 ||
-                nm.currentInterruptionFilter!=NotificationManager.INTERRUPTION_FILTER_ALL ||
-                android.provider.Settings.System.getInt(context.contentResolver,
-                    android.provider.Settings.System.SOUND_EFFECTS_ENABLED,1)==0) return@withContext
-            val sound=if(reward) R.raw.life_reward_success else R.raw.life_checkin_success
+            val blocked=gate()
+            if(blocked!=null){trace(blocked);return@Runnable}
             val audio=MediaPlayer()
             player=audio
             audio.setAudioAttributes(AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-            context.resources.openRawResourceFd(sound).use { fd ->
+            val sound=if(reward) R.raw.life_reward_success else R.raw.life_checkin_success
+            app.resources.openRawResourceFd(sound).use { fd ->
                 audio.setDataSource(fd.fileDescriptor,fd.startOffset,fd.length)
             }
-            audio.prepare()
-            audio.setVolume(.45f,.45f)
-            audio.start()
-            delay(audio.duration.toLong().coerceIn(0L,2000L)+100L)
-        } catch(e:CancellationException) { throw e }
-        catch(_:Exception) { /* Feedback failure must not undo a committed business event. */ }
-        finally { player?.release() }
+            audio.setOnCompletionListener { finish("completed") }
+            audio.setOnErrorListener { _,_,_ -> finish("player_error");true }
+            audio.setOnPreparedListener { ready ->
+                if(!released)try {
+                    val reason=gate()
+                    if(reason!=null)finish(reason)
+                    else {
+                        ready.setVolume(.45f,.45f)
+                        ready.start()
+                        trace("started")
+                    }
+                } catch(_:Exception) { finish("start_failed") }
+            }
+            // Bound native resource lifetime even if an OEM never calls back.
+            handler.postDelayed(timeout,5000L)
+            audio.prepareAsync()
+        } catch(_:Exception) { finish("prepare_failed") }
     }
+    if(Looper.myLooper()==Looper.getMainLooper())play.run() else handler.post(play)
 }

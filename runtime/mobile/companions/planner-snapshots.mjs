@@ -32,29 +32,85 @@ function companionEnvelope(message) {
     return JSON.stringify(message.content);
   }catch{return;}
 }
+const failedEnvelopeIndex = new WeakMap();
+
+function consumeEventIntoIndex(index, event) {
+  if (event.type === 'turn/start') {
+    index.openTurn = { turn: event.data.turn, inputs: [], sideEffects: false };
+    return;
+  }
+  if (!index.openTurn) return;
+  if (event.type === 'user/message') {
+    const envelope = companionEnvelope(event.data);
+    if (envelope) index.openTurn.inputs.push({ seq: event.seq, envelope });
+  } else if (event.type === 'assistant/message' || event.type === 'tool/result') {
+    index.openTurn.sideEffects = true;
+  } else if (event.type === 'turn/end') {
+    if (event.data.reason?.kind === 'error' && !index.openTurn.sideEffects) {
+      for (const item of index.openTurn.inputs) {
+        let entries = index.failedByEnvelope.get(item.envelope);
+        if (!entries) { entries = []; index.failedByEnvelope.set(item.envelope, entries); }
+        entries.push({ seq: item.seq, turn: index.openTurn.turn });
+      }
+    }
+    index.openTurn = null;
+  }
+}
+
+function updateFailedIndex(session) {
+  let index = failedEnvelopeIndex.get(session);
+  if (!index) {
+    index = { scannedLength: 0, openTurn: null, failedByEnvelope: new Map() };
+    failedEnvelopeIndex.set(session, index);
+    const events = session.snapshotEvents();
+    for (const event of events) consumeEventIntoIndex(index, event);
+    index.scannedLength = events.length;
+    return index;
+  }
+  if (typeof session.length === 'number' && typeof session.eventAt === 'function') {
+    const total = session.length;
+    if (total < index.scannedLength) {
+      index.scannedLength = 0; index.openTurn = null; index.failedByEnvelope.clear();
+    }
+    for (let seq = index.scannedLength + 1; seq <= total; seq++) {
+      const event = session.eventAt(seq);
+      if (event) consumeEventIntoIndex(index, event);
+    }
+    index.scannedLength = total;
+    return index;
+  }
+  const events = session.snapshotEvents();
+  if (events.length < index.scannedLength) {
+    index.scannedLength = 0; index.openTurn = null; index.failedByEnvelope.clear();
+  }
+  for (let i = index.scannedLength; i < events.length; i++) consumeEventIntoIndex(index, events[i]);
+  index.scannedLength = events.length;
+  return index;
+}
+
 export function retireFailedPlannerInputs(session,{turn,step,signal,messages=[]}) {
   signal?.throwIfAborted();
   if(step!==1)return 0;
   const claimed=new Set(messages.map(companionEnvelope).filter(Boolean));
   if(!claimed.size)return 0;
-  let previous,retired=0;
+  const index=updateFailedIndex(session);
   const nodes=new Set(session.surface.nodes),head=session.surface.nodes[0];
-  for(const event of session.snapshotEvents()){
-    if(event.type==='turn/start')previous={turn:event.data.turn,inputs:[],sideEffects:false};
-    else if(previous&&event.type==='user/message') {
-      if(nodes.has(event.seq)&&event.seq!==head&&claimed.has(companionEnvelope(event.data)))previous.inputs.push(event.seq);
-    }else if(previous&&(event.type==='assistant/message'||event.type==='tool/result'))previous.sideEffects=true;
-    else if(previous&&event.type==='turn/end'){
-      if(previous.turn<turn&&event.data.reason?.kind==='error'&&!previous.sideEffects){
-        for(const seq of previous.inputs){
-          signal?.throwIfAborted();
-          session.append('system/message',{turn,step,message:createSystemMessage('')},
-            {surfaceOp:{op:'replace',startSeq:seq,endSeq:seq},sourceEventSeqs:[seq]});
-          retired++;
-        }
-      }
-      previous=undefined;
+  let retired=0;
+  for(const envelope of claimed) {
+    const entries=index.failedByEnvelope.get(envelope);
+    if(!entries?.length)continue;
+    const remaining=[];
+    for(const item of entries) {
+      if(!nodes.has(item.seq))continue;
+      if(item.turn<turn&&item.seq!==head) {
+        signal?.throwIfAborted();
+        session.append('system/message',{turn,step,message:createSystemMessage('')},
+          {surfaceOp:{op:'replace',startSeq:item.seq,endSeq:item.seq},sourceEventSeqs:[item.seq]});
+        retired++;
+      } else remaining.push(item);
     }
+    if(remaining.length)index.failedByEnvelope.set(envelope,remaining);
+    else index.failedByEnvelope.delete(envelope);
   }
   return retired;
 }

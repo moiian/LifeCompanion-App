@@ -26,6 +26,39 @@ internal class NativeCompanionClient(private val assets: android.content.res.Ass
         return NativeCompanionPage(value.getJSONArray("messages").objects().map(NativeCompanionJson::message), value.getBoolean("hasMore"),
             value.stringOrNull("nextBefore"), value.getString("nextAfter"), NativeCompanionJson.status(value.getJSONObject("status")))
     }
+    /** Strictly read-only D5 Persona Observation fetch (0 DB writes, 0 LLM calls). */
+    suspend fun affect(id: String): NativePersonaObservation = NativeCompanionObservationJson.observation(
+        transport.json("$base/${segment(id)}/affect"))
+    /** Strictly read-only paginated D5 change history fetch (0 DB writes, 0 LLM calls). */
+    suspend fun affectChanges(
+        id: String,
+        kind: String = "all",
+        cursor: String? = null,
+        limit: Int = 10,
+    ): NativePersonaChangesPage {
+        val params = buildList {
+            add("kind=${segment(kind)}")
+            add("limit=${limit.coerceIn(1, 20)}")
+            if (!cursor.isNullOrBlank()) add("cursor=${segment(cursor)}")
+        }.joinToString("&")
+        return NativeCompanionObservationJson.changesPage(
+            transport.json("$base/${segment(id)}/affect/changes?$params"))
+    }
+    /** Strictly read-only paginated V3.1 life/activity timeline fetch (0 DB writes, 0 LLM calls). */
+    suspend fun affectTimeline(
+        id: String,
+        kind: String = "all",
+        cursor: String? = null,
+        limit: Int = 10,
+    ): NativePersonaTimelinePage {
+        val params = buildList {
+            add("kind=${segment(kind)}")
+            add("limit=${limit.coerceIn(1, 25)}")
+            if (!cursor.isNullOrBlank()) add("cursor=${segment(cursor)}")
+        }.joinToString("&")
+        return NativeCompanionObservationJson.timelinePage(
+            transport.json("$base/${segment(id)}/affect/timeline?$params"))
+    }
     suspend fun send(id: String, payload: JSONObject): NativeCompanionMessage = NativeCompanionJson.message(
         transport.json("$base/${segment(id)}/messages", "POST", payload))
     suspend fun read(id: String, messageId: String) = transport.json("$base/${segment(id)}/read", "POST", JSONObject().put("messageId", messageId))

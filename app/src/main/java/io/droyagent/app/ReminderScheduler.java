@@ -86,7 +86,8 @@ final class ReminderScheduler {
             long triggerAt = useElapsed ? next.optLong("elapsedDue", SystemClock.elapsedRealtime()) : dueAtUtc;
             if (useElapsed) {
                 long projectedUtc = nowUtc + (triggerAt - SystemClock.elapsedRealtime());
-                if (Math.abs(projectedUtc - dueAtUtc) > 60_000L) {
+                if (Math.abs(projectedUtc - dueAtUtc) > 60_000L
+                        || (triggerAt <= SystemClock.elapsedRealtime() && nowUtc < dueAtUtc)) {
                     useElapsed = false;
                     triggerAt = dueAtUtc;
                 }
@@ -134,6 +135,9 @@ final class ReminderScheduler {
         Context app = context.getApplicationContext();
         String op = request.getString("operation");
         CompanionReminderStore store = store(app);
+        // Serialize bridge mutations with the receiver's durable claim and
+        // notification receipt; never let a late update replace a fired body.
+        synchronized (LOCK) {
         return switch (op) {
             case "status" -> new JSONObject()
                 .put("exactAllowed", canScheduleExact(app))
@@ -147,12 +151,17 @@ final class ReminderScheduler {
                 saved.put("alarmMode", mode).put("exactAllowed", exact);
                 yield new JSONObject().put("reminder", saved).put("alarmMode", mode).put("exactAllowed", exact);
             }
+            case "personalize" -> {
+                JSONObject saved = store.personalize(request, System.currentTimeMillis());
+                yield new JSONObject().put("reminder", saved == null ? JSONObject.NULL : saved);
+            }
             case "cancel" -> {
                 int count = store.cancel(
                     request.optString("reminderId", ""),
                     request.optString("companionId", ""),
                     request.optString("sourceMessageId", ""),
-                    request.optString("reason", "cancelled"));
+                    request.optString("reason", "cancelled"),
+                    request.optInt("generation", -1));
                 rearm(app);
                 emitAnonymousTrace(app, "cancelled", "none", canScheduleExact(app), 0L, store.armedCount(), "completed");
                 yield new JSONObject().put("cancelled", count);
@@ -163,21 +172,37 @@ final class ReminderScheduler {
                 yield new JSONObject().put("items", items).put("exactAllowed", canScheduleExact(app));
             }
             case "sync", "reconcileList" -> {
+                // The runtime's timer may wake before the Android broadcast.
+                // Both use the same native claim/notification owner. Do not
+                // callback into the runtime while it awaits this bridge call.
+                deliverDueLocally(app, "bridge", false);
                 JSONArray items = new JSONArray();
-                for (JSONObject row : store.listDueUnreconciled()) items.put(row);
+                for (JSONObject row : store.listAll("")) {
+                    String state = row.optString("state");
+                    if ("armed".equals(state) || "cancelled".equals(state) || "blocked".equals(state)
+                            || (("due_committed".equals(state) || "expired".equals(state)) && !row.has("chatCommittedAtUtc"))) {
+                        items.put(row);
+                    }
+                }
                 yield new JSONObject().put("records", items).put("items", items).put("exactAllowed", canScheduleExact(app));
             }
             case "reconciled", "markReconciled" -> {
                 boolean updated = store.markChatReconciled(
                     request.getString("reminderId"),
+                    request.optInt("generation", -1),
                     request.optLong("chatCommittedAtUtc", System.currentTimeMillis()));
                 yield new JSONObject().put("updated", updated);
             }
             default -> throw new IllegalArgumentException("REMINDER_UNKNOWN_OPERATION");
         };
+        }
     }
 
     static void deliverDueLocally(Context context, String trigger) {
+        deliverDueLocally(context, trigger, true);
+    }
+
+    private static void deliverDueLocally(Context context, String trigger, boolean notifyRuntime) {
         Context app = context.getApplicationContext();
         // Never bypass explicit stop or active offline maintenance.
         if (BackgroundRuntime.explicitlyStopped(app) || ProductPermissions.stopped(app)
@@ -194,9 +219,16 @@ final class ReminderScheduler {
                 emitAnonymousTrace(app, "fired", "none", canScheduleExact(app), 0L, 0, "error");
                 return;
             }
-            rearm(app);
-        }
-        if (claimed.isEmpty()) return;
+            if (!claimed.isEmpty() || !"bridge".equals(trigger)) rearm(app);
+            // Recover a claim persisted before the notification receipt. The
+            // existing ProactiveNoticeStore handles stable-ID replay quietly.
+            // Do not retry a recorded failed/unknown external side effect.
+            for (JSONObject row : store(app).listDueUnreconciled()) {
+                if ("due_committed".equals(row.optString("state")) && !row.has("noticeOutcome")
+                        && claimed.stream().noneMatch(item -> item.optString("reminderId").equals(row.optString("reminderId"))))
+                    claimed.add(row);
+            }
+            if (claimed.isEmpty()) return;
         for (JSONObject row : claimed) {
             String reminderId = row.optString("reminderId");
             long latenessMs = Math.max(0L, nowUtc - row.optLong("dueAtUtc", nowUtc));
@@ -218,8 +250,10 @@ final class ReminderScheduler {
             emitAnonymousTrace(app, "notified", mode, exact, latenessMs, store(app).armedCount(),
                 "published".equals(outcome) || "suppressed".equals(outcome) || "disabled".equals(outcome) ? "completed" : "error");
         }
+        }
         // Best-effort live reconcile if Node runtime is already awake. Never start FGS or Basalt.
-        if (RuntimeService.ready) {
+        // Outside LOCK: the runtime's bridge sync needs the same lock.
+        if (notifyRuntime && RuntimeService.ready) {
             notifyRuntimeReconcile();
         }
     }

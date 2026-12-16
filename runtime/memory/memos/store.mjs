@@ -48,8 +48,8 @@ export class MemosMemoryStore {
   forget(args) { return this.#request('forget', args); }
   forgetPlan(args) { return this.#request('forget-plan', args); }
   get(args) { return this.#request('get', args); }
-  query(args = {}) { return this.#request('query', args); }
-  search(args = {}) { return this.#request('search', args); }
+  query(args = {}) { return this.#request('query', typeof args?.query === 'string' ? { ...args, query: normalizeSearchQuery(args.query) } : args); }
+  search(args = {}) { return this.#request('search', typeof args?.query === 'string' ? { ...args, query: normalizeSearchQuery(args.query) } : args); }
   setEmbedding(args) { return this.#request('set-embedding', args); }
   pendingEmbeddings(args) { return this.#request('pending-embeddings', args); }
   suppress(args) { return this.#request('suppress', args); }
@@ -65,4 +65,8 @@ export class MemosMemoryStore {
       finally { await this.#worker.terminate(); }
     })(); return this.#closePromise;
   }
+}
+
+export function normalizeSearchQuery(value) {
+  return typeof value === 'string' ? value.normalize('NFKC') : value;
 }

@@ -125,15 +125,16 @@ function validateModel(value) {
   return clone(value);
 }
 function validateSettings(value, current) {
-  fields(value, ['proactiveEnabled', 'quietHours', 'allowProfanity', 'memoryEnabled', 'stickerPackIds']);
+  fields(value, ['proactiveEnabled', 'quietHours', 'allowProfanity', 'memoryEnabled', 'stickerPackIds', 'affectEnabled', 'affectMode']);
   if (value.stickerPackIds !== undefined) {
     if (!Array.isArray(value.stickerPackIds) || value.stickerPackIds.length > 100
       || value.stickerPackIds.some(value => typeof value !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/u.test(value))
       || new Set(value.stickerPackIds).size !== value.stickerPackIds.length) fail('COMPANION_INVALID_INPUT');
   }
-  for (const key of ['proactiveEnabled', 'allowProfanity', 'memoryEnabled']) {
+  for (const key of ['proactiveEnabled', 'allowProfanity', 'memoryEnabled', 'affectEnabled']) {
     if (value[key] !== undefined && typeof value[key] !== 'boolean') fail('COMPANION_INVALID_INPUT');
   }
+  if (value.affectMode !== undefined && !['appraisal', 'direct', 'off'].includes(value.affectMode)) fail('COMPANION_INVALID_INPUT');
   if (value.quietHours !== undefined) {
     if (value.quietHours !== null) {
       fields(value.quietHours, ['enabled', 'start', 'end']);
@@ -708,6 +709,51 @@ export class CompanionStore {
       : this.#db.prepare('SELECT * FROM sessions WHERE companion_id=? AND kind=? ORDER BY rowid').all(companionId, kind);
     return rows.map(row => ({ companionId, sessionId: row.session_id, kind: row.kind, workspaceId: row.workspace_id, taskId: row.task_id }));
   }
+  /** Registers an inactive chat session owner before agent creation so a crash
+   * before CAS promotion never leaves an unprotected orphan session. */
+  async registerProvisionalChatSession(companionId, { sessionId, workspaceId } = {}) {
+    this.#profile(companionId);
+    id(sessionId); id(workspaceId);
+    return this.#transaction(() => {
+      const profile = this.#profile(companionId);
+      if (profile.workspaceId !== workspaceId) fail('COMPANION_SESSION_CONFLICT');
+      const existing = this.#db.prepare('SELECT * FROM sessions WHERE session_id=?').get(sessionId);
+      if (existing && (existing.companion_id !== companionId || existing.kind !== 'chat' || existing.workspace_id !== workspaceId || existing.task_id !== null))
+        fail('COMPANION_SESSION_CONFLICT');
+      this.#db.prepare('INSERT OR IGNORE INTO sessions VALUES(?,?,?,?,?)').run(sessionId, companionId, 'chat', workspaceId, null);
+      return { companionId, sessionId, kind: 'chat', workspaceId, taskId: null };
+    });
+  }
+  /** Atomic P0b internal Planner epoch rotation: promotes newSessionId to
+   * profile.chatSessionId while preserving all old session owners for ownership
+   * and forget-fence enforcement. Rejects if draft/wait/revision changed. */
+  async rotateChatBinding(companionId, { expectedOldSessionId = null, newSessionId, workspaceId, expectedMemoryRevision = 0 } = {}) {
+    this.#profile(companionId);
+    if (expectedOldSessionId !== null) id(expectedOldSessionId);
+    id(newSessionId); id(workspaceId);
+    if (!Number.isSafeInteger(expectedMemoryRevision) || expectedMemoryRevision < 0) fail('COMPANION_INVALID_INPUT');
+    return this.#transaction(() => {
+      const profile = this.#profile(companionId);
+      if ((profile.chatSessionId ?? null) !== expectedOldSessionId || profile.workspaceId !== workspaceId) {
+        return { rotated: false, reason: 'binding_mismatch' };
+      }
+      const stateRow = this.#db.prepare('SELECT data FROM companion_state WHERE companion_id=?').get(companionId);
+      const state = stateRow ? JSON.parse(stateRow.data) : {};
+      if ((state.memoryRevision ?? 0) !== expectedMemoryRevision) {
+        return { rotated: false, reason: 'memory_revision_mismatch' };
+      }
+      if (state.replyDraft || state.waitingUntil || state.pendingIntent) {
+        return { rotated: false, reason: 'active_obligation' };
+      }
+      const existing = this.#db.prepare('SELECT * FROM sessions WHERE session_id=?').get(newSessionId);
+      if (existing && (existing.companion_id !== companionId || existing.kind !== 'chat' || existing.workspace_id !== workspaceId || existing.task_id !== null))
+        fail('COMPANION_SESSION_CONFLICT');
+      this.#db.prepare('INSERT OR IGNORE INTO sessions VALUES(?,?,?,?,?)').run(newSessionId, companionId, 'chat', workspaceId, null);
+      const updated = { ...profile, chatSessionId: newSessionId, updatedAt: new Date().toISOString() };
+      this.#db.prepare('UPDATE profiles SET data=? WHERE id=?').run(JSON.stringify(updated), companionId);
+      return { rotated: true, companionId, previousSessionId: expectedOldSessionId, sessionId: newSessionId, workspaceId, memoryRevision: expectedMemoryRevision };
+    });
+  }
   async retireMemorySessions(companionId,sessionIds,{sourceCaptureBoundary}={}) {
     assertCompanionId(companionId);
     if(!Array.isArray(sessionIds))fail('COMPANION_INVALID_INPUT');
@@ -773,6 +819,27 @@ export class CompanionStore {
       return [[message.id, { id: message.id, text: [...(message.text || message.transcript || '')].slice(0, 180).join(''), type: message.type }]];
     }));
   }
+  async filterUsableSourceIds(companionId, messageIds) {
+    this.#profile(companionId);
+    const unique = [...new Set((Array.isArray(messageIds) ? messageIds : []).filter(v => typeof v === 'string' && v.trim()))];
+    if (!unique.length) return new Set();
+    const stateRow = this.#db.prepare('SELECT data FROM companion_state WHERE companion_id=?').get(companionId);
+    const state = stateRow ? JSON.parse(stateRow.data) : {};
+    const forgotten = new Set(state.forgottenMessageIds ?? []);
+    const through = Number((state.forgottenThrough ?? 'seq:0').slice(4));
+    const usable = new Set();
+    for (let i = 0; i < unique.length; i += 200) {
+      const chunk = unique.slice(i, i + 200);
+      const rows = this.#db.prepare('SELECT seq,message_id,data FROM messages WHERE companion_id=? AND message_id IN (' + chunk.map(() => '?').join(',') + ')').all(companionId, ...chunk);
+      for (const row of rows) {
+        if (row.seq <= through || forgotten.has(row.message_id)) continue;
+        const msg = JSON.parse(row.data);
+        if (msg.contextExcluded || msg.role === 'system' || msg.type === 'task') continue;
+        usable.add(row.message_id);
+      }
+    }
+    return usable;
+  }
   async getMessageCursor(companionId,messageId) {
     this.#profile(companionId);id(messageId);
     const row=this.#db.prepare('SELECT seq FROM messages WHERE companion_id=? AND message_id=?').get(companionId,messageId);
@@ -821,6 +888,44 @@ export class CompanionStore {
   }
   async listMessages(companionId, options = {}) { return this.#listMessages(companionId, options); }
   async listVisibleMessages(companionId, options = {}) { return this.#listMessages(companionId, options, true); }
+  /** Pure read-only reverse keyset tail query using (companion_id, seq DESC)
+   * without SQL JSON predicates before LIMIT so 100k histories stay O(1). */
+  async listTailMessagesWithSeq(companionId, { before, minSeq = 0, limit = 60 } = {}) {
+    this.#profile(companionId);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) fail('COMPANION_INVALID_INPUT');
+    let floor = 0;
+    if (typeof minSeq === 'string') floor = sequence(minSeq);
+    else if (Number.isSafeInteger(minSeq) && minSeq >= 0) floor = minSeq;
+    else fail('COMPANION_INVALID_INPUT');
+    let ceiling = Number.MAX_SAFE_INTEGER;
+    if (before !== undefined && before !== null) {
+      if (typeof before === 'string') {
+        if (/^seq:\d+$/u.test(before)) {
+          ceiling = Number(before.slice(4));
+          if (!Number.isSafeInteger(ceiling) || ceiling < 1) fail('COMPANION_INVALID_INPUT');
+        } else {
+          id(before);
+          const row = this.#db.prepare('SELECT seq FROM messages WHERE companion_id=? AND message_id=?').get(companionId, before);
+          if (!row) fail('COMPANION_MESSAGE_NOT_FOUND');
+          ceiling = row.seq;
+        }
+      } else if (Number.isSafeInteger(before) && before >= 1) {
+        ceiling = before;
+      } else fail('COMPANION_INVALID_INPUT');
+    }
+    const rows = this.#db.prepare('SELECT seq,data FROM messages WHERE companion_id=? AND seq<? AND seq>? ORDER BY seq DESC LIMIT ?')
+      .all(companionId, ceiling, floor, limit + 1);
+    const hasMore = rows.length > limit;
+    const selected = rows.slice(0, limit);
+    const items = selected.map(row => ({ seq: row.seq, message: companionVisibleMessage(JSON.parse(row.data)) })).reverse();
+    return {
+      rows: items,
+      hasMore,
+      nextBefore: hasMore ? `seq:${selected.at(-1).seq}` : null,
+      maxSeq: selected[0]?.seq ?? floor,
+      minSeq: selected.at(-1)?.seq ?? floor,
+    };
+  }
   #listMessages(companionId, { before, after, limit = 50 } = {}, visible = false) {
     this.#profile(companionId);
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) fail('COMPANION_INVALID_INPUT');

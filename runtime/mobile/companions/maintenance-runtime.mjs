@@ -48,7 +48,7 @@ export function installCompanionMaintenance(runtime) {
     cancel(map, key);
     if (stopped || runtime.closed) return;
     const companionId=map===proactive?key:key.startsWith('work:')?runtime.owners.get(key.slice(5))?.companionId
-      :key.startsWith('chat:')||key.startsWith('wait:')?key.slice(5):undefined;
+      :/^(?:chat|wait|learning|growth|replay):/.test(key)?key.slice(key.indexOf(':')+1):undefined;
     const entry = { at, callback, unref, companionId, kind: map === proactive ? 'proactive' : 'recovery', deferred: held() };
     map.set(key, entry); changed();
     if (!held()) return arm(map, key, entry);

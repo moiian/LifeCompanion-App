@@ -15,19 +15,19 @@ import org.json.JSONObject
 internal object ContextTraceSanitizer {
     const val MAX_BYTES = 1024 * 1024
     private val events = setOf("startup", "receive", "enqueue", "flush", "dispatch", "delivery",
-        "learning-start", "learning-queued", "learning-end", "learning-yield", "request-start", "request-end", "admission",
+        "learning-start", "learning-queued", "learning-end", "learning-yield", "request-start", "request-end", "admission", "final-admission",
         "pressure-compaction", "request-retry", "compaction/start", "compaction/end", "restore",
         "turn-end", "image-offload", "pressure-decision", "retry-input-dedup",
-        "memory-sync", "life-check-in", "reminder")
+        "memory-sync", "life-check-in", "reminder", "epoch-rotate", "affect-update", "lease-wait")
     private val enums = mapOf(
         "pricing" to setOf("basalt", "native", "fallback"),
         "stage" to setOf("activePending", "profile", "workspace", "resolve", "agent", "resume", "mount", "create", "bind", "updateState", "dispatch",
             "restore-import", "restore-committed", "restore-failed", "restore-receipt"),
-        "kind" to setOf("planner", "replyer", "conversation-summary", "compaction", "memory-learning", "memory-recall", "expression-selection", "sticker-selection", "proactive", "unknown"),
-        "finish" to setOf("stop", "tool-calls", "max-tokens", "error", "aborted", "completed", "blocked", "cancelled", "yielded", "stale", "failed", "unknown"),
+        "kind" to setOf("planner", "replyer", "conversation-summary", "compaction", "memory-learning", "memory-recall", "expression-selection", "sticker-selection", "proactive", "scheduled-persona", "affect-appraisal", "affect-growth", "life-feedback", "title", "unknown"),
+        "finish" to setOf("stop", "tool-calls", "max-tokens", "error", "aborted", "completed", "blocked", "cancelled", "yielded", "stale", "failed", "noop", "waiting", "partial", "unknown"),
         "reasoningEffort" to setOf("off", "minimal", "low", "medium", "high", "xhigh", "max", "default"),
         "visualCapability" to setOf("image", "text", "disabled", "explicit", "unknown"),
-        "decision" to setOf("no-step", "retry-limit", "auto-disabled", "no-compactor", "recover", "shared-failed", "no-progress"),
+        "decision" to setOf("no-step", "retry-limit", "auto-disabled", "no-compactor", "recover", "shared-failed", "no-progress", "mandatory-too-large"),
         "action" to setOf("reply", "quiet", "work", "wait", "none"),
         "lifeStage" to setOf("eligible", "undo", "suppressed", "queued", "claimed", "failed", "dispatched", "delivered", "settled"),
         "lifeReason" to setOf("none", "invalid_or_expired", "stopped", "not_authorized", "quiet_hours", "busy", "pending_native_work",
@@ -35,12 +35,13 @@ internal object ContextTraceSanitizer {
         "reminderStage" to setOf("parse", "created", "armed", "confirmed", "fired", "due_committed", "chat_reconciled", "reconciled", "notified", "cancelled", "blocked", "expired", "reconcile"),
         "alarmMode" to setOf("exact", "inexact", "process", "none"),
         "noticeOutcome" to setOf("delivered", "published", "suppressed", "quiet_suppressed", "disabled", "failed", "unknown", "none"),
-        "learningScope" to setOf("facts", "language", "summary"),
-        "learningStage" to setOf("facts", "learn_style", "learn_jargon", "expression_evaluation", "expression_review", "jargon_inference", "memory_query", "summary"),
+        "learningScope" to setOf("facts", "language", "summary", "affect_growth"),
+        "learningStage" to setOf("facts", "learn_style", "learn_jargon", "expression_evaluation", "expression_review", "jargon_inference", "memory_query", "summary", "affect_growth"),
         "error" to setOf("LEGACY_STEP", "SessionPersistenceCorruptionError", "SessionPersistenceNotFoundError",
             "SessionFormatUnsupportedError", "COMPANION_MODEL_REQUIRED", "COMPANION_CANCELLED",
             "COMPANION_SESSION_CONFLICT", "INVALID_CREDENTIAL", "AbortError", "CONTEXT_WINDOW_EXCEEDED",
             "DROY_CONTEXT_PRESSURE", "DROY_IMAGE_PRESSURE", "COMPANION_CONTEXT_WINDOW_EXCEEDED",
+            "COMPANION_MANDATORY_TOO_LARGE", "BACKEND_CAPACITY_UNCERTAIN", "COGNITION_ATTEMPT_BUDGET_EXCEEDED",
             "COMPANION_MODEL_FAILED", "COMPANION_REPLY_REQUIRED", "MAX_TOKENS", "ABORTED", "TIMEOUT", "EMPTY_RESPONSE",
             "COMPANION_MODEL_MAX_TOKENS", "COMPANION_CONTEXT_COMPACTION_STALLED",
             "COMPANION_CONTEXT_SOURCE_TOO_LARGE", "COMPANION_LEARNING_STALE", "COMPANION_INVALID_LEARNING",
@@ -56,15 +57,16 @@ internal object ContextTraceSanitizer {
             "SYNC_DIVERGED", "SYNC_LOCAL_CONFLICT", "SYNC_REPOSITORY_CHANGED", "SYNC_OPERATION_FAILED", "unknown"),
     )
     private val numbers = setOf("time", "relativeMs", "request", "committed", "draftParts", "targetWidth",
-        "targetHeight", "turn", "step", "window", "outputCap", "estimatedInput", "nativeEstimate",
+        "targetHeight", "turn", "step", "window", "outputCap", "declaredCap", "sdkEffectiveCap", "estimatedInput", "piEstimate", "projectedToolTokens", "nativeEstimate",
         "threshold", "images", "visualTokens", "toolResults", "toolCalls", "snapshots", "snapshotTokens",
         "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens", "before",
-        "after", "pending", "delivered", "elapsedMs", "offloadedImages", "pressureAttempts", "retiredInputs",
+        "after", "pending", "delivered", "elapsedMs", "leaseWaitMs", "ttftMs", "offloadedImages", "pressureAttempts", "retiredInputs",
         "reasoningChars", "textChars", "requestedImages", "verifiedImages", "uncovered", "steered", "quieted",
-        "lifeCount", "latenessMs", "netGain", "learningBudget")
+        "lifeCount", "latenessMs", "netGain", "learningBudget", "tailRows", "tailPages", "stateBytes", "bridgeTokens", "recallTokens", "affectTokens", "omittedCount")
     private val booleans = setOf("recovery", "hasUsage", "existing", "ready", "chatQuiet", "globalQuiet",
         "compactorAvailable", "autoEnabled", "stepAvailable", "hard", "nativeProgress", "sharedProgress",
-        "exactAllowed", "appForeground", "deviceInteractive", "deviceIdle", "powerSave", "nativeRegionSame", "hasMore")
+        "exactAllowed", "appForeground", "deviceInteractive", "deviceIdle", "powerSave", "nativeRegionSame", "hasMore",
+        "deterministicArchive", "epochRotated", "backendIdleConfirmed", "tailReadOnly")
     private val uuid = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
 
     fun sanitize(bytes: ByteArray): ByteArray {
