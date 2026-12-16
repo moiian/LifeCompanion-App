@@ -7,8 +7,8 @@ start_date:'2030-01-01',end_date:'2030-01-31',goals:[{id:'demo',title:'Demo',des
 tasks:[{id:'demo_a',goal_id:'demo',title:'A',description:'',completion:'manual',repeat:'daily',points:2},
 {id:'demo_b',goal_id:'demo',title:'B',description:'',completion:'manual',repeat:'weekly',weekdays:[3],points:3},
 {id:'demo_c',goal_id:'demo',title:'C',description:'',completion:'manual',repeat:'once',date:'2030-01-02',points:1}]};
-const fixture=()=>{const s=initialState();applyPlan(s,plan);setSettings(s,{companion_id:'fixture',enabled:true});return s;};
-const act=(s,key,task='a',type='complete',at=epoch,revision=1)=>applyAction(s,{event_id:key,instance_id:'demo_'+task+'@2030-01-02',revision,type},at,'batch_'+key);
+const fixture=(real=false)=>{const s=initialState();applyPlan(s,real?{...plan,sample:false,tasks:plan.tasks.map(t=>({...t,id:t.id.replace('demo_','real_')}))}:plan);setSettings(s,{companion_id:'fixture',enabled:true});return s;};
+const act=(s,key,task='a',type='complete',at=epoch,revision=1)=>applyAction(s,{event_id:key,instance_id:(s.plan.sample?'demo_':'real_')+task+'@2030-01-02',revision,type},at,'batch_'+key);
 test('strict plan and requirements validation',()=>{
  assert.equal(normalizePlan(plan).tasks.length,3);
  assert.throws(()=>normalizePlan({...plan,command:'bad'}));
@@ -38,7 +38,7 @@ test('plan update retains earned values and rejects stale or conflicting docs',(
  assert.equal(act(s,'undo','a','undo',epoch,2).changed,true);assert.equal(lifeView(s,epoch).points,0);
 });
 test('pending facts never delay first eligibility; undo and authorization',()=>{
- const s=fixture();act(s,'one');act(s,'two','b','complete',epoch+15000);act(s,'three','c','complete',epoch+50000);
+ const s=fixture(true);act(s,'one');act(s,'two','b','complete',epoch+15000);act(s,'three','c','complete',epoch+50000);
  assert.equal(s.batches.length,1);const b=s.batches[0];assert.equal(b.due,epoch);
  assert.equal(batchFacts(s,b,epoch+60000).length,3);
  act(s,'four','b','undo',epoch+55000);assert.equal(batchFacts(s,b,epoch+60000).length,2);
@@ -46,7 +46,7 @@ test('pending facts never delay first eligibility; undo and authorization',()=>{
  setSettings(s,{companion_id:'fixture',enabled:false});assert.equal(batchFacts(s,b,epoch).length,0);
 });
 test('no feedback from different sample domain, expiry and stale day',()=>{
- const s=fixture();act(s,'one');assert.equal(batchFacts(s,s.batches[0],epoch+300000).length,0);
+ const s=fixture();act(s,'one');assert.equal(s.batches.length,0);assert.equal(batchFacts(s,s.batches[0],epoch+300000).length,0);
  assert.throws(()=>act(s,'two','b','complete',epoch+86400000));
  assert.equal(feedbackDocument(s,2).events.length,1);
  applyPlan(s,{...plan,sample:false,revision:2,goals:[{id:'g',title:'Real',description:''}],tasks:[{...plan.tasks[0],id:'r',goal_id:'g'}]});
@@ -67,7 +67,7 @@ test('reward redemption is atomic with balance and idempotency; undo is not bloc
 });
 
 test('multi-recipient preference is durable data; each event earns once, each selected recipient gets its own batch',()=>{
- const s=fixture();setSettings(s,{companion_ids:['a','b','a'],enabled:true});
+ const s=fixture(true);setSettings(s,{companion_ids:['a','b','a'],enabled:true});
  act(s,'one');act(s,'two','b','complete',epoch+8000);act(s,'three','c','complete',epoch+15000);
  assert.equal(s.events.length,3);assert.equal(lifeView(s,epoch).points,6);
  assert.deepEqual(lifeView(s,epoch).settings,{companion_ids:['a','b'],enabled:true});
@@ -85,7 +85,7 @@ test('multi-recipient preference is durable data; each event earns once, each se
 });
 
 test('late pending event retains its own five minute lifetime',()=>{
- const s=fixture();act(s,'one');act(s,'two','b','complete',epoch+299000);
+ const s=fixture(true);act(s,'one');act(s,'two','b','complete',epoch+299000);
  assert.equal(s.batches[0].due,epoch);
  assert.deepEqual(batchFacts(s,s.batches[0],epoch+300001).map(e=>e.event_id),['two']);
 });

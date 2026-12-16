@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {LifeService} from '../life/service.mjs';
 import {initialState} from '../life/contract.mjs';
-const plan={schema_version:1,plan_id:'life',revision:1,requirements_revision:1,sample:true,title:'Synthetic',zone:'Asia/Shanghai',
+const plan={schema_version:1,plan_id:'life',revision:1,requirements_revision:1,sample:false,title:'Synthetic',zone:'Asia/Shanghai',
  start_date:'2030-01-01',end_date:'2030-01-31',goals:[{id:'g',title:'G',description:''}],
- tasks:['a','b','c'].map(id=>({id:'demo_'+id,goal_id:'g',title:id,description:'',completion:'manual',repeat:'daily',points:1}))};
-function fixture({ready=true,quiet=false,busy=false,wakeResult=true,multiple=false}={}){
+ tasks:['a','b','c'].map(id=>({id:'fixture_'+id,goal_id:'g',title:id,description:'',completion:'manual',repeat:'daily',points:1}))};
+function fixture({ready=true,quiet=false,busy=false,wakeResult=true,multiple=false,sample=false}={}){
  let now=Date.parse('2030-01-02T10:00:00+08:00'),state=initialState(),counter=0,armed;
  const live={phase:'idle',revision:0,pending:[],workTasks:new Map()},calls=[];
  const store={read:()=>structuredClone(state),mutate(fn){const next=structuredClone(state);const value=fn(next);state=next;return value;},close(){}};
@@ -17,9 +17,9 @@ function fixture({ready=true,quiet=false,busy=false,wakeResult=true,multiple=fal
   profileForUse:async id=>profiles.find(p=>p.id===id),clock:async()=>({currentTime:new Date(now).toISOString(),timeZone:'Asia/Shanghai'}),
   chatExecution:id=>({quiescent:typeof busy==='function'?!busy(id):!busy}),maintenance:{recovery(_key,at,fn){armed={at,fn};},cancelRecovery(){armed=null;}},
   wake:async(id,intent)=>{calls.push({id,intent});return wakeResult;}};
- const s=new LifeService(rt,{store,now:()=>now,uuid:()=> 'batch-'+(++counter)});s.import(plan);
+ const s=new LifeService(rt,{store,now:()=>now,uuid:()=> 'batch-'+(++counter)});s.import({...plan,sample});
  return {s,rt,profile,store,calls,advance:ms=>{now+=ms;},get armed(){return armed;},
-  complete:(key,task='a',type='complete')=>s.action({event_id:key,instance_id:'demo_'+task+'@2030-01-02',revision:1,type})};
+  complete:(key,task='a',type='complete')=>s.action({event_id:key,instance_id:'fixture_'+task+'@2030-01-02',revision:1,type})};
 }
 test('same pending completions naturally share immediate wake, record receipt, do not replay',async()=>{
  const f=fixture();await f.s.settings({companion_id:f.profile.id,enabled:true});
@@ -143,10 +143,10 @@ test('quiet and no-reply terminal outcomes never dispatch the same claim again',
 
 test('product API returns real changed receipts and keeps confirmed sync token server-side',async()=>{
  const f=fixture();await f.s.settings({companion_id:f.profile.id,enabled:true});
- const req={event_id:'p1',task_id:'demo_a',day:'2030-01-02',revision:1,type:'complete'};
+ const req={event_id:'p1',task_id:'fixture_a',day:'2030-01-02',revision:1,type:'complete'};
  assert.equal(f.s.checkIn(req).changed,true);assert.equal(f.s.checkIn(req).changed,false);
  await f.s.dispatch();assert.equal(f.calls.length,1);
- const remote={repo_id:1,head:'a'.repeat(40),sample:true,docs:{plan:null,requirements:null,feedback:null,ledger:null}};
+ const remote={repo_id:1,head:'a'.repeat(40),sample:false,docs:{plan:null,requirements:null,feedback:null,ledger:null}};
  const before=JSON.stringify(f.store.read()),p=f.s.syncPreview({remote});
  assert.equal(p.ready,true);assert.equal(p.write_count,3);assert.equal(JSON.stringify(f.store.read()),before);
  assert.equal(p.upload_documents.ledger.events.length,1);
@@ -166,7 +166,7 @@ test('manual preview checks local revision and expiry without changing existing 
  assert.equal(f.store.read().plan.title,original.title);
  f.s.importChecked({expectedRevision:1,plan:proposed});
  assert.throws(()=>f.s.importChecked({expectedRevision:1,plan:proposed}),/LIFE_PLAN_CONFLICT/);
- const remote={repo_id:1,head:'a'.repeat(40),sample:true,docs:{plan:null,requirements:null,feedback:null,ledger:null}};
+ const remote={repo_id:1,head:'a'.repeat(40),sample:false,docs:{plan:null,requirements:null,feedback:null,ledger:null}};
  const p=f.s.syncPreview({remote});f.advance(600001);
  assert.throws(()=>f.s.syncPrepare({preview_id:p.preview_id,repo_id:1,head:remote.head}),/LIFE_SYNC_CONFLICT/);
 });
@@ -179,4 +179,71 @@ test('advanced ledger recovery checks compatible remote plan in addition to orig
  const preview=fresh.s.ledgerPreview({mode:'restore',remote,feedback:null,remotePlan:plan});
  assert.equal(preview.balance,1);assert.equal(fresh.store.read().events.length,0);
  fresh.s.ledgerRestore({document:preview.document,expected:preview.expected});assert.equal(fresh.store.read().events.length,1);
+});
+
+test('new check-in and redemption share one immediate typed wake per recipient; duplicate receipt never requeues',async()=>{
+ const f=fixture({multiple:true});await f.s.settings({companion_ids:[f.profile.id,'companion-second'],enabled:true});
+ f.complete('earned');const due=f.armed.at;
+ f.s.reward({type:'add',reward_id:'r',title:'Reward',cost:1});
+ const redeem={type:'redeem',reward_id:'r',redemption_id:'earned'};
+ assert.equal(f.s.reward(redeem).changed,true);assert.equal(f.s.reward(redeem).changed,false);
+ assert.equal(f.armed.at,due);assert.equal((await f.s.view()).points,0);
+ await f.s.dispatch();await f.s.dispatch();
+ assert.equal(f.calls.length,2);
+ for(const {id,intent} of f.calls){
+  assert.deepEqual(intent.completions.map(e=>[e.kind,e.event_id]),[['check_in','earned'],['reward_redeemed','reward:earned']]);
+  assert.equal(intent.completions[1].cost,1);assert.equal(intent.sourceIds.length,0);
+  assert.equal(f.s.validBatch(id,intent.lifeBatchId),true);
+  f.s.recordDelivery(id,intent.lifeBatchId,['m-'+id]);
+ }
+ await f.s.dispatch();assert.equal(f.calls.length,2);
+});
+test('refund cancels only pending reward fact, invalidates claimed mixed draft, and a new spend gets a new fact',async()=>{
+ const f=fixture();await f.s.settings({companion_id:f.profile.id,enabled:true});
+ f.complete('a');f.s.reward({type:'add',reward_id:'r',title:'Reward',cost:1});
+ const spend=id=>f.s.reward({type:'redeem',reward_id:'r',redemption_id:id});
+ const refund=(id,refund_id)=>f.s.reward({type:'refund',redemption_id:id,refund_id});
+ spend('x');refund('x','f1');spend('y');
+ await f.s.dispatch();const {id,intent}=f.calls[0];
+ assert.deepEqual(intent.completions.map(e=>e.event_id),['a','reward:y']);
+ refund('y','f2');assert.equal(f.s.validBatch(id,intent.lifeBatchId),false);
+ spend('z');await f.s.dispatch();
+ assert.deepEqual(f.calls[1].intent.completions.map(e=>e.event_id),['reward:z']);
+ assert.equal((await f.s.view()).points,0);
+});
+test('sample, disabled selection and restored reward history never dispatch new feedback',async()=>{
+ for(const sample of [true,false]){
+  const f=fixture({sample});
+  if(sample)await f.s.settings({companion_id:f.profile.id,enabled:true});
+  f.complete('a');f.s.reward({type:'add',reward_id:'r',title:'Reward',cost:1});
+  f.s.reward({type:'redeem',reward_id:'r',redemption_id:'x'});
+  await f.s.dispatch();assert.equal(f.calls.length,0);assert.equal(f.store.read().batches.length,0);
+  if(!sample){
+   const fresh=fixture();await fresh.s.settings({companion_id:fresh.profile.id,enabled:true});
+   const remote=f.s.ledgerPreview({mode:'upload',remote:null,feedback:null}).document;
+   const p=fresh.s.ledgerPreview({mode:'restore',remote,feedback:null});
+   fresh.s.ledgerRestore({document:p.document,expected:p.expected});
+   await fresh.s.dispatch();assert.equal(fresh.calls.length,0);
+   assert.equal(fresh.s.reward({type:'redeem',reward_id:'r',redemption_id:'x'}).changed,false);
+  }
+ }
+});
+test('reward feedback follows existing busy, quiet and expiry gates',async()=>{
+ for(const opts of [{quiet:true},{busy:true}]){
+  const f=fixture(opts);f.complete('a');f.s.reward({type:'add',reward_id:'r',title:'Reward',cost:1});
+  await f.s.settings({companion_id:f.profile.id,enabled:true});
+  f.s.reward({type:'redeem',reward_id:'r',redemption_id:'x'});
+  await f.s.dispatch();assert.equal(f.calls.length,0);
+  f.advance(300001);await f.s.dispatch();assert.equal(f.calls.length,0);
+  assert.equal(f.store.read().batches[0].status,'suppressed');
+ }
+});
+test('a claimed reward survives restart as a fence and is not redispatched',async()=>{
+ const f=fixture();f.complete('a');f.s.reward({type:'add',reward_id:'r',title:'Reward',cost:1});
+ await f.s.settings({companion_id:f.profile.id,enabled:true});
+ f.s.reward({type:'redeem',reward_id:'r',redemption_id:'x'});
+ await f.s.dispatch();assert.equal(f.calls.length,1);
+ const restarted=new LifeService(f.rt,{store:f.store,now:()=>Date.parse('2030-01-02T10:00:00+08:00'),uuid:()=> 'new-batch'});
+ restarted.arm();await restarted.dispatch();assert.equal(f.calls.length,1);
+ assert.equal(f.store.read().batches[0].status,'claimed');
 });
