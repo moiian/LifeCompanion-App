@@ -75,4 +75,16 @@
     <string name="stage_public">公开表达</string>
     <string name="stage_back">返回</string>
     <string name="stage_profile_of">查看 %1$s 的个人主页</string>
+    <string name="stage_distant">疏远</string>
+    <string name="stage_warm">温暖</string>
+    <string name="stage_deep">深厚</string>
+    <string name="stage_guarded">有所保留</string>
+    <string name="stage_opening">逐渐敞开</string>
+    <string name="stage_close_relation">亲近</string>
+    <string name="stage_trusted_close">信赖亲近</string>
+    <string name="stage_cautious">谨慎</string>
+    <string name="stage_reliable">可靠</string>
+    <string name="stage_firm">坚定</string>
+    <string name="stage_mood_history_short">心情记录</string>
+    <string name="stage_mood_history_desc">情绪与状态历史</string>
 </resources>
