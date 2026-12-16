@@ -322,7 +322,7 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
 @Composable internal fun PersonaStageScreen(
     person:StagePerson,people:List<StagePerson>,view:StageView?,zone:ZoneId,
     avatar:@Composable (StagePerson,Dp)->Unit,onSelect:(String)->Unit,onBack:()->Unit,
-    changes:StageHistory?=null,loading:Boolean=false,onChangesFilter:(String)->Unit={},onMoreChanges:()->Unit={},
+    changes:StageHistory?=null,detailTimeline:StageHistory?=null,onTimelineFilter:(String)->Unit={},loading:Boolean=false,onChangesFilter:(String)->Unit={},onMoreChanges:()->Unit={},
     onMoreTimeline:()->Unit={},onRefresh:()->Unit={},animationAllowed:Boolean=true
 ){
     var pageName by rememberSaveable(person.id){mutableStateOf(StagePage.HOME.name)}
@@ -335,8 +335,8 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
     val lifeState=LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val p=palette(MaterialTheme.colorScheme.surface.luminance()<.45f,view?.mood?.key,view?.virtual?.kind=="sleep")
     // Avoid retaining an event object after a revision/restore fence.
-    val event=(view?.timeline?.items.orEmpty()+changes?.items.orEmpty()).firstOrNull{it.id==eventId}
-    fun go(dest:StagePage){pageName=dest.name;filter="all";numbers=false;eventId=null;if(dest==StagePage.CHANGES)onChangesFilter("all")}
+    val event=(view?.timeline?.items.orEmpty()+detailTimeline?.items.orEmpty()+changes?.items.orEmpty()).firstOrNull{it.id==eventId}
+    fun go(dest:StagePage){pageName=dest.name;filter="all";numbers=false;eventId=null;if(dest==StagePage.CHANGES)onChangesFilter("all");if(dest==StagePage.HISTORY)onTimelineFilter("all")}
     fun back(){if(page==StagePage.HOME)onBack()else go(StagePage.HOME)}
     BackHandler(page!=StagePage.HOME){back()}
     CompositionLocalProvider(LocalStage provides p){
@@ -373,7 +373,7 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
                             }
                         }else Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
                             notice(view)?.let{Small(it)}
-                            PersonaDetail(page,view,zone,numbers,{numbers=!numbers},filter,{filter=it;if(page==StagePage.CHANGES)onChangesFilter(it)},changes,loading,onMoreChanges,onMoreTimeline,::go){eventId=it.id}
+                            PersonaDetail(page,if(page==StagePage.HISTORY&&detailTimeline!=null)view?.copy(timeline=detailTimeline)else view,zone,numbers,{numbers=!numbers},filter,{filter=it;if(page==StagePage.CHANGES)onChangesFilter(it);if(page==StagePage.HISTORY)onTimelineFilter(it)},changes,loading,onMoreChanges,onMoreTimeline,::go){eventId=it.id}
                         }
                     }
                 }
