@@ -150,10 +150,29 @@ final class CompanionReminderStore {
         if (input.has("quietHours") && !input.isNull("quietHours")) row.put("quietHours", new JSONObject(input.getJSONObject("quietHours").toString()));
         if (input.has("timeZone") && !input.isNull("timeZone")) row.put("timeZone", input.optString("timeZone", ""));
         row.put("missed", false);
+        // For v9, a reschedule uses a new identity. Atomically arm it and
+        // fence the previous armed generation, retaining an already-fired receipt.
+        String replacesId = input.optString("replacesReminderId", "");
+        JSONObject previous = null;
+        if (!replacesId.isEmpty()) {
+            if (!isValidId(replacesId) || replacesId.equals(reminderId))
+                throw new IllegalArgumentException("REMINDER_INVALID_REPLACEMENT");
+            previous = records.get(replacesId);
+            if (previous != null && !companionId.equals(previous.optString("companionId")))
+                throw new IllegalArgumentException("REMINDER_SCOPE_MISMATCH");
+            if (previous != null && "armed".equals(previous.optString("state"))) {
+                if (input.optInt("replacesGeneration", -1) != previous.optInt("generation"))
+                    throw new IllegalArgumentException("REMINDER_STALE_REPLACEMENT");
+                JSONObject fenced = copy(previous);
+                fenced.put("state", "cancelled").put("generation", previous.optInt("generation") + 1);
+                records.put(replacesId, fenced);
+            }
+        }
         records.put(reminderId, row);
         try { persist(); }
         catch (Exception failure) {
             if (existing == null) records.remove(reminderId); else records.put(reminderId, existing);
+            if (previous != null) records.put(replacesId, previous);
             throw failure;
         }
         return copy(row);
