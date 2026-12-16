@@ -269,6 +269,8 @@ test('C2: fast explicit reminder persists before confirmation, ignores normal ch
   // 3. Offline native alarm delivers notification and marks due_committed; reconcile writes chat bubble with notification:false (single ownership).
   nativeDue.push({
     reminderId: armed[0].reminderId,
+    companionId: armed[0].companionId,
+    messageId: armed[0].messageId,
     generation: armed[0].generation,
     state: 'due_committed',
     firedAtUtc: Date.parse('2026-12-15T12:00:31Z'),
