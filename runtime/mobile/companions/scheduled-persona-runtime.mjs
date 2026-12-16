@@ -183,7 +183,7 @@ export const scheduledAppointmentMethods = {
             await this.cancelAppointmentRows(item.companionId,{reminderId:item.reminderId,reason:'blocked',signal});continue;
           }
           if(item.nativeRegistered===false)item=await this.registerReminderNative(item,signal);
-          if(recovery||item.contentState!=='pending'||item.state!=='armed'||clockRaw.now>=item.dueAtUtc)
+          if(recovery||!this.scheduledPersonaGenerating||item.contentState!=='pending'||item.state!=='armed'||clockRaw.now>=item.dueAtUtc)
             await this.commitScheduledConfirmation(item,clockRaw.now);
         }
         let reconciled=0;
