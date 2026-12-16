@@ -95,7 +95,7 @@ import java.time.ZoneId
         try{
             delay(100) // coalesce successive SSE invalidations
             val result=reader.read(request.personaId)
-            if(connection!=null&&connection.isCurrent()&&StagePolicy.accepts(request,StageRequest(selected,generation),result)){
+            if(connected&&connection!=null&&connection.isCurrent()&&StagePolicy.accepts(request,StageRequest(selected,generation),result)){
                 raw=result;now=Instant.now()
                 if(kind!=null){cursor=null;pageRequest++}
                 if(timelineKind!=null){timelineCursor=null;timelineRequest++}
@@ -113,8 +113,8 @@ import java.time.ZoneId
         val requestedCursor=cursor
         paging=true
         try{
-            val result=reader.changes(view,k,requestedCursor)
-            if(connection!=null&&connection.isCurrent()&&request==StageRequest(selected,generation)&&kind==k){
+            val result=reader.changes(view,if(k=="mood")"all" else k,requestedCursor)
+            if(connected&&connection!=null&&connection.isCurrent()&&request==StageRequest(selected,generation)&&kind==k){
                 if(result.revision!=view.revision){invalidate()}
                 else changes=StagePolicy.merge(changes?:StageHistory(),result.history,result.reset||requestedCursor==null)
             }
