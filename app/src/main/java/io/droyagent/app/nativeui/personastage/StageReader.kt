@@ -1,14 +1,20 @@
 package io.droyagent.app.nativeui.personastage
 
 import io.droyagent.app.nativeui.companion.data.*
-import java.time.Instant
 
 /** Only the I-owned frozen D5 client is used. No virtualActivity fallback from mood.
  * I will supply V's verified extension through the same typed StageView contract.
  */
-internal class StageReader(private val client:NativeCompanionClient) {
-    suspend fun read(id:String):StageView = fromObservation(client.affect(id))
-    suspend fun changes(view:StageView,kind:String,cursor:String?):StageChangeResult {
+internal interface StageSource {
+    suspend fun read(id:String):StageView
+    suspend fun changes(view:StageView,kind:String,cursor:String?):StageChangeResult
+    // I supplies the V timeline endpoint with owner/incarnation/revision validation.
+    // Null means the endpoint is not available, never fabricate a page.
+    suspend fun timeline(view:StageView,kind:String,cursor:String?):StageChangeResult? = null
+}
+internal class StageReader(private val client:NativeCompanionClient):StageSource {
+    override suspend fun read(id:String):StageView = fromObservation(client.affect(id))
+    override suspend fun changes(view:StageView,kind:String,cursor:String?):StageChangeResult {
         val p=client.affectChanges(view.personaId,kind,cursor)
         require(p.personaId==view.personaId && p.incarnation==view.incarnation)
         require(p.valid=="valid" || p.valid=="not_recorded")
