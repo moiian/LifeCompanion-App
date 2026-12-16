@@ -97,18 +97,30 @@ function relatedImpressions(impressions,messages) {
     .map(({item})=>({...item,assertion:'companion_impression'}));
 }
 
-export function sharedContext(state, memories, messages, locale='zh', stickers) {
-  return {summary:state.summary || '',summaryState:state.summaryState??null,
-    events:structuredClone(state.events??[]),impressions:relatedImpressions(state.impressions,messages),expressions:state.expressions ?? [],
-    jargon:(state.jargon ?? []).filter(item => messages.some(message => message.text?.includes(item.term))),
-    memories:memories?.records ?? memories?.items ?? [],messages:messages.map(message => ({
-      id:message.id,role:message.role,type:message.type,text:message.text,createdAt:message.createdAt,
-      ...stickerContext(message,locale,stickers),
-      ...(message.replyTo ? {replyTo:message.replyTo}:{}),
-      ...(typeof message.quoteReply === 'boolean' ? {quoteReply:message.quoteReply}:{}),
-      ...(message.task ? {task:message.task}:{}),
-      ...(message.voice ? {voice:message.voice}:{}),
-      ...(message.attachments ? {attachments:message.attachments}:{}),
-      ...(message.sourceType ? {sourceType:message.sourceType}:{}),
-    }))};
+export function sharedContext(state, memories, messages, locale='zh', stickers, { includeExpressions = true, maxEvents = 12, maxMemories = 12, affect = null, coverage = null } = {}) {
+  const activeEvents = (state.events ?? [])
+    .filter(item => item && item.status !== 'cancelled')
+    .slice(-maxEvents);
+  const memList = (memories?.records ?? memories?.items ?? []).slice(0, maxMemories);
+  return {
+    summary: state.summary || '',
+    summaryState: state.summaryState ?? null,
+    events: structuredClone(activeEvents),
+    impressions: relatedImpressions(state.impressions, messages),
+    expressions: includeExpressions ? (state.expressions ?? []).slice(-48) : [],
+    jargon: (state.jargon ?? []).filter(item => messages.some(message => message.text?.includes(item.term))).slice(0, 16),
+    memories: memList,
+    ...(affect ? { affect } : {}),
+    ...(coverage?.gap ? { historyNotice: locale === 'en' ? 'Older messages are archived and retrievable via companion_recall.' : '较早聊天记录已归档，可按需通过 companion_recall 检索。' } : {}),
+    messages: messages.map(message => ({
+      id: message.id, role: message.role, type: message.type, text: message.text, createdAt: message.createdAt,
+      ...stickerContext(message, locale, stickers),
+      ...(message.replyTo ? { replyTo: message.replyTo } : {}),
+      ...(typeof message.quoteReply === 'boolean' ? { quoteReply: message.quoteReply } : {}),
+      ...(message.task ? { task: message.task } : {}),
+      ...(message.voice ? { voice: message.voice } : {}),
+      ...(message.attachments ? { attachments: message.attachments } : {}),
+      ...(message.sourceType ? { sourceType: message.sourceType } : {}),
+    })),
+  };
 }

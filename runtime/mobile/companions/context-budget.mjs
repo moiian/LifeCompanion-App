@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, appendFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, appendFileSync, statSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 // Deliberately an estimate, not a provider tokenizer. The DSH meter's
 // chars/4 heuristic underprices CJK; use a separate conservative text check.
@@ -13,20 +13,55 @@ export function textEstimate(text='') {
 }
 export const jsonEstimate=value=>textEstimate(JSON.stringify(value)??'');
 export const smallWindow=window=>Number.isSafeInteger(window)&&window>0&&window<=32768;
-export const historyBudget=(window,cap=2048)=>smallWindow(window)?Math.max(512,Math.floor((window-cap)*0.4)):undefined;
+export const historyBudget=(window,cap=2048)=>smallWindow(window)?Math.max(512,Math.floor((window-cap)*0.4))
+  :(Number.isSafeInteger(window)&&window>0?Math.max(2048,Math.floor((window-cap)*0.4)):undefined);
 // Unknown visual tokenizer fallback, not exact model tokenization.
 export const imageEstimate=2048;
-export const imageAllowance=(window,cap=2048)=>smallWindow(window)?Math.max(1,Math.floor((window-cap)*0.35/imageEstimate)):undefined;
-export function replyImageIds(messages,{targetId,inFlightIds=[],window,cap}={}){
-  const limit=imageAllowance(window,cap);
-  if(limit===undefined)return null;
+export const imageAllowance=(window,cap=2048)=>smallWindow(window)?Math.max(1,Math.floor((window-cap)*0.35/imageEstimate))
+  :(Number.isSafeInteger(window)&&window>0?Math.max(2,Math.min(16,Math.floor((window-cap)*0.25/imageEstimate))):undefined);
+export function requiredReplyImageIds(messages,{targetId,inFlightIds=[]}={}){
   const latest=messages.findLast(m=>m.role==='user')?.id;
-  const preferred=new Set([targetId,latest,...inFlightIds]);
+  const preferred=new Set([targetId,latest,...inFlightIds].filter(Boolean));
   const ids=new Set();
   const images=m=>(m.attachments??[]).filter(a=>a.mediaType?.startsWith('image/'));
   for(const m of messages)if(preferred.has(m.id))for(const a of images(m))ids.add(a.id);
+  return ids;
+}
+export function replyImageIds(messages,{targetId,inFlightIds=[],window,cap}={}){
+  const limit=imageAllowance(window,cap);
+  if(limit===undefined)return null;
+  const ids=requiredReplyImageIds(messages,{targetId,inFlightIds});
+  const images=m=>(m.attachments??[]).filter(a=>a.mediaType?.startsWith('image/'));
   for(const m of [...messages].reverse())for(const a of images(m))if(ids.size<limit)ids.add(a.id);
   return ids;
+}
+// pi-ai 1.4.0 simple-options.ts enforces a 4096 safety reserve when clamping
+// maxTokens against its own context estimate. Compute both effective bounds.
+export const PI_SAFETY_RESERVE = 4096;
+export const DEFAULT_BUDGET_MARGIN = 512;
+export function piEstimateRequest(request) {
+  let chars = String(request.system ?? '').length;
+  for (const m of request.messages ?? []) {
+    for (const block of m.content ?? []) {
+      if (block.type === 'image') chars += block.offloaded ? 64 : 4800;
+      else chars += typeof block.text === 'string' ? block.text.length : JSON.stringify(block).length;
+    }
+  }
+  if (request.tools?.length) chars += JSON.stringify(request.tools).length;
+  return Math.ceil(chars / 3.5);
+}
+export function piEffectiveMaxTokens(window, requestedCap, piEstimate) {
+  if (!Number.isSafeInteger(window) || window <= 0) return requestedCap;
+  const cap = Number.isSafeInteger(requestedCap) && requestedCap > 0 ? requestedCap : 2048;
+  const available = Math.max(1, window - Math.max(0, piEstimate) - PI_SAFETY_RESERVE);
+  return Math.min(cap, available);
+}
+export function unifiedInputBudget(window, cap = 2048, { margin = DEFAULT_BUDGET_MARGIN, externalReserve = 0, respectPiReserve = false } = {}) {
+  if (!Number.isSafeInteger(window) || window <= 0) return undefined;
+  const safeCap = Number.isSafeInteger(cap) && cap > 0 ? cap : 2048;
+  const direct = window - safeCap - Math.max(0, externalReserve) - Math.max(256, margin);
+  const piBound = respectPiReserve && window > PI_SAFETY_RESERVE + safeCap ? window - PI_SAFETY_RESERVE - safeCap : direct;
+  return Math.max(256, Math.min(direct, piBound));
 }
 // Summary calls have independent completion and reasoning budgets. Only
 // select reasoning efforts that the exact adapter route actually declares.
@@ -45,6 +80,11 @@ export function smallWindowControls(controls,info,kind='planner',summaryAttempt=
     const maxTokens=Number.isSafeInteger(window)&&window>0
       ? Math.max(1,Math.min(Math.floor(window/4),window<=16384&&!summaryAttempt?3072:4096))
       : Math.min(controls.maxTokens??info?.defaultMaxTokens??3072,4096);
+    return {...controls,maxTokens,...(effort?{reasoningEffort:effort}:{})};
+  }
+  if(kind==='scheduled-persona') {
+    const effort=summaryReasoningEffort(info);
+    const maxTokens=Number.isSafeInteger(window)&&window>0?Math.max(256,Math.min(1024,Math.floor(window/8))):1024;
     return {...controls,maxTokens,...(effort?{reasoningEffort:effort}:{})};
   }
   if(!smallWindow(window)||!['planner','replyer'].includes(kind))return controls;
@@ -103,11 +143,17 @@ export function requestStats(request,pricing) {
     if(m.source?.kind==='runtime-context'&&m.source.sections?.some(s=>s.name==='droy:shared-conversation')){snapshots++;snapshotTokens+=cost;}
     estimatedInput+=cost;
   }
-  estimatedInput+=request.tools?.length?jsonEstimate(request.tools):0;
-  return {estimatedInput,images,visualTokens,targetWidth,targetHeight,pricing:pricing?.source??(pricing?"native":"fallback"),toolResults,toolCalls,snapshots,snapshotTokens};
+  const projectedToolTokens=request.tools?.length?jsonEstimate(request.tools):0;
+  estimatedInput+=projectedToolTokens;
+  const piEstimate=piEstimateRequest(request);
+  return {estimatedInput,piEstimate,projectedToolTokens,images,visualTokens,targetWidth,targetHeight,pricing:pricing?.source??(pricing?"native":"fallback"),toolResults,toolCalls,snapshots,snapshotTokens};
 }
-export const hardPressure=(window,cap,estimate)=>smallWindow(window)&&Number.isSafeInteger(cap)&&estimate+cap+256>window;
-export const pressureThreshold=(window,cap)=>Math.floor(Math.min(window*0.8,window-cap-4096));
+// Uniform hard admission guard across ALL positive context windows (16K, 32K, 64K+).
+export const hardPressure=(window,cap,estimate,{margin=256,externalReserve=0}={})=>
+  Number.isSafeInteger(window)&&window>0&&Number.isSafeInteger(cap)&&cap>0&&estimate+cap+externalReserve+margin>window;
+export const pressureThreshold=(window,cap)=>
+  Number.isSafeInteger(window)&&window>0&&Number.isSafeInteger(cap)&&cap>0
+    ? Math.floor(Math.min(window*0.8,window-cap-Math.min(4096,Math.floor(window*0.25)))) : undefined;
 
 // Only successful chat delivery is represented by a receipt on the Planner
 // surface. The durable chat and reply() result keep the exact visible text.
@@ -119,20 +165,22 @@ export function chatReplyReceipt(value) {
 }
 
 // No text, raw model/provider IDs, paths, external addresses, source IDs,
-// or error messages are written. Local opt-in marker; bounded log, no upload.
-const events=new Set(['startup','receive','enqueue','flush','dispatch','delivery','learning-start','learning-queued','learning-end','learning-yield','request-start','request-end','admission','pressure-compaction','request-retry','compaction/start','compaction/end','restore','turn-end','image-offload','pressure-decision','retry-input-dedup','memory-sync','life-check-in','reminder']);
-const kinds=new Set(['planner','replyer','conversation-summary','compaction','memory-learning','memory-recall','expression-selection','sticker-selection','proactive','unknown']);
-const finishKinds=new Set(['stop','tool-calls','max-tokens','error','aborted','completed','blocked','cancelled','yielded','stale','failed','unknown']);
-const errorCodes=new Set(['LEGACY_STEP','SessionPersistenceCorruptionError','SessionPersistenceNotFoundError','SessionFormatUnsupportedError','COMPANION_MODEL_REQUIRED','COMPANION_CANCELLED','COMPANION_SESSION_CONFLICT','INVALID_CREDENTIAL','AbortError','CONTEXT_WINDOW_EXCEEDED','DROY_CONTEXT_PRESSURE','DROY_IMAGE_PRESSURE','COMPANION_CONTEXT_WINDOW_EXCEEDED','COMPANION_MODEL_FAILED','COMPANION_REPLY_REQUIRED','MAX_TOKENS','COMPANION_MODEL_MAX_TOKENS','ABORTED','TIMEOUT','EMPTY_RESPONSE','COMPANION_CONTEXT_COMPACTION_STALLED','COMPANION_CONTEXT_SOURCE_TOO_LARGE','COMPANION_LEARNING_STALE','COMPANION_INVALID_LEARNING','COMPANION_SUMMARY_RETRY_LATER','COMPANION_LEARNING_SOURCE_REQUIRED','COMPANION_LEARNING_STATE_LIMIT','COMPANION_LEARNING_INPUT_BUDGET','COMPANION_LEARNING_SOURCE_TOO_LARGE','COMPACTION_NOT_SMALLER','COMPACTION_EMPTY_SUMMARY','COMPACTION_SURFACE_CHANGED','COMPACTION_UNBALANCED','COMPACTION_NO_TURN','UNSUPPORTED_CONTENT','SYNC_RESTORE_ARCHIVE_DIVERGED','SYNC_RESTORE_MEMORY_DIVERGED','SYNC_RESTORE_PERSONA_DIVERGED','SYNC_RESTORE_PURGE_FENCE','SYNC_RESTORE_NATIVE_PENDING','SYNC_RESTORE_NATIVE_ARCHIVE_ONLY','SYNC_RESTORE_LEGACY_UNVERIFIED','SYNC_RESTORE_CONFIRM_REQUIRED','SYNC_RESTORE_REFRESH','SYNC_RESTORE_PENDING_OTHER','SYNC_RESTORE_RECOVERY_CONFLICT','COMPANION_MEMORY_CLOUD_RESTORE_PENDING','SYNC_RECEIPT_UNCONFIRMED','SYNC_COMPANION_BUSY','SYNC_AUTH_OR_PERMISSION','SYNC_DIVERGED','SYNC_LOCAL_CONFLICT','SYNC_REPOSITORY_CHANGED','SYNC_OPERATION_FAILED']);
-const numericFields=['committed','draftParts','targetWidth','targetHeight','turn','step','window','outputCap','estimatedInput','nativeEstimate','threshold','images','visualTokens','toolResults','toolCalls','snapshots','snapshotTokens','inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens','totalTokens','before','after','pending','delivered','elapsedMs','offloadedImages','pressureAttempts','retiredInputs','reasoningChars','textChars','requestedImages','verifiedImages','uncovered','steered','quieted','lifeCount','latenessMs','netGain','learningBudget'];
+// or error messages are written. Local opt-in marker; bounded ring log, no upload.
+const events=new Set(['startup','receive','enqueue','flush','dispatch','delivery','learning-start','learning-queued','learning-end','learning-yield','request-start','request-end','admission','final-admission','pressure-compaction','request-retry','compaction/start','compaction/end','restore','turn-end','image-offload','pressure-decision','retry-input-dedup','memory-sync','life-check-in','reminder','epoch-rotate','affect-update','lease-wait']);
+const kinds=new Set(['planner','replyer','conversation-summary','compaction','memory-learning','memory-recall','expression-selection','sticker-selection','proactive','scheduled-persona','affect-appraisal','affect-growth','life-feedback','title','unknown']);
+const finishKinds=new Set(['stop','tool-calls','max-tokens','error','aborted','completed','blocked','cancelled','yielded','stale','failed','noop','waiting','partial','unknown']);
+const errorCodes=new Set(['LEGACY_STEP','SessionPersistenceCorruptionError','SessionPersistenceNotFoundError','SessionFormatUnsupportedError','COMPANION_MODEL_REQUIRED','COMPANION_CANCELLED','COMPANION_SESSION_CONFLICT','INVALID_CREDENTIAL','AbortError','CONTEXT_WINDOW_EXCEEDED','DROY_CONTEXT_PRESSURE','DROY_IMAGE_PRESSURE','COMPANION_CONTEXT_WINDOW_EXCEEDED','COMPANION_MANDATORY_TOO_LARGE','BACKEND_CAPACITY_UNCERTAIN','COGNITION_ATTEMPT_BUDGET_EXCEEDED','COMPANION_MODEL_FAILED','COMPANION_REPLY_REQUIRED','MAX_TOKENS','COMPANION_MODEL_MAX_TOKENS','COMPANION_CONTEXT_COMPACTION_STALLED','COMPANION_CONTEXT_SOURCE_TOO_LARGE','COMPANION_LEARNING_STALE','COMPANION_INVALID_LEARNING','COMPANION_SUMMARY_RETRY_LATER','COMPANION_LEARNING_SOURCE_REQUIRED','COMPANION_LEARNING_STATE_LIMIT','COMPANION_LEARNING_INPUT_BUDGET','COMPANION_LEARNING_SOURCE_TOO_LARGE','COMPACTION_NOT_SMALLER','COMPACTION_EMPTY_SUMMARY','COMPACTION_SURFACE_CHANGED','COMPACTION_UNBALANCED','COMPACTION_NO_TURN','UNSUPPORTED_CONTENT','SYNC_RESTORE_ARCHIVE_DIVERGED','SYNC_RESTORE_MEMORY_DIVERGED','SYNC_RESTORE_PERSONA_DIVERGED','SYNC_RESTORE_PURGE_FENCE','SYNC_RESTORE_NATIVE_PENDING','SYNC_RESTORE_NATIVE_ARCHIVE_ONLY','SYNC_RESTORE_LEGACY_UNVERIFIED','SYNC_RESTORE_CONFIRM_REQUIRED','SYNC_RESTORE_REFRESH','SYNC_RESTORE_PENDING_OTHER','SYNC_RESTORE_RECOVERY_CONFLICT','COMPANION_MEMORY_CLOUD_RESTORE_PENDING','SYNC_RECEIPT_UNCONFIRMED','SYNC_COMPANION_BUSY','SYNC_AUTH_OR_PERMISSION','SYNC_DIVERGED','SYNC_LOCAL_CONFLICT','SYNC_REPOSITORY_CHANGED','SYNC_OPERATION_FAILED']);
+const numericFields=['committed','draftParts','targetWidth','targetHeight','turn','step','window','outputCap','declaredCap','sdkEffectiveCap','estimatedInput','piEstimate','projectedToolTokens','nativeEstimate','threshold','images','visualTokens','toolResults','toolCalls','snapshots','snapshotTokens','inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens','totalTokens','before','after','pending','delivered','elapsedMs','leaseWaitMs','ttftMs','offloadedImages','pressureAttempts','retiredInputs','reasoningChars','textChars','requestedImages','verifiedImages','uncovered','steered','quieted','lifeCount','latenessMs','netGain','learningBudget','tailRows','tailPages','stateBytes','bridgeTokens','recallTokens','affectTokens','omittedCount'];
 const lifeStages=new Set(['eligible','undo','suppressed','queued','claimed','failed','dispatched','delivered','settled']);
 const lifeReasons=new Set(['none','invalid_or_expired','stopped','not_authorized','quiet_hours','busy','pending_native_work','eligible','wake_error','wake','wake_not_dispatched','receipt','quiet','no_reply','failed','completed']);
 const reminderStages=new Set(['parse','created','armed','confirmed','fired','due_committed','chat_reconciled','reconciled','notified','cancelled','blocked','expired','reconcile']);
 const alarmModes=new Set(['exact','inexact','process','none']);
 const noticeOutcomes=new Set(['delivered','published','suppressed','quiet_suppressed','disabled','failed','unknown','none']);
-const learningScopes=new Set(['facts','language','summary']);
-const learningStages=new Set(['facts','learn_style','learn_jargon','expression_evaluation','expression_review','jargon_inference','memory_query','summary']);
+const learningScopes=new Set(['facts','language','summary','affect_growth']);
+const learningStages=new Set(['facts','learn_style','learn_jargon','expression_evaluation','expression_review','jargon_inference','memory_query','summary','affect_growth']);
 const safeError=value=>errorCodes.has(value)?value:'unknown';
+const MAX_TRACE_BYTES = 512 * 1024;
+const KEEP_TRACE_BYTES = 256 * 1024;
 export function createContextTrace(home=process.env.DSH_HOME) {
   const directory=home?join(home,'logs'):null,marker=directory?join(directory,'context-trace.enabled'):null;
   const file=directory?join(directory,'context-trace.jsonl'):null,sessionIds=new Map(),routes=new Map();
@@ -142,6 +190,15 @@ export function createContextTrace(home=process.env.DSH_HOME) {
     if(key==null)return undefined;
     if(!map.has(key))map.set(key,randomUUID());
     return map.get(key);
+  }
+  function trimRing() {
+    if(!file||!existsSync(file))return;
+    const size=statSync(file).size;
+    if(size<MAX_TRACE_BYTES)return;
+    const raw=readFileSync(file,'utf8');
+    const cut=raw.indexOf('\n',Math.max(0,raw.length-KEEP_TRACE_BYTES));
+    const retained=cut>=0?raw.slice(cut+1):'';
+    writeFileSync(file,retained,{mode:0o600});
   }
   function emit(event,session,fields={}) {
     if(!enabled()||!events.has(event))return;
@@ -165,12 +222,12 @@ export function createContextTrace(home=process.env.DSH_HOME) {
       if(fields.route!==undefined)entry.route=alias(routes,fields.route);
       if(typeof fields.recovery==='boolean')entry.recovery=fields.recovery;
       if(typeof fields.hasUsage==='boolean')entry.hasUsage=fields.hasUsage;
-      for(const key of ['existing','ready','chatQuiet','globalQuiet','compactorAvailable','autoEnabled','stepAvailable','hard','nativeProgress','sharedProgress','exactAllowed','appForeground','deviceInteractive','deviceIdle','powerSave','nativeRegionSame','hasMore'])if(typeof fields[key]==='boolean')entry[key]=fields[key];
-      if(['no-step','retry-limit','auto-disabled','no-compactor','recover','shared-failed','no-progress'].includes(fields.decision))entry.decision=fields.decision;
+      for(const key of ['existing','ready','chatQuiet','globalQuiet','compactorAvailable','autoEnabled','stepAvailable','hard','nativeProgress','sharedProgress','exactAllowed','appForeground','deviceInteractive','deviceIdle','powerSave','nativeRegionSame','hasMore','deterministicArchive','epochRotated','backendIdleConfirmed','tailReadOnly'])if(typeof fields[key]==='boolean')entry[key]=fields[key];
+      if(['no-step','retry-limit','auto-disabled','no-compactor','recover','shared-failed','no-progress','mandatory-too-large'].includes(fields.decision))entry.decision=fields.decision;
       if(['reply','quiet','work','wait','none'].includes(fields.action))entry.action=fields.action;
       for(const key of numericFields)if(Number.isFinite(fields[key])&&fields[key]>=0)entry[key]=fields[key];
       mkdirSync(directory,{recursive:true,mode:0o700});
-      if(existsSync(file)&&statSync(file).size>=512*1024)return;
+      trimRing();
       appendFileSync(file,JSON.stringify(entry)+'\n',{mode:0o600});
     }catch{/* Diagnostics cannot change runtime behavior. */}
   }
@@ -178,10 +235,11 @@ export function createContextTrace(home=process.env.DSH_HOME) {
     if(!enabled()){yield* next();return;}
     const requestId=++serial,started=Date.now(),session=request.sessionId;
     const shared={kind:kinds.has(kind)?kind:'unknown',request:requestId,route:JSON.stringify([request.provider,request.model]),reasoningEffort:request.reasoningEffort??'default',...meta};
-    emit('request-start',session,{...requestStats(request),...shared,outputCap:request.maxTokens});
-    let usage,finish='unknown',error,reasoningChars=0,textChars=0;
+    emit('request-start',session,{...requestStats(request),...shared,outputCap:request.maxTokens,declaredCap:request.maxTokens});
+    let usage,finish='unknown',error,reasoningChars=0,textChars=0,ttftMs;
     try {
       for await(const chunk of next()) {
+        if(ttftMs===undefined&&(chunk.type==='text-delta'||chunk.type==='reasoning-delta'||chunk.type==='tool-call-delta'))ttftMs=Date.now()-started;
         if(chunk.type==='usage')usage=chunk.usage;
         if(chunk.type==='reasoning-delta'&&typeof chunk.text==='string')reasoningChars+=chunk.text.length;
         if(chunk.type==='text-delta'&&typeof chunk.text==='string')textChars+=chunk.text.length;
@@ -189,7 +247,7 @@ export function createContextTrace(home=process.env.DSH_HOME) {
         yield chunk;
       }
     }catch(cause){error=cause?.code??'unknown';finish='error';throw cause;}
-    finally {emit('request-end',session,{...shared,finish,error,...Object.fromEntries(numericFields.filter(key=>usage&&Object.hasOwn(usage,key)).map(key=>[key,usage[key]])),hasUsage:!!usage,reasoningChars,textChars,elapsedMs:Date.now()-started});}
+    finally {emit('request-end',session,{...shared,finish,error,...Object.fromEntries(numericFields.filter(key=>usage&&Object.hasOwn(usage,key)).map(key=>[key,usage[key]])),hasUsage:!!usage,reasoningChars,textChars,elapsedMs:Date.now()-started,...(ttftMs!==undefined?{ttftMs}:{})});}
   }
   return {enabled,emit,stream};
 }

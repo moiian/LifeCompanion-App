@@ -31,7 +31,9 @@ export function patchPrivacyLlm(source) {
     '\t\t\t\tconst finalOptions = this.forAdapter(projectedOptions, adapter);\n'
     + '\t\t\t\tconst privacy = this.ctx.get("droyPrivacy");\n'
     + '\t\t\t\tif (!privacy || !this.ctx.get("droyExecution")?.installed?.()) throw new Error("DROY_REQUIRED_PROTECTION_UNAVAILABLE");\n'
-    + '\t\t\t\titerator = privacy.wrapDispatch(finalOptions, privacyRoute, dispatch)[Symbol.asyncIterator]();');
+    + '\t\t\t\tconst finalAdmission = this.ctx.get("droyFinalAdmission");\n'
+    + '\t\t\t\tconst vetoed = finalAdmission?.admit?.(finalOptions, privacyRoute, adapter);\n'
+    + '\t\t\t\titerator = (vetoed ?? privacy.wrapDispatch(finalOptions, privacyRoute, dispatch))[Symbol.asyncIterator]();');
 }
 
 export function patchPrivacyPiAi(source) {

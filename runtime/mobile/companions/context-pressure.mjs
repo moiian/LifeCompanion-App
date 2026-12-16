@@ -3,28 +3,41 @@ import { isAgentLoopRequest, CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/d
 import { toolPairingBalancedBefore, toolPairingBalancedAfter } from '@deepseek-ai/dsh-compaction';
 import { retirePlannerSnapshots, retireFailedPlannerInputs } from './planner-snapshots.mjs';
 
-import {createContextTrace,smallWindow,requestStats,hardPressure,pressureThreshold,summaryReasoningEffort,compactionErrorCode} from './context-budget.mjs';
+import {createContextTrace,smallWindow,requestStats,hardPressure,pressureThreshold,summaryReasoningEffort,compactionErrorCode,piEffectiveMaxTokens} from './context-budget.mjs';
 export * from './context-budget.mjs';
 const failure=code=>({type:'finish',reason:{kind:'error',failure:{code,message:code}}});
+const DETERMINISTIC_ARCHIVE_TEXT = Object.freeze({
+  zh: '[历史执行已归档] 此段较早的执行步骤已完成并归档；权威聊天记录、记忆与任务状态保存在共享上下文与产品存储中。本标记不新增任何事实、约定或工具结果。',
+  en: '[Archived Execution Checkpoint] Earlier settled execution steps were archived. Authoritative chat history, memories and task states remain in shared context and product storage. This checkpoint adds no new facts, commitments or tool results.',
+});
 // The native backend lives in an isolated, retained preset generation. Do
 // not confuse an agent's scoped service visibility with the host registry.
 export function resolvePlannerCompactor(ctx,agent) {
-  const registries=new Set([ctx.get('agentPresets'),agent.ctx.get('agentPresets'),ctx.root?.get?.('agentPresets')]);
+  const registries=new Set([ctx?.get?.('agentPresets'),agent?.ctx?.get?.('agentPresets'),ctx?.root?.get?.('agentPresets')]);
   for(const registry of registries) {
     const engine=registry?.serviceFor?.(agent,'compaction');
     if(typeof engine?.compactIfNeeded==='function')return engine;
   }
-  const engine=agent.ctx.get('compaction');
+  const engine=agent?.ctx?.get?.('compaction');
   return typeof engine?.compactIfNeeded==='function'?engine:undefined;
 }
 const measurement=agent=>agent.ctx.get('tokenMeter')?.measure(agent.session);
 
+function isHistoricalReplacementNode(session, event, boundary) {
+  if (!event) return false;
+  if (event.type === 'system/message' && session.deriveEventMessage(event) === null) return true;
+  if (Array.isArray(event.sourceEventSeqs) && event.sourceEventSeqs.length > 0) {
+    return event.sourceEventSeqs.every(s => Number.isSafeInteger(s) && s < boundary);
+  }
+  return false;
+}
+
 // Native overflow selection retains only the final surface node. After
 // AgentLoop admits the fresh user message and its runtime snapshot, that
 // final node can be the snapshot, not the user's question. Use the native
-// region transaction, but restrict this post-admission recovery to a
-// balanced historical prefix. Pre-step native automatic compaction remains
-// installed; this helper is only for Droy's local, admitted-request recovery.
+// region transaction, restricting post-admission recovery to a balanced
+// historical prefix while tolerating replacement checkpoints whose newer seq
+// sits at an older surface position (X-A2-1).
 export function priorTurnCompactionRange(session,turn) {
   const boundary=session.snapshotEvents().findLast(e=>e.type==='turn/start'&&e.data.turn===turn)?.seq;
   if(boundary===undefined)return null;
@@ -35,12 +48,90 @@ export function priorTurnCompactionRange(session,turn) {
   for(let index=start;index<nodes.length;index++){
     const seq=nodes[index],event=session.eventAt(seq);
     if(!event)return null;
-    // Retiring an old snapshot creates a newer empty system node at its
-    // original position. Such non-wire nodes do not end the historical span.
-    if(seq>=boundary&&!(event.type==='system/message'&&session.deriveEventMessage(event)===null))break;
+    if(seq>=boundary&&!isHistoricalReplacementNode(session,event,boundary))break;
     if(toolPairingBalancedAfter(session,seq))end=index;
   }
   return end<start?null:{start:nodes[start],end:nodes[end]};
+}
+
+const UNKNOWN_OUTCOME_CODES = new Set(['TOOL_OUTCOME_UNKNOWN', 'TOOL_NOT_STARTED']);
+
+/**
+ * Verifies business-level settlement over a candidate surface range beyond
+ * structural tool-pairing counts: checks callId matching, rejects synthetic
+ * TOOL_OUTCOME_UNKNOWN / TOOL_NOT_STARTED results, and rejects unproven legacy
+ * checkpoints (X-A2-1).
+ */
+export function assessSettledRegion(session, range) {
+  if (!range || !session?.surface?.nodes?.length) return { settled: false, reason: 'no_range' };
+  const nodes = session.surface.nodes;
+  const sIdx = nodes.indexOf(range.start), eIdx = nodes.indexOf(range.end);
+  if (sIdx < 0 || eIdx < sIdx) return { settled: false, reason: 'range_not_on_surface' };
+  if (!toolPairingBalancedBefore(session, range.start) || !toolPairingBalancedAfter(session, range.end)) {
+    return { settled: false, reason: 'unbalanced_tool_pairing' };
+  }
+  const openCalls = new Map();
+  for (let i = sIdx; i <= eIdx; i++) {
+    const seq = nodes[i], ev = session.eventAt(seq);
+    if (!ev) return { settled: false, reason: 'missing_event' };
+    const msg = session.deriveEventMessage?.(ev) ?? ev.data?.message ?? ev.data;
+    if (!msg) continue;
+    if (ev.type === 'assistant/message' || msg.role === 'assistant') {
+      for (const block of msg.content ?? []) {
+        if (block?.type === 'tool-call') {
+          const callId = block.callId ?? block.id;
+          if (!callId) return { settled: false, reason: 'missing_call_id' };
+          openCalls.set(callId, block.name ?? 'unknown');
+        }
+      }
+    } else if (ev.type === 'tool/result' || msg.role === 'tool') {
+      const callId = ev.data?.callId ?? msg.callId ?? msg.toolCallId;
+      const errCode = ev.data?.error?.code ?? ev.data?.failure?.code ?? msg.error?.code;
+      const textBody = (msg.content ?? []).filter(b => b?.type === 'text').map(b => b.text).join(' ');
+      if (UNKNOWN_OUTCOME_CODES.has(errCode) || /\b(?:TOOL_OUTCOME_UNKNOWN|TOOL_NOT_STARTED)\b/.test(textBody)) {
+        return { settled: false, reason: 'unknown_tool_outcome' };
+      }
+      if (callId) {
+        if (!openCalls.has(callId)) return { settled: false, reason: 'mismatched_call_id' };
+        openCalls.delete(callId);
+      }
+    } else if (ev.data?.source?.kind === 'compact-checkpoint' || msg.source?.kind === 'compact-checkpoint') {
+      if (!Array.isArray(ev.sourceEventSeqs) || !ev.sourceEventSeqs.length) {
+        return { settled: false, reason: 'unproven_legacy_checkpoint' };
+      }
+    }
+  }
+  if (openCalls.size > 0) return { settled: false, reason: 'unmatched_tool_call' };
+  return { settled: true, reason: 'settled' };
+}
+
+/**
+ * Read-only final adapter budget veto registered as `droyFinalAdmission` on ctx.
+ * Executes after `forAdapter(projectedOptions, adapter)` and never mutates the
+ * frozen request or bypasses `droyPrivacy`.
+ */
+export function createFinalAdmissionGuard({ ctx, getAgent, trace = createContextTrace() } = {}) {
+  return {
+    admit(finalOptions, _privacyRoute, _adapter) {
+      if (!finalOptions || finalOptions.signal?.aborted) return undefined;
+      const agent = getAgent?.(finalOptions.sessionId);
+      const route = agent?.session?.requestContext?.();
+      const window = route?.provider === finalOptions.provider && route?.model === finalOptions.model
+        ? route.contextWindow : finalOptions.contextWindow;
+      if (!Number.isSafeInteger(window) || window <= 0) return undefined;
+      const cap = Number.isSafeInteger(finalOptions.maxTokens) && finalOptions.maxTokens > 0 ? finalOptions.maxTokens : 2048;
+      const pricing = ctx?.llm?.imageRequestPricing?.(finalOptions.provider, finalOptions.model);
+      const stats = requestStats(finalOptions, pricing);
+      if (hardPressure(window, cap, stats.estimatedInput)) {
+        const sdkEffectiveCap = piEffectiveMaxTokens(window, cap, stats.piEstimate);
+        trace.emit('final-admission', finalOptions.sessionId, {
+          ...stats, window, outputCap: cap, declaredCap: cap, sdkEffectiveCap, error: CONTEXT_WINDOW_EXCEEDED_CODE,
+        });
+        return (async function* () { yield failure(CONTEXT_WINDOW_EXCEEDED_CODE); })();
+      }
+      return undefined;
+    },
+  };
 }
 
 const pressureCode='DROY_CONTEXT_PRESSURE';
@@ -106,9 +197,10 @@ function mergeImageTargets(...groups){
 // snapshot. Recheck the immutable, admitted request at the native stream
 // seam. A local pressure outcome is settled by AgentLoop before its error
 // hook runs native compaction; no already-built request is mutated.
-export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace()) {
+export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace(),{scheduler,getLocale=()=>'zh',onEpochNeeded}={}) {
   const steps=new WeakMap(),refreshers=new WeakMap(),stalled=new WeakMap();
-  const managedAgents=new WeakSet(),softAutoAgents=new WeakSet(),guardedEngines=new WeakSet(),nativeNoGain=new WeakMap();
+  const managedAgents=new WeakSet(),chatDeterministicAgents=new WeakSet(),softAutoAgents=new WeakSet(),guardedEngines=new WeakSet(),nativeNoGain=new WeakMap();
+  const archivePlanByAgent=new WeakMap();
   const skipNativeNoGain=Symbol('droy-native-no-gain-skip');
   const nativeRegionKey=(agent,start,end)=>{
     const route=agent.session.requestContext?.(),nodes=agent.session.surface.nodes;
@@ -163,18 +255,40 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
     return current;
   };
   const currentStep=agent=>{
-    // A step/start is committed before dispatch, even if a pre-step listener
-    // was missed. Use the durable position as a fallback, not a new retry
-    // counter on every attempted request.
     const current=steps.get(agent);
     if(current)return current;
     const event=agent.session.snapshotEvents().findLast(e=>e.type==='step/start'||e.type==='step/end'||e.type==='turn/end');
     if(event?.type==='step/start')return position(agent,event.data.turn,event.data.step);
   };
+  const canDeterministicSummarize = compactor => {
+    if (!compactor || typeof compactor.summarize !== 'function') return false;
+    const proto = Object.getPrototypeOf(compactor);
+    const desc = Object.getOwnPropertyDescriptor(compactor, 'summarize') ?? Object.getOwnPropertyDescriptor(proto, 'summarize');
+    return !desc || desc.writable !== false;
+  };
   const stop=ctx.on('llm/stream',async function*(request,next){
     const agent=getAgent(request.sessionId);
     const planner=agent&&isAgentLoopRequest(request),summary=agent&&request.purpose==='compaction';
-    if(!planner&&!summary){yield* next();return;}
+    if(!planner&&!summary){
+      if(!scheduler){yield* next();return;}
+      const job=scheduler.jobForRequest(request);
+      const kind=job?.kind??(request.purpose==='title'?'title':'unknown');
+      const backendKey=job?.backendKey??scheduler.backendKeyFor(request.provider,request.model);
+      if(scheduler.hasActiveLease?.(backendKey)){yield* next();return;}
+      const lease=await scheduler.acquirePhysicalLease({job,kind,companionId:job?.companionId??null,backendKey,signal:request.signal});
+      let clean=false;
+      try {
+        lease.markDispatched();
+        for await (const chunk of next()) {
+          if(chunk.type==='usage')lease.recordUsage(chunk.usage);
+          yield chunk;
+        }
+        clean=!request.signal?.aborted;
+      } finally {
+        await lease.release({clean});
+      }
+      return;
+    }
     // Pinned native summarizer uses a standalone mutable request. The LLM
     // seam resolves controls after the waterfall. Do not change a prepared
     // or frozen Planner request, and do not invent undeclared capabilities.
@@ -190,13 +304,14 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
     const pricing=ctx.llm.imageRequestPricing?.(request.provider,request.model);
     const stats=requestStats(request,pricing),nativeEstimate=meter?.totalTokens;
     const cap=request.maxTokens,estimate=Math.max(stats.estimatedInput,nativeEstimate??0);
-    const threshold=smallWindow(window)&&Number.isSafeInteger(cap)?pressureThreshold(window,cap):undefined;
+    const threshold=Number.isSafeInteger(window)&&window>0&&Number.isSafeInteger(cap)?pressureThreshold(window,cap):undefined;
     const hard=hardPressure(window,cap,estimate),engine=planner?resolvePlannerCompactor(ctx,agent):undefined;
-    const meta={...stats,window,nativeEstimate,threshold,turn:step?.turn,step:step?.step,
+    const sdkEffectiveCap=Number.isSafeInteger(window)&&Number.isSafeInteger(cap)?piEffectiveMaxTokens(window,cap,stats.piEstimate):undefined;
+    const meta={...stats,window,nativeEstimate,threshold,sdkEffectiveCap,declaredCap:cap,turn:step?.turn,step:step?.step,
       ...(planner?{compactorAvailable:!!engine,autoEnabled:engine?.config?.auto,stepAvailable:!!step,
         pressureAttempts:step?.attempts,hard}: {})};
     let rejected,decision;
-    if(!request.signal?.aborted&&smallWindow(window)) {
+    if(!request.signal?.aborted&&Number.isSafeInteger(window)&&window>0) {
       if(planner&&step){
         step.localHard=false;
         if(!step.imageHandled&&stats.images>0) {
@@ -213,8 +328,6 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
         const history=first<0?0:nodes.slice(first,nodes.findIndex(n=>n.seq===range.end)+1).reduce((n,item)=>n+item.tokens,0);
         const shared=refreshers.has(agent)?Math.max(0,stats.snapshotTokens-2048):0;
         const gap=Math.max(1,estimate-(hard?window-cap-256:threshold)+1);
-        // Do not include the evolving assistant tail or turn number in the cooldown key;
-        // model/budget, region, user inputs and shared snapshot still invalidate it.
         const key=createHash('sha256').update(JSON.stringify([request.provider,request.model,window,cap,
           range,history,request.messages.filter(m=>m.role==='user'||m.source?.kind==='runtime-context')
             .map(m=>m.content)])).digest('hex');
@@ -226,9 +339,6 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
         else if(!hard&&engine?.config?.auto===false)decision='auto-disabled';
         else if(!engine&&!refreshers.has(agent))decision='no-compactor';
         else {
-          // Local hard rejection must get its own recovery even if native
-          // auto hooks are disabled, absent or already used for this step.
-          // Soft recovery respects the preset's automatic setting.
           rejected=hard?CONTEXT_WINDOW_EXCEEDED_CODE:pressureCode;
           step.plan={code:rejected,hard,estimate,threshold,window,cap,snapshotTokens:stats.snapshotTokens,
             key,range,history,shared,gap};
@@ -240,17 +350,57 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
     }
     yield* trace.stream(planner?'planner':'compaction',request,meta,async function*(){
       if(decision)trace.emit('pressure-decision',request.sessionId,{...meta,decision,estimatedInput:estimate,outputCap:cap});
-      if(rejected){trace.emit('admission',request.sessionId,{...meta,error:rejected,estimatedInput:estimate,outputCap:cap});yield failure(rejected);return;}
-      yield* next();
+      if(rejected){
+        scheduler?.jobForRequest(request)?.localRejects!==undefined&&(scheduler.jobForRequest(request).localRejects++);
+        trace.emit('admission',request.sessionId,{...meta,error:rejected,estimatedInput:estimate,outputCap:cap});
+        yield failure(rejected);return;
+      }
+      if(!scheduler){yield* next();return;}
+      const job=scheduler.jobForRequest(request);
+      const kind=planner?'planner':'compaction';
+      const backendKey=job?.backendKey??scheduler.backendKeyFor(request.provider,request.model);
+      const lease=await scheduler.acquirePhysicalLease({job,kind,companionId:job?.companionId??null,backendKey,signal:request.signal});
+      if(lease.waitMs>0)trace.emit('lease-wait',request.sessionId,{kind,leaseWaitMs:lease.waitMs});
+      let clean=false;
+      try {
+        lease.markDispatched();
+        for await(const chunk of next()) {
+          if(chunk.type==='usage')lease.recordUsage(chunk.usage);
+          yield chunk;
+        }
+        clean=!request.signal?.aborted;
+      } finally {
+        await lease.release({clean});
+      }
     });
   });
-  function attach(agent,refreshShared) {
+  function attach(agent,refreshShared,{deterministicChat=false}={}) {
     managedAgents.add(agent);
+    if(deterministicChat)chatDeterministicAgents.add(agent);
     if(refreshShared)refreshers.set(agent,refreshShared);
     const compactor=resolvePlannerCompactor(ctx,agent);
     if(compactor&&!guardedEngines.has(compactor)&&typeof compactor.compactIfNeeded==='function'&&typeof compactor.compactRegion==='function') {
       guardedEngines.add(compactor);
       const origIfNeeded=compactor.compactIfNeeded.bind(compactor),origRegion=compactor.compactRegion.bind(compactor);
+      const supportsDeterministic=canDeterministicSummarize(compactor);
+      const origSummarize=supportsDeterministic?compactor.summarize.bind(compactor):null;
+      if(supportsDeterministic) {
+        compactor.summarize=async function(input,targetAgent,signal) {
+          const plan=archivePlanByAgent.get(targetAgent);
+          if(!plan)return origSummarize(input,targetAgent,signal);
+          signal?.throwIfAborted();
+          if(plan.sessionId!==targetAgent.id||plan.replaceGeneration!==targetAgent.session.surface.replaceGeneration) {
+            return origSummarize(input,targetAgent,signal);
+          }
+          const route=targetAgent.session.requestContext?.()??{};
+          const lang=/^en(?:-|$)/i.test(getLocale?.()??'zh')?'en':'zh';
+          return {
+            summary:[{type:'text',text:DETERMINISTIC_ARCHIVE_TEXT[lang]}],
+            provider:route.provider||plan.provider||'local',
+            model:route.model||plan.model||'archived',
+          };
+        };
+      }
       compactor.compactIfNeeded=async function(targetAgent,trigger,signal){
         if(trigger!=='pressure'||!managedAgents.has(targetAgent))return origIfNeeded(targetAgent,trigger,signal);
         softAutoAgents.add(targetAgent);
@@ -265,6 +415,17 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
           trace.emit('pressure-decision',targetAgent.id,{decision:'no-progress',hard:false});
           throw skipNativeNoGain;
         }
+        const useDeterministic=supportsDeterministic&&chatDeterministicAgents.has(targetAgent)&&!archivePlanByAgent.has(targetAgent);
+        let planToken=null;
+        if(useDeterministic) {
+          const check=assessSettledRegion(targetAgent.session,{start,end});
+          if(check.settled) {
+            const route=targetAgent.session.requestContext?.()??{};
+            planToken={sessionId:targetAgent.id,replaceGeneration:targetAgent.session.surface.replaceGeneration,
+              start,end,provider:route.provider,model:route.model};
+            archivePlanByAgent.set(targetAgent,planToken);
+          }
+        }
         try {
           const result=await origRegion(start,end,targetAgent,signal);
           nativeNoGain.delete(targetAgent);
@@ -273,6 +434,8 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
           const code=compactionErrorCode(error);
           if(code==='COMPACTION_NOT_SMALLER'||code==='COMPACTION_EMPTY_SUMMARY')rememberNativeNoGain(targetAgent,{start,end},key);
           throw error;
+        } finally {
+          if(planToken&&archivePlanByAgent.get(targetAgent)===planToken)archivePlanByAgent.delete(targetAgent);
         }
       };
     }
@@ -313,11 +476,11 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
         const engine=resolvePlannerCompactor(ctx,agent),before=measurement(agent)?.totalTokens;
         const generation=agent.session.surface.replaceGeneration;
         const progress=()=>agent.session.surface.replaceGeneration>generation;
-        let error,sharedProgress=false,sharedError;
+        let error,sharedProgress=false,sharedError,deterministicArchive=false;
         const refresh=refreshers.get(agent);
         const tryShared=async gap=>{
           if(payload.signal?.aborted||!refresh||plan.shared<65)return;
-          const maxContextTokens=Math.max(2048,plan.snapshotTokens-Math.max(256,gap+128));
+          const maxContextTokens=Math.max(1024,plan.snapshotTokens-Math.max(256,gap+128));
           try{sharedProgress=await refresh({signal:payload.signal,maxContextTokens,hard:plan.hard});}
           catch(cause){sharedError=cause?.code??'unknown';}
         };
@@ -326,9 +489,15 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
         const sharedFirst=exactNativeNoGain||(plan.shared>=plan.gap&&plan.history<plan.gap+256);
         if(sharedFirst)await tryShared(plan.gap);
         if(!sharedProgress&&!skipNative&&engine&&plan.range&&(plan.hard||plan.history>=256)&&!payload.signal?.aborted) {
-          try {
-            await engine.compactRegion(plan.range.start,plan.range.end,agent,payload.signal);
-          }catch(cause){error=compactionErrorCode(cause);}
+          const settledCheck=chatDeterministicAgents.has(agent)?assessSettledRegion(agent.session,plan.range):{settled:true};
+          if(settledCheck.settled) {
+            deterministicArchive=chatDeterministicAgents.has(agent)&&canDeterministicSummarize(engine);
+            try {
+              await engine.compactRegion(plan.range.start,plan.range.end,agent,payload.signal);
+            }catch(cause){error=compactionErrorCode(cause);}
+          } else {
+            error='COMPACTION_UNBALANCED';
+          }
         }
         const after=measurement(agent)?.totalTokens,nativeProgress=progress();
         const netGain=Math.max(0,(before??0)-(after??0));
@@ -338,7 +507,7 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
         else stalled.delete(agent);
         trace.emit('pressure-compaction',agent.id,{turn:step.turn,step:step.step,before,after,netGain,elapsedMs:Date.now()-started,error,
           compactorAvailable:!!engine,autoEnabled:engine?.config?.auto,hard:plan.hard,nativeRegionSame:exactNativeNoGain,
-          pressureAttempts:step.attempts,nativeProgress,sharedProgress});
+          pressureAttempts:step.attempts,nativeProgress,sharedProgress,deterministicArchive});
         if(sharedError)trace.emit('pressure-decision',agent.id,{turn:step.turn,step:step.step,decision:'shared-failed',error:sharedError});
         if(payload.signal?.aborted)return next();
         if(nativeProgress||sharedProgress||!plan.hard){
@@ -346,8 +515,9 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace())
           trace.emit('request-retry',agent.id,{turn:step.turn,step:step.step,error:plan.code,recovery:true,pressureAttempts:step.attempts});
           return {kind:'retry'};
         }
-        // No durable or shared-context progress: preserve the canonical
-        // overflow and the original history, instead of retrying unchanged.
+        // No durable or shared-context progress: signal P0b epoch rollover candidate
+        // for next idle/rescue boundary while preserving original history.
+        onEpochNeeded?.(agent,{reason:'hard_compaction_stalled',estimate:plan.estimate,window:plan.window});
         trace.emit('pressure-decision',agent.id,{turn:step.turn,step:step.step,decision:'no-progress',hard:true,nativeRegionSame:exactNativeNoGain});
         return undefined;
       }
