@@ -1,6 +1,5 @@
 import { parseExplicitReminder, formatReminderBody } from './reminders.mjs';
 
-const MIN_DELAY = 5, MAX_DELAY = 86400;
 const MODEL_BUDGET_MS = 20_000;
 const COMMIT_MARGIN_MS = 2_000;
 const textLimit = 500;
@@ -53,7 +52,7 @@ export function parseScheduledPersonaPair(raw) {
   if (typeof raw !== 'string' || raw.length > 5000) throw invalid();
   // Accept an entire fenced JSON object, never extract fragments from reasoning.
   let value;
-  try { value = JSON.parse(raw.trim().replace(/^``(?:json)?\s*\n?([\s\S]*?)\n?```$/iu, '$1')); }
+  try { value = JSON.parse(raw.trim().replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/iu, '$1')); }
   catch { throw invalid(); }
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       Object.keys(value).sort().join(',') !== 'confirmation,due') throw invalid();
