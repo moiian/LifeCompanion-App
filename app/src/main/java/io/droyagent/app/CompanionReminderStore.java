@@ -151,7 +151,11 @@ final class CompanionReminderStore {
         if (input.has("timeZone") && !input.isNull("timeZone")) row.put("timeZone", input.optString("timeZone", ""));
         row.put("missed", false);
         records.put(reminderId, row);
-        persist();
+        try { persist(); }
+        catch (Exception failure) {
+            if (existing == null) records.remove(reminderId); else records.put(reminderId, existing);
+            throw failure;
+        }
         return copy(row);
     }
 
@@ -161,8 +165,8 @@ final class CompanionReminderStore {
         String id = input.optString("reminderId", "");
         JSONObject row = records.get(id);
         if (row == null) return null;
-        if (!row.optString("companionId").equals(input.optString("companionId"))
-                || row.optInt("generation") != input.optInt("generation", -1)
+        if (!row.optString("companionId").equals(input.optString("companionId"))) return null;
+        if (row.optInt("generation") != input.optInt("generation", -1)
                 || !"armed".equals(row.optString("state"))
                 || !"pending".equals(row.optString("contentState"))
                 || nowUtc >= row.optLong("dueAtUtc", 0L)) return copy(row);
@@ -197,6 +201,10 @@ final class CompanionReminderStore {
     }
 
     synchronized int cancel(String reminderId, String companionId, String sourceMessageId, String state) throws Exception {
+        return cancel(reminderId, companionId, sourceMessageId, state, -1);
+    }
+
+    synchronized int cancel(String reminderId, String companionId, String sourceMessageId, String state, int generation) throws Exception {
         String terminal = "blocked".equals(state) ? "blocked" : "cancelled";
         int count = 0;
         for (JSONObject row : records.values()) {
@@ -214,7 +222,7 @@ final class CompanionReminderStore {
             } else {
                 match = false;
             }
-            if (match) {
+            if (match && (generation < 0 || generation == row.optInt("generation"))) {
                 row.put("state", terminal);
                 row.put("generation", row.optInt("generation", 1) + 1);
                 count++;
