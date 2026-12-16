@@ -21,7 +21,6 @@ import io.droyagent.app.nativeui.data.NativeTransportEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 
@@ -44,6 +43,7 @@ import java.time.ZoneId
     val life=LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val resumed=life.value.isAtLeast(Lifecycle.State.RESUMED)
     var generation by remember(selected){mutableLongStateOf(0)}
+    var connected by remember(selected){mutableStateOf(false)}
     var raw by remember(selected){mutableStateOf<StageView?>(null)}
     var loading by remember(selected){mutableStateOf(false)}
     var now by remember{mutableStateOf(Instant.now())}
@@ -60,12 +60,13 @@ import java.time.ZoneId
     // UI only ticks for expiry and freshness; this never triggers IO or simulation.
     LaunchedEffect(resumed){while(resumed){now=Instant.now();delay(1000)}}
     LaunchedEffect(selected,ready){
-        if(!ready){invalidate();loading=false;return@LaunchedEffect}
+        if(!ready){connected=false;invalidate();loading=false;return@LaunchedEffect}
         // Follow the existing authenticated companion SSE; no independent heartbeat.
+        while(ready){
         try{
             api.events().collect{event->
                 when(event){
-                    NativeTransportEvent.Opened->invalidate()
+                    NativeTransportEvent.Opened->{connected=true;invalidate()}
                     is NativeTransportEvent.Frame->{
                         val frame=event.value
                         val id=frame.optString("companionId")
@@ -75,11 +76,13 @@ import java.time.ZoneId
                 }
             }
         }catch(e:CancellationException){throw e}
-        catch(_:Exception){invalidate()}
-        finally {raw=null;changes=null;cursor=null}
+        catch(_:Exception){ /* reconnect only; no model wake */ }
+        finally {connected=false;raw=null;changes=null;cursor=null}
+        delay(1000)
+        }
     }
-    LaunchedEffect(selected,ready,generation){
-        if(!ready){loading=false;return@LaunchedEffect}
+    LaunchedEffect(selected,ready,connected,generation){
+        if(!ready||!connected){loading=false;return@LaunchedEffect}
         loading=true
         val request=StageRequest(selected,generation)
         val connection=NativeRuntimeHost.connection()
@@ -94,10 +97,10 @@ import java.time.ZoneId
         catch(_:Exception){if(request==StageRequest(selected,generation)){raw=null;changes=null}}
         finally{if(request==StageRequest(selected,generation))loading=false}
     }
-    LaunchedEffect(selected,ready,generation,kind,pageRequest){
+    LaunchedEffect(selected,ready,connected,generation,kind,pageRequest){
         val view=raw?:return@LaunchedEffect
         val k=kind?:return@LaunchedEffect
-        if(!ready||view.valid !in setOf("valid","not_recorded")||view.freshness!="live")return@LaunchedEffect
+        if(!ready||!connected||view.valid !in setOf("valid","not_recorded")||view.freshness!="live")return@LaunchedEffect
         val request=StageRequest(selected,generation)
         val connection=NativeRuntimeHost.connection()
         val requestedCursor=cursor
@@ -118,7 +121,7 @@ import java.time.ZoneId
             Text(stringResource(R.string.stage_unavailable))
         }
     }else{
-        val view=raw?.takeIf{ready&&it.personaId==selected}?.let{StagePolicy.safe(it,now)}
+        val view=raw?.takeIf{ready&&connected&&it.personaId==selected}?.let{StagePolicy.safe(it,now)}
         PersonaStageScreen(person,people,view,zone,avatar,
             onSelect={if(it!=selected&&people.any{p->p.id==it}){selected=it;kind=null}},
             onBack=onBack,changes=changes.takeIf{view?.valid=="valid"&&view.freshness=="live"&&!view.clockUncertain},
