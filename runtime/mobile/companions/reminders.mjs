@@ -281,6 +281,7 @@ export class CompanionReminders {
       confirmationMessageId: personaPending ? randomUUID() : (input.confirmationMessageId ?? null),
       appointmentKind: input.appointmentKind === 'contact' ? 'contact' : 'reminder',
       contentState: personaPending ? 'pending' : 'legacy',
+      completeSourceOnConfirmation: input.completeSourceOnConfirmation !== false,
       confirmationText: null,
       confirmationCommittedAtUtc: null,
       nativeRegistered: personaPending ? false : undefined,
