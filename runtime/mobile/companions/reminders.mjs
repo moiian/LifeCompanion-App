@@ -245,17 +245,26 @@ export class CompanionReminders {
     const expiresAtUtc = Number.isSafeInteger(input.expiresAtUtc) ? input.expiresAtUtc : dueAtUtc + DEFAULT_LATE_GRACE_MS;
 
     // Idempotent retry on identical source message when no explicit reminderId reschedule was requested.
-    if (!input.reminderId && sourceMessageId) {
+    if (sourceMessageId && (!input.reminderId || input.personaPending === true)) {
       const existing = this.findBySource(companionId, sourceMessageId);
-      if (existing && !['cancelled', 'failed'].includes(existing.state)) {
+      if (existing) {
         return { record: existing, created: false, idempotent: true };
       }
     }
 
     const existing = input.reminderId ? this.get(input.reminderId) : null;
     if (existing && existing.companionId !== companionId) fail('COMPANION_REMINDER_SCOPE');
-    const reminderId = existing ? existing.reminderId : (input.reminderId && validId(input.reminderId) ? input.reminderId : randomUUID());
-    const generation = existing ? existing.generation + 1 : 1;
+    const personaPending = input.personaPending === true;
+    // A v9 reschedule has a new appointment identity; keep the old row/receipt
+    // intact if its alarm wins the race. Native atomically fences the replaced
+    // armed generation when registering the new row.
+    const replacement = personaPending && existing ? existing : null;
+    const reminderId = replacement ? randomUUID() : existing ? existing.reminderId
+      : (input.reminderId && validId(input.reminderId) ? input.reminderId : randomUUID());
+    const generation = existing && !replacement ? existing.generation + 1 : 1;
+    // A real retry of the same reschedule source must not advance generation.
+    if (existing && sourceMessageId && existing.sourceMessageId === sourceMessageId)
+      return { record: existing, created: false, idempotent: true };
     const record = {
       reminderId,
       companionId,
@@ -267,8 +276,17 @@ export class CompanionReminders {
       elapsedDue: Number.isSafeInteger(input.elapsedDue) ? input.elapsedDue : null,
       bootCount: Number.isSafeInteger(input.bootCount) ? input.bootCount : null,
       mode: input.mode === 'explicit_contextual' ? 'explicit_contextual' : 'explicit_simple',
-      messageId: existing?.messageId ?? randomUUID(),
-      confirmationMessageId: input.confirmationMessageId ?? existing?.confirmationMessageId ?? null,
+      // Each accepted generation has a distinct chat/notification identity.
+      messageId: randomUUID(),
+      confirmationMessageId: personaPending ? randomUUID() : (input.confirmationMessageId ?? null),
+      appointmentKind: input.appointmentKind === 'contact' ? 'contact' : 'reminder',
+      contentState: personaPending ? 'pending' : 'legacy',
+      completeSourceOnConfirmation: input.completeSourceOnConfirmation !== false,
+      confirmationText: null,
+      confirmationCommittedAtUtc: null,
+      nativeRegistered: personaPending ? false : undefined,
+      ...(replacement ? { replacesReminderId: replacement.reminderId, replacesGeneration: replacement.generation } : {}),
+      timeZone: typeof input.timeZone === 'string' ? input.timeZone : null,
       topic: typeof input.topic === 'string' ? input.topic.slice(0, 120) : '',
       text,
       expiresAtUtc,
@@ -281,16 +299,46 @@ export class CompanionReminders {
       noticeOutcome: null,
       missed: false,
     };
-    return { record: this.#save(record), created: !existing, idempotent: false };
+    return { record: this.#save(record), created: !existing || !!replacement, idempotent: false };
   }
 
-  updateAlarmMeta(reminderId, { alarmMode, exactAllowed, confirmationMessageId } = {}) {
+  updateAlarmMeta(reminderId, { alarmMode, exactAllowed, confirmationMessageId, nativeRegistered, generation } = {}) {
     const existing = this.get(reminderId);
-    if (!existing) return null;
+    if (!existing || (generation !== undefined && existing.generation !== generation)) return null;
+    if (nativeRegistered !== undefined) existing.nativeRegistered = nativeRegistered;
     if (alarmMode !== undefined) existing.alarmMode = alarmMode;
     if (exactAllowed !== undefined) existing.exactAllowed = exactAllowed;
     if (confirmationMessageId !== undefined) existing.confirmationMessageId = confirmationMessageId;
     return this.#save(existing);
+  }
+
+  // Native is authoritative when present. This is the local CAS for the
+  // process-only fallback, or a mirror of an accepted native CAS.
+  personalize({ reminderId, companionId, generation, confirmation, due, kind = 'persona' }, nowMs = this.now()) {
+    const row = this.get(reminderId);
+    if (!row || row.companionId !== companionId || row.generation !== generation ||
+        row.state !== 'armed' || row.dueAtUtc <= nowMs || row.contentState !== 'pending') return null;
+    if (!['persona', 'fallback'].includes(kind)) return null;
+    const safe = value => typeof value === 'string' && value.trim() && [...value.trim()].length <= 500 &&
+      !/[\u0000-\u001f\u007f]/u.test(value);
+    if (!safe(confirmation) || !safe(due)) return null;
+    row.text = due.trim();
+    row.confirmationText = confirmation.trim();
+    row.contentState = kind;
+    return this.#save(row);
+  }
+
+  pendingConfirmations() {
+    return this.db.prepare("SELECT data FROM reminders WHERE state IN ('armed','due_committed','expired','chat_reconciled') ORDER BY due_at_utc ASC")
+      .all().map(r => this.#row(r)).filter(r => r.confirmationMessageId && r.contentState &&
+        r.contentState !== 'legacy' && !r.confirmationCommittedAtUtc);
+  }
+
+  markConfirmationCommitted(reminderId, generation, atUtc = this.now()) {
+    const row = this.get(reminderId);
+    if (!row || row.generation !== generation || ['cancelled','blocked','failed'].includes(row.state)) return null;
+    row.confirmationCommittedAtUtc = row.confirmationCommittedAtUtc ?? atUtc;
+    return this.#save(row);
   }
 
   cancel({ companionId, reminderId, sourceMessageId, reason = 'cancelled' } = {}) {
@@ -309,7 +357,7 @@ export class CompanionReminders {
           .all(companionId).map(r => this.#row(r));
       }
       for (const row of rows) {
-        if (['armed', 'claimed'].includes(row.state)) {
+        if (['armed', 'claimed'].includes(row.state) || (reason === 'blocked' && ['due_committed','expired'].includes(row.state) && !row.chatCommittedAtUtc)) {
           row.state = reason === 'blocked' ? 'blocked' : 'cancelled';
           row.generation += 1;
           this.#save(row);
@@ -329,7 +377,7 @@ export class CompanionReminders {
     this.db.exec('BEGIN IMMEDIATE;');
     try {
       const rows = this.db.prepare("SELECT data FROM reminders WHERE state='armed' AND due_at_utc<=? ORDER BY due_at_utc ASC")
-        .all(nowMs + 1500).map(r => this.#row(r));
+        .all(nowMs).map(r => this.#row(r));
       for (const row of rows) {
         const lateMs = Math.max(0, nowMs - row.dueAtUtc);
         const withinGrace = lateMs <= lateGraceMs || nowMs <= row.expiresAtUtc;
@@ -355,8 +403,27 @@ export class CompanionReminders {
         if (!native || !validId(native.reminderId)) continue;
         const local = this.get(native.reminderId);
         if (!local) continue;
-        if (native.generation < local.generation) continue;
         if (local.state === 'chat_reconciled' || local.state === 'cancelled' || local.state === 'blocked') continue;
+        if (native.companionId !== local.companionId || native.messageId !== local.messageId) continue;
+        // A native cancellation bumps its generation. Never import a stale
+        // receipt or adopt a newer armed generation from an unrelated request.
+        if (native.generation !== local.generation) {
+          if (native.generation === local.generation + 1 && ['cancelled','blocked'].includes(native.state)) {
+            local.generation = native.generation; local.state = native.state;
+            this.#save(local); updated.push(local);
+          }
+          continue;
+        }
+        if (local.state === 'armed' && ['armed','due_committed','expired'].includes(native.state)) {
+          if (['persona','fallback'].includes(native.contentState) && typeof native.text === 'string' &&
+              typeof native.confirmationText === 'string') {
+            local.text = native.text; local.confirmationText = native.confirmationText; local.contentState = native.contentState;
+          }
+          local.nativeRegistered = true;
+          local.alarmMode = native.alarmMode ?? local.alarmMode;
+          if (typeof native.exactAllowed === 'boolean') local.exactAllowed = native.exactAllowed;
+          this.#save(local);
+        }
         if (['due_committed', 'expired', 'cancelled', 'blocked'].includes(native.state)) {
           local.state = native.state;
           local.firedAtUtc = native.firedAtUtc ?? local.firedAtUtc ?? this.now();
@@ -375,9 +442,10 @@ export class CompanionReminders {
     }
   }
 
-  markChatReconciled(reminderId, { chatCommittedAtUtc = this.now(), noticeOutcome } = {}) {
+  markChatReconciled(reminderId, { chatCommittedAtUtc = this.now(), noticeOutcome, generation } = {}) {
     const row = this.get(reminderId);
-    if (!row) return null;
+    if (!row || (generation !== undefined && row.generation !== generation) ||
+        !['due_committed','expired','chat_reconciled'].includes(row.state)) return null;
     row.chatCommittedAtUtc = chatCommittedAtUtc;
     if (row.state === 'due_committed') row.state = 'chat_reconciled';
     if (noticeOutcome !== undefined) row.noticeOutcome = noticeOutcome;

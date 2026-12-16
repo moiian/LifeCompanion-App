@@ -118,8 +118,9 @@ final class CompanionReminderStore {
             if (incomingGen < existing.optInt("generation", 1)) {
                 return copy(existing);
             }
-            String existingState = existing.optString("state");
-            if (incomingGen == existing.optInt("generation", 1) && !"armed".equals(existingState)) {
+            // Same-generation retries must never restore an earlier fallback
+            // over a personalized pair or replay a terminal appointment.
+            if (incomingGen == existing.optInt("generation", 1)) {
                 return copy(existing);
             }
         }
@@ -136,6 +137,12 @@ final class CompanionReminderStore {
         row.put("messageId", messageId);
         row.put("text", text);
         row.put("topic", input.optString("topic", ""));
+        row.put("appointmentKind", "contact".equals(input.optString("appointmentKind")) ? "contact" : "reminder");
+        String confirmationId = input.optString("confirmationMessageId", "");
+        if (isValidId(confirmationId)) row.put("confirmationMessageId", confirmationId);
+        String contentState = input.optString("contentState", "legacy");
+        if ("pending".equals(contentState)) row.put("contentState", "pending");
+        else row.put("contentState", "legacy");
         row.put("expiresAtUtc", expiresAtUtc);
         row.put("state", "armed");
         row.put("alarmMode", input.optString("alarmMode", "inexact"));
@@ -143,9 +150,64 @@ final class CompanionReminderStore {
         if (input.has("quietHours") && !input.isNull("quietHours")) row.put("quietHours", new JSONObject(input.getJSONObject("quietHours").toString()));
         if (input.has("timeZone") && !input.isNull("timeZone")) row.put("timeZone", input.optString("timeZone", ""));
         row.put("missed", false);
+        // For v9, a reschedule uses a new identity. Atomically arm it and
+        // fence the previous armed generation, retaining an already-fired receipt.
+        String replacesId = input.optString("replacesReminderId", "");
+        JSONObject previous = null;
+        if (!replacesId.isEmpty()) {
+            if (!isValidId(replacesId) || replacesId.equals(reminderId))
+                throw new IllegalArgumentException("REMINDER_INVALID_REPLACEMENT");
+            previous = records.get(replacesId);
+            if (previous != null && !companionId.equals(previous.optString("companionId")))
+                throw new IllegalArgumentException("REMINDER_SCOPE_MISMATCH");
+            if (previous != null && "armed".equals(previous.optString("state"))) {
+                if (input.optInt("replacesGeneration", -1) != previous.optInt("generation"))
+                    throw new IllegalArgumentException("REMINDER_STALE_REPLACEMENT");
+                JSONObject fenced = copy(previous);
+                fenced.put("state", "cancelled").put("generation", previous.optInt("generation") + 1);
+                records.put(replacesId, fenced);
+            }
+        }
         records.put(reminderId, row);
-        persist();
+        try { persist(); }
+        catch (Exception failure) {
+            if (existing == null) records.remove(reminderId); else records.put(reminderId, existing);
+            if (previous != null) records.put(replacesId, previous);
+            throw failure;
+        }
         return copy(row);
+    }
+
+    /** Update only the pre-armed generation, before its absolute deadline.
+     * Claim/cancel/personalization share this store monitor and durable file. */
+    synchronized JSONObject personalize(JSONObject input, long nowUtc) throws Exception {
+        String id = input.optString("reminderId", "");
+        JSONObject row = records.get(id);
+        if (row == null) return null;
+        if (!row.optString("companionId").equals(input.optString("companionId"))) return null;
+        if (row.optInt("generation") != input.optInt("generation", -1)
+                || !"armed".equals(row.optString("state"))
+                || !"pending".equals(row.optString("contentState"))
+                || nowUtc >= row.optLong("dueAtUtc", 0L)) return copy(row);
+        String confirmation = input.optString("confirmation", "").trim();
+        String due = input.optString("due", "").trim();
+        String kind = input.optString("kind", "persona");
+        if (!("persona".equals(kind) || "fallback".equals(kind))
+                || !validPairText(confirmation) || !validPairText(due))
+            throw new IllegalArgumentException("REMINDER_INVALID_PAIR");
+        JSONObject next = copy(row);
+        next.put("text", due);
+        next.put("confirmationText", confirmation);
+        next.put("contentState", kind);
+        records.put(id, next);
+        try { persist(); }
+        catch (Exception failure) { records.put(id, row); throw failure; }
+        return copy(next);
+    }
+
+    private static boolean validPairText(String text) {
+        return !text.isEmpty() && text.codePointCount(0, text.length()) <= 500
+            && text.codePoints().noneMatch(c -> c < 32 || c == 127);
     }
 
     synchronized JSONObject updateAlarmMode(String reminderId, String alarmMode, boolean exactAllowed) throws Exception {
@@ -158,6 +220,10 @@ final class CompanionReminderStore {
     }
 
     synchronized int cancel(String reminderId, String companionId, String sourceMessageId, String state) throws Exception {
+        return cancel(reminderId, companionId, sourceMessageId, state, -1);
+    }
+
+    synchronized int cancel(String reminderId, String companionId, String sourceMessageId, String state, int generation) throws Exception {
         String terminal = "blocked".equals(state) ? "blocked" : "cancelled";
         int count = 0;
         for (JSONObject row : records.values()) {
@@ -175,7 +241,7 @@ final class CompanionReminderStore {
             } else {
                 match = false;
             }
-            if (match) {
+            if (match && (generation < 0 || generation == row.optInt("generation"))) {
                 row.put("state", terminal);
                 row.put("generation", row.optInt("generation", 1) + 1);
                 count++;
@@ -190,7 +256,7 @@ final class CompanionReminderStore {
         for (JSONObject row : records.values()) {
             if (!"armed".equals(row.optString("state"))) continue;
             long dueAtUtc = row.optLong("dueAtUtc", Long.MAX_VALUE);
-            if (dueAtUtc > nowUtc + 1500L) continue;
+            if (dueAtUtc > nowUtc) continue;
             long expiresAtUtc = row.optLong("expiresAtUtc", dueAtUtc + lateGraceMs);
             long lateMs = Math.max(0L, nowUtc - dueAtUtc);
             boolean withinGrace = lateMs <= lateGraceMs || nowUtc <= expiresAtUtc;
@@ -211,8 +277,14 @@ final class CompanionReminderStore {
     }
 
     synchronized boolean markChatReconciled(String reminderId, long atUtc) throws Exception {
+        return markChatReconciled(reminderId, -1, atUtc);
+    }
+
+    synchronized boolean markChatReconciled(String reminderId, int generation, long atUtc) throws Exception {
         JSONObject row = records.get(reminderId);
-        if (row == null) return false;
+        if (row == null || (generation >= 0 && row.optInt("generation") != generation)
+                || !("due_committed".equals(row.optString("state")) || "expired".equals(row.optString("state"))
+                    || "chat_reconciled".equals(row.optString("state")))) return false;
         row.put("chatCommittedAtUtc", atUtc);
         if ("due_committed".equals(row.optString("state"))) {
             row.put("state", "chat_reconciled");

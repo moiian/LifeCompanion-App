@@ -85,4 +85,39 @@ class CompanionReminderStoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun personalizedPairIsDurableAndCannotBeOverwrittenOrFiredEarly() {
+        val dir = Files.createTempDirectory("droy-persona-store").toFile()
+        try {
+            val file = File(dir, "companion-reminders.json")
+            val due = 1_765_800_030_000L
+            val input = reminder(dueAtUtc = due)
+                .put("appointmentKind", "contact")
+                .put("confirmationMessageId", "confirm-1")
+                .put("contentState", "pending")
+            val store = CompanionReminderStore(file)
+            store.upsert(input)
+            val pair = JSONObject().put("reminderId", "rem-1").put("companionId", "kaka")
+                .put("generation", 1).put("confirmation", "到时候我来找你")
+                .put("due", "我来啦").put("kind", "persona")
+            assertEquals("pending", store.personalize(pair, due).getString("contentState"))
+            assertEquals("persona", store.personalize(pair, due - 2000).getString("contentState"))
+            assertEquals("我来啦", store.upsert(input).getString("text"))
+            val reopened = CompanionReminderStore(file)
+            assertEquals("到时候我来找你", reopened.nextArmed()!!.getString("confirmationText"))
+            assertTrue(reopened.claimDue(due - 1, CompanionReminderStore.DEFAULT_LATE_GRACE_MS).isEmpty())
+            val claimed = reopened.claimDue(due, CompanionReminderStore.DEFAULT_LATE_GRACE_MS)
+            assertEquals("我来啦", claimed.single().getString("text"))
+            assertTrue(reopened.claimDue(due + 1, CompanionReminderStore.DEFAULT_LATE_GRACE_MS).isEmpty())
+            val replacement = reminder(id = "rem-2", sourceId = "msg-2", dueAtUtc = due + 30000)
+                .put("replacesReminderId", "rem-1").put("replacesGeneration", 1)
+            reopened.upsert(replacement)
+            assertEquals("rem-1", reopened.listDueUnreconciled().single().getString("reminderId"))
+            assertEquals(0, reopened.cancel("rem-2", "kaka", "", "cancelled", 2))
+            assertEquals(1, reopened.cancel("rem-2", "kaka", "", "cancelled", 1))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
