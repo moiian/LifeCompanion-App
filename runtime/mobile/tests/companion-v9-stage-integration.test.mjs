@@ -515,3 +515,235 @@ test('I2 memory-sync v3 preserves personaLife round-trip while companions.sqlite
   assert.ok(obsRestored.virtualActivity);
   assert.ok(obsRestored.timeline.items.some(x => x.kind === 'chat'));
 });
+
+test('I2 Fix 1: publicExpression enforces host context provenance, fails on >12/uncertain without aborting reply, and wipes on forget/restore', async t => {
+  const srcDir = await mkdtemp(join(tmpdir(), 'droy-v9-fix1-src-'));
+  const dstDir = await mkdtemp(join(tmpdir(), 'droy-v9-fix1-dst-'));
+  t.after(async () => {
+    await rm(srcDir, { recursive: true, force: true });
+    await rm(dstDir, { recursive: true, force: true });
+  });
+  await mkdir(join(srcDir, 'default-ws'), { recursive: true });
+  await mkdir(join(dstDir, 'default-ws'), { recursive: true });
+
+  const t0 = Date.parse('2026-12-16T08:00:00Z');
+  const fx = makeIntegratedFixture(srcDir, { initialClockMs: t0 });
+  const store = await CompanionStore.open({ directory: srcDir });
+  const runtime = new CompanionRuntime({ ctx: fx.ctx, store, directory: srcDir, options: { getClock: fx.getClock, bubbleDelayMs: 0 } });
+  await runtime.initialize();
+  await runtime.start();
+
+  const kakaId = (await store.profiles())[0].id;
+  await store.updateProfile(kakaId, { model: { provider: 'fixture', model: 'synthetic-model' } });
+  await runtime.memorySpaces.ensureActiveSpace(kakaId, { profile: await store.getProfile(kakaId) });
+
+  await store.appendMessage(kakaId, { id: 'ctx-a', role: 'user', type: 'text', text: 'First secret context', status: 'received', createdAt: new Date(t0).toISOString() });
+  await store.appendMessage(kakaId, { id: 'ctx-b', role: 'user', type: 'text', text: 'Second secret context', status: 'received', createdAt: new Date(t0 + 1000).toISOString() });
+  const owner = { companionId: kakaId, sessionId: 'sess-fix1', kind: 'chat' };
+  const liveState = runtime.state(kakaId);
+  liveState.inFlightIds = ['ctx-a'];
+
+  // Model attempts empty sourceIds on signature and partial ['ctx-a'] on dynamic (omitting ctx-b in context).
+  await runtime.reply(owner, {
+    msg_id: 'ctx-a',
+    reply_reference: 'Short reassuring reply',
+    publicExpression: [
+      { type: 'signature', action: 'publish', visibility: 'persona-home', body: 'Empty-source attempt', sourceIds: [], ttlMs: 3600_000 },
+      { type: 'dynamic', action: 'publish', visibility: 'persona-home', body: 'Partial-source attempt', sourceIds: ['ctx-a'], ttlMs: 3600_000 },
+    ],
+  });
+
+  const lifeBefore = runtime.affectStore.readPersonaLife(kakaId);
+  assert.ok(lifeBefore.publicState?.signature?.sourceIds?.includes('ctx-a'));
+  assert.ok(lifeBefore.publicState?.signature?.sourceIds?.includes('ctx-b'), 'Host must force ctx-b into signature sourceIds');
+  assert.ok(lifeBefore.publicState?.dynamics?.[0]?.sourceIds?.includes('ctx-b'), 'Host must force ctx-b into dynamic sourceIds');
+
+  const obsBefore = await runtime.getAffectObservation(kakaId, { now: t0 + 5000 });
+  assert.equal(obsBefore.signature?.body, 'Empty-source attempt');
+  assert.equal(obsBefore.dynamic?.body, 'Partial-source attempt');
+
+  // Standalone direct call with empty sources & no allowEmptySources soft-rejects publish.
+  const emptyReject = await runtime.applyTurnPublicExpressions(kakaId, {
+    proposals: { type: 'signature', action: 'publish', visibility: 'persona-home', body: 'Rejected empty', sourceIds: [], ttlMs: 3600_000 },
+    root: 'empty-pub',
+    at: t0 + 6000,
+    expectedMemoryRevision: (await store.getState(kakaId)).memoryRevision ?? 0,
+    expectedPersonaRevision: 1,
+    expectedConfigEpoch: runtime.affectStore.getConfigEpoch(kakaId),
+    allowedSourceIds: [],
+    requiredSourceIds: [],
+  });
+  assert.equal(emptyReject.appliedCount, 0);
+  assert.equal(emptyReject.results[0].applied, false);
+
+  // Forget ctx-b (even though model never listed ctx-b!) -> clears BOTH public expressions & prevents snapshot resurrection.
+  await runtime.invalidate(kakaId, ['ctx-b']);
+  const obsAfterForget = await runtime.getAffectObservation(kakaId, { now: t0 + 8000 });
+  assert.equal(obsAfterForget.signature, null, 'Signature omitting ctx-b must wipe when ctx-b is forgotten');
+  assert.equal(obsAfterForget.dynamic, null, 'Dynamic omitting ctx-b must wipe when ctx-b is forgotten');
+
+  const snapAfterForget = await captureCompanion(runtime, kakaId);
+  await runtime.close();
+  await store.close();
+
+  const dstFx = makeIntegratedFixture(dstDir, { initialClockMs: t0 + 9000 });
+  const dstStorePre = await CompanionStore.open({ directory: dstDir });
+  await dstStorePre.close();
+  const dstRaw = new DatabaseSync(join(dstDir, 'companions.sqlite'));
+  dstRaw.prepare('DELETE FROM profiles WHERE id=?').run(kakaId);
+  for (const tbl of ['name_claims', 'companion_state', 'read_positions']) {
+    dstRaw.prepare(`DELETE FROM ${tbl} WHERE companion_id=?`).run(kakaId);
+  }
+  dstRaw.close();
+  const dstStore = await CompanionStore.open({ directory: dstDir });
+  const dstRuntime = new CompanionRuntime({ ctx: dstFx.ctx, store: dstStore, directory: dstDir, options: { getClock: dstFx.getClock, bubbleDelayMs: 0 } });
+  await dstRuntime.initialize();
+  t.after(async () => { await dstRuntime.close(); await dstStore.close(); });
+  await restoreCompanion(dstRuntime, snapAfterForget, { repositoryKey: 'b'.repeat(64) });
+  const obsPostRestore = await buildPersonaObservation({
+    runtime: dstRuntime, store: dstStore, affectStore: dstRuntime.affectStore, scheduler: dstRuntime.scheduler, companionId: kakaId, now: t0 + 10_000,
+  });
+  assert.equal(obsPostRestore.signature, null);
+  assert.equal(obsPostRestore.dynamic, null);
+
+  // >12 context messages soft-rejects publish without aborting ordinary reply, while withdraw still succeeds on valid target.
+  const manyIds = [];
+  for (let i = 0; i < 13; i++) {
+    const id = `bulk-${i}`;
+    manyIds.push(id);
+    await dstStore.appendMessage(kakaId, { id, role: 'user', type: 'text', text: `Msg ${i}`, status: 'received', createdAt: new Date(t0 + 20_000 + i * 1000).toISOString() });
+  }
+  const bulkOwner = { companionId: kakaId, sessionId: 'sess-bulk', kind: 'chat' };
+  dstRuntime.state(kakaId).inFlightIds = [manyIds[12]];
+  const bulkReply = await dstRuntime.reply(bulkOwner, {
+    msg_id: manyIds[12],
+    reply_reference: 'Still replies cleanly',
+    publicExpression: { type: 'signature', action: 'publish', visibility: 'persona-home', body: 'Should soft reject', sourceIds: [manyIds[12]], ttlMs: 3600_000 },
+  });
+  assert.equal(bulkReply.delivered, true, 'Excess source count must never fail normal reply');
+  const obsBulk = await dstRuntime.getAffectObservation(kakaId, { now: t0 + 40_000 });
+  assert.equal(obsBulk.signature, null, '>12 context sources must soft-reject publish');
+
+  // Withdraw must succeed even when host passes >12 context / uncertainSources.
+  const singlePub = await dstRuntime.applyTurnPublicExpressions(kakaId, {
+    proposals: { type: 'signature', action: 'publish', visibility: 'persona-home', body: 'Single allowed sig', sourceIds: [manyIds[0]], ttlMs: 3600_000 },
+    root: 'single-sig',
+    at: t0 + 41_000,
+    expectedMemoryRevision: (await dstStore.getState(kakaId)).memoryRevision ?? 0,
+    expectedPersonaRevision: 1,
+    expectedConfigEpoch: dstRuntime.affectStore.getConfigEpoch(kakaId),
+    allowedSourceIds: [manyIds[0]],
+    requiredSourceIds: [manyIds[0]],
+  });
+  assert.equal(singlePub.appliedCount, 1);
+  const obsSig = await dstRuntime.getAffectObservation(kakaId, { now: t0 + 42_000 });
+  assert.equal(obsSig.signature?.body, 'Single allowed sig');
+  const withdrawRes = await dstRuntime.applyTurnPublicExpressions(kakaId, {
+    proposals: { type: 'signature', action: 'withdraw', visibility: 'persona-home', targetId: obsSig.signature.id },
+    root: 'withdraw-over-bulk',
+    at: t0 + 43_000,
+    expectedMemoryRevision: (await dstStore.getState(kakaId)).memoryRevision ?? 0,
+    expectedPersonaRevision: 1,
+    expectedConfigEpoch: dstRuntime.affectStore.getConfigEpoch(kakaId),
+    allowedSourceIds: manyIds,
+    requiredSourceIds: manyIds,
+    uncertainSources: true,
+  });
+  assert.equal(withdrawRes.appliedCount, 1, 'Withdraw must succeed even when publish context is blocked');
+});
+
+test('I2 Fix 2: maybeRunAffectGrowthReview & applyGrowthReview reject unprovided, synthetic, or invalidated roots', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'droy-v9-fix2-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'default-ws'), { recursive: true });
+
+  const t0 = Date.parse('2026-12-10T09:00:00Z');
+  const day = 86_400_000;
+  let llmResponse = '{"changes":[]}';
+  let onDuringGenerate = null;
+  const fx = makeIntegratedFixture(dir, {
+    initialClockMs: t0 + 4 * day,
+    generateFn: async () => {
+      if (onDuringGenerate) await onDuringGenerate();
+      return llmResponse;
+    },
+  });
+  const store = await CompanionStore.open({ directory: dir });
+  const runtime = new CompanionRuntime({ ctx: fx.ctx, store, directory: dir, options: { getClock: fx.getClock, growthCooldownMs: 6 * 3600_000, bubbleDelayMs: 0 } });
+  await runtime.initialize();
+  await runtime.start();
+  t.after(async () => { await runtime.close(); await store.close(); });
+
+  const kakaId = (await store.profiles())[0].id;
+  await store.updateProfile(kakaId, { model: { provider: 'fixture', model: 'synthetic-model' } });
+  const profile = await store.getProfile(kakaId);
+
+  // Add an older real event ('ev-older') pushed OUTSIDE the 12-root slice (roots.slice(-12)), plus 12 newer verified roots.
+  await store.appendMessage(kakaId, { id: 'ev-older', role: 'user', type: 'text', text: 'Much older context root', status: 'sent', createdAt: new Date(t0).toISOString() });
+  runtime.affectStore.applyEvent(kakaId, {
+    stableRoot: 'ev-older', phase: 'appraisal', kind: 'appraisal',
+    proposal: { kind: 'appraisal', cues: { praise: 2 }, sourceIds: ['ev-older'] },
+    sourceDeps: ['ev-older'], expectedMemoryRevision: 0, now: t0,
+  });
+
+  const windowRoots = [];
+  for (let i = 0; i < 12; i++) {
+    const rid = `ev-win-${i}`;
+    windowRoots.push(rid);
+    const at = t0 + day + i * (6 * 3600_000);
+    await store.appendMessage(kakaId, { id: rid, role: 'user', type: 'text', text: `Window praise ${i}`, status: 'sent', createdAt: new Date(at).toISOString() });
+    runtime.affectStore.applyEvent(kakaId, {
+      stableRoot: rid, phase: 'appraisal', kind: 'appraisal',
+      proposal: { kind: 'appraisal', cues: { praise: 2 }, sourceIds: [rid] },
+      sourceDeps: [rid], expectedMemoryRevision: 0, now: at,
+    });
+  }
+
+  // Case A: LLM cites 'ev-older' (which is active in DB, has a real message, but was NOT in evidenceItems sent to LLM) -> MUST reject!
+  llmResponse = JSON.stringify({
+    changes: [{
+      traitKey: 'warmthOpenness', targetValue: 0.2, confidence: 0.9,
+      sourceRoots: ['ev-older', windowRoots[0], windowRoots[11]],
+      shortLabel: 'Injected unprovided root',
+    }],
+  });
+  const unprovidedRes = await runtime.maybeRunAffectGrowthReview(kakaId, profile, new AbortController().signal);
+  assert.equal(unprovidedRes.status, 'rejected');
+  assert.equal(unprovidedRes.reason, 'unverified_roots');
+  assert.equal(runtime.affectStore.listActiveGrowth(kakaId).length, 0);
+
+  // Case B1: The cited root (windowRoots[0]) is excluded mid-flight while 11 others remain -> allowedRoots rejects it cleanly!
+  runtime.affectStore.journalAdapter().delete(kakaId, 'affect_growth_cooldown', 'last', 0);
+  llmResponse = JSON.stringify({
+    changes: [{
+      traitKey: 'warmthOpenness', targetValue: 0.2, confidence: 0.9,
+      sourceRoots: [windowRoots[0], windowRoots[5], windowRoots[11]],
+      shortLabel: 'Single cited excluded mid-flight',
+    }],
+  });
+  onDuringGenerate = async () => {
+    await store.updateMessage(kakaId, windowRoots[0], { contextExcluded: true });
+  };
+  const singleMidFlightRes = await runtime.maybeRunAffectGrowthReview(kakaId, profile, new AbortController().signal);
+  assert.equal(singleMidFlightRes.status, 'rejected');
+  assert.equal(singleMidFlightRes.reason, 'unverified_roots');
+  assert.equal(runtime.affectStore.listActiveGrowth(kakaId).length, 0);
+
+  // Case B2: >=10 roots become excluded mid-flight leaving < minDistinctRoots usable -> skipped cleanly!
+  runtime.affectStore.journalAdapter().delete(kakaId, 'affect_growth_cooldown', 'last', 0);
+  onDuringGenerate = async () => {
+    for (let i = 1; i < 10; i++) await store.updateMessage(kakaId, windowRoots[i], { contextExcluded: true });
+  };
+  const midFlightRes = await runtime.maybeRunAffectGrowthReview(kakaId, profile, new AbortController().signal);
+  assert.equal(midFlightRes.skipped, true);
+  assert.equal(midFlightRes.reason, 'unverified_roots');
+  assert.equal(runtime.affectStore.listActiveGrowth(kakaId).length, 0);
+
+  // Case C: Restored usable roots strictly within evidenceItems succeed!
+  runtime.affectStore.journalAdapter().delete(kakaId, 'affect_growth_cooldown', 'last', 0);
+  for (let i = 0; i < 10; i++) await store.updateMessage(kakaId, windowRoots[i], { contextExcluded: false });
+  onDuringGenerate = null;
+  const okRes = await runtime.maybeRunAffectGrowthReview(kakaId, profile, new AbortController().signal);
+  assert.equal(okRes.status, 'applied');
+  assert.equal(runtime.affectStore.listActiveGrowth(kakaId).length, 1);
+});

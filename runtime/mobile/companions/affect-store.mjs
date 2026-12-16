@@ -753,6 +753,7 @@ export class CompanionAffectStore {
   applyGrowthReview(companionId, {
     reviewId,
     changes = [],
+    allowedRoots = null,
     expectedGrowthRevision = null,
     expectedMemoryRevision = 0,
     expectedPersonaRevision = 1,
@@ -791,15 +792,30 @@ export class CompanionAffectStore {
       // Track ALL historically applied roots (including reverted) so reverted roots cannot self-regrow.
       const allGrowth = this.#loadGrowthChanges(companionId, { activeOnly: false });
       const usedRoots = new Set(allGrowth.flatMap(g => g.sourceRoots));
+      const allowedSet = allowedRoots !== null
+        ? new Set((Array.isArray(allowedRoots) ? allowedRoots : []).filter(validId))
+        : null;
       const activeEvents = this.#loadEvents(companionId, { activeOnly: true });
       const rootTimestamps = activeEvents.length ? new Map() : null;
       if (rootTimestamps) {
         for (const ev of activeEvents) {
+          if (allowedSet !== null && !allowedSet.has(ev.stableRoot)) continue;
           const prevAt = rootTimestamps.get(ev.stableRoot);
           if (prevAt === undefined || ev.observedAt < prevAt) rootTimestamps.set(ev.stableRoot, ev.observedAt);
         }
       }
-      const check = validateGrowthProposal({ changes }, { existingUsedRoots: usedRoots, rootTimestamps, currentTraits: current.traits, now });
+      let filteredChanges = Array.isArray(changes) ? changes : [];
+      if (allowedSet !== null) {
+        filteredChanges = filteredChanges.filter(item => {
+          const roots = Array.isArray(item?.sourceRoots) ? item.sourceRoots : [];
+          return roots.length > 0
+            && roots.every(r => typeof r === 'string' && allowedSet.has(r) && !usedRoots.has(r) && Boolean(rootTimestamps?.has(r)));
+        });
+        if (!filteredChanges.length) {
+          return { status: 'rejected', reason: 'unverified_roots', state: current };
+        }
+      }
+      const check = validateGrowthProposal({ changes: filteredChanges }, { existingUsedRoots: usedRoots, rootTimestamps, currentTraits: current.traits, now });
       if (!check.valid) return { status: 'rejected', reason: check.reason, state: current };
 
       const insert = this.#db.prepare(`
@@ -1092,6 +1108,8 @@ export class CompanionAffectStore {
     expectedPersonaRevision = 1,
     expectedConfigEpoch = null,
     allowedSourceIds = [],
+    requiredSourceIds = null,
+    uncertainSources = false,
     sourceUsable = () => true,
   } = {}) {
     if (!validId(companionId) || !validFence(fence) || fence.personaId !== companionId) fail('COMPANION_INVALID_INPUT');
@@ -1147,6 +1165,15 @@ export class CompanionAffectStore {
       const results = [];
       let appliedCount = 0;
 
+      const rawAllowedList = Array.isArray(allowedSourceIds) ? allowedSourceIds : [];
+      const uniqueAllowed = [...new Set(rawAllowedList.filter(validId))];
+      const rawRequiredList = Array.isArray(requiredSourceIds) ? requiredSourceIds : null;
+      const uniqueRequired = rawRequiredList !== null ? [...new Set(rawRequiredList.filter(validId))] : null;
+      const publishContextBlocked = Boolean(uncertainSources)
+        || uniqueAllowed.length > 12
+        || rawAllowedList.some(v => !validId(v))
+        || (uniqueRequired !== null && (uniqueRequired.length > 12 || rawRequiredList.some(v => !validId(v))));
+
       for (const rawItem of list) {
         if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
           results.push({ applied: false, reason: 'invalid' });
@@ -1164,7 +1191,20 @@ export class CompanionAffectStore {
           if (matched) candidate.targetId = matched.id;
         }
 
-        const cleanAllowed = [...new Set((allowedSourceIds ?? []).filter(validId))].slice(0, 12);
+        if (candidate.action === 'publish') {
+          const candSources = Array.isArray(candidate.sourceIds) ? candidate.sourceIds : null;
+          if (
+            publishContextBlocked
+            || !candSources
+            || candSources.length > 12
+            || (uniqueRequired !== null && !uniqueRequired.every(r => candSources.includes(r)))
+          ) {
+            results.push({ applied: false, reason: 'unverified_sources' });
+            continue;
+          }
+        }
+
+        const cleanAllowed = candidate.action === 'withdraw' ? [] : uniqueAllowed;
         const nextOrder = Math.max(lastOrder, publicState.lastOrder ?? 0) + 1;
         const res = reducePublic(publicState, candidate, {
           fence,

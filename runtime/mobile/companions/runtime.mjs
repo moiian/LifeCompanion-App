@@ -951,8 +951,25 @@ export class CompanionRuntime {
           const id=owner.companionId;
           const profile=await this.store.getProfile(id);
           const saved=await this.store.getState(id);
-          const tail=await this.store.listTailMessagesWithSeq(id,{limit:20}).catch(()=>({rows:[]}));
-          const allowed=[...new Set([...(state.inFlightIds??[]),...(tail.rows??[]).map(r=>r.message).filter(m=>m?.role==='user'&&!m.contextExcluded&&m.type!=='task').map(m=>m.id)])];
+          const tail=await this.store.listTailMessagesWithSeq(id,{limit:13}).catch(()=>null);
+          const tailMsgs=(tail?.rows??[]).map(r=>r?.message).filter(Boolean);
+          const forgottenSet=new Set(saved?.forgottenMessageIds??[]);
+          const sessionCtx=this.contextSources.get(owner.sessionId);
+          const sessionMeta=saved?.sessionSources?.[owner.sessionId];
+          const trackableTail=tailMsgs.filter(m=>m?.id&&!m.contextExcluded&&m.role!=='system'&&m.type!=='task'&&!forgottenSet.has(m.id)).map(m=>m.id);
+          const rawHostDeps=[...(state.inFlightIds??[]),...(sessionCtx?.contextSourceIds??[]),...trackableTail].filter(v=>typeof v==='string'&&v.trim()&&!forgottenSet.has(v));
+          const uniqueHostSources=[...new Set(rawHostDeps)];
+          const hasUntrackable=(
+            !tail
+            ||Boolean(saved?.summary)
+            ||Boolean(sessionCtx?.contextRange)
+            ||Boolean(sessionMeta?.hasSummary)
+            ||Boolean(sessionMeta?.broadDependency)
+            ||Boolean(tail.hasMore)
+            ||tailMsgs.some(m=>m?.type==='task'&&!m.contextExcluded)
+            ||uniqueHostSources.some(s=>s.startsWith('memory:'))
+            ||uniqueHostSources.length>12
+          );
           await this.checkpointLifeForTurn(id,{profile,savedState:saved});
           await this.applyTurnPublicExpressions(id,{
             proposals:args.publicExpression,
@@ -960,7 +977,9 @@ export class CompanionRuntime {
             expectedMemoryRevision:saved.memoryRevision??0,
             expectedPersonaRevision:profile.personaRevision??1,
             expectedConfigEpoch:this.affectStore?.getConfigEpoch?.(id)??0,
-            allowedSourceIds:allowed,
+            allowedSourceIds:uniqueHostSources,
+            requiredSourceIds:uniqueHostSources,
+            uncertainSources:hasUntrackable,
           });
         } catch {}
       }
@@ -1447,9 +1466,35 @@ export class CompanionRuntime {
     }
     const draft=await prepareReply({store:this.store,companionId:id,sourceMessageIds:state.inFlightIds??[],parts,proactive:state.proactiveIntent});
     if(state.replyAbort===abort)state.replyAbort=null;
+    const forgottenTurn=new Set(savedStateForTurn?.forgottenMessageIds??[]);
+    const trackableMsg=m=>Boolean(m?.id&&!m.contextExcluded&&m.role!=='system'&&m.type!=='task'&&!forgottenTurn.has(m.id));
+    const replyTargetOk=replyTo&&trackableMsg(target);
+    const sessionMetaTurn=savedStateForTurn?.sessionSources?.[owner.sessionId];
+    const rawHostTurnDeps=[
+      ...(draft.sourceMessageIds??[]),
+      ...(replyTargetOk?[replyTo]:[]),
+      ...context.messages.filter(trackableMsg).map(m=>m.id),
+      ...(context.explicitTargets??[]).filter(trackableMsg).map(m=>m.id),
+      ...(state.proactiveIntent?.sourceIds??[]),
+      ...(baseSources?.contextSourceIds??[]),
+    ].filter(v=>typeof v==='string'&&v.trim()&&!forgottenTurn.has(v));
+    const uniqueHostSources=[...new Set(rawHostTurnDeps)];
+    const hasUntrackableTurn=(
+      Boolean(context.summary)
+      ||Boolean(baseSources?.contextRange)
+      ||Boolean(sessionMetaTurn?.hasSummary)
+      ||Boolean(sessionMetaTurn?.broadDependency)
+      ||(context.coverage?.omittedCount??0)>0
+      ||(context.memories?.length??0)>0
+      ||context.messages.some(m=>m?.type==='task'&&!m.contextExcluded)
+      ||uniqueHostSources.some(s=>s.startsWith('memory:'))
+      ||uniqueHostSources.length>12
+    );
     const publicMeta={
       publicExpression:args.publicExpression,
-      allowedSourceIds:[...allowedSources],
+      allowedSourceIds:uniqueHostSources,
+      requiredSourceIds:uniqueHostSources,
+      uncertainSources:hasUntrackableTurn,
       expectedMemoryRevision:savedStateForTurn?.memoryRevision??0,
       expectedPersonaRevision:profile?.personaRevision??1,
       expectedConfigEpoch:configEpochForTurn,
@@ -1745,6 +1790,8 @@ export class CompanionRuntime {
                 expectedPersonaRevision:publicMeta.expectedPersonaRevision,
                 expectedConfigEpoch:publicMeta.expectedConfigEpoch,
                 allowedSourceIds:publicMeta.allowedSourceIds??[],
+                requiredSourceIds:publicMeta.requiredSourceIds,
+                uncertainSources:Boolean(publicMeta.uncertainSources),
                 emitEvent:emitLifeEvent,
               });
             }
@@ -2177,6 +2224,7 @@ export class CompanionRuntime {
     const system=locale==='en'
       ?`Review repeated real interaction patterns and propose at most 1-2 cautious long-term habit shifts. Allowed traitKey values: ${[...ALLOWED_TRAIT_KEYS].join(', ')}. Output JSON only: {"changes":[{"traitKey":"...","targetValue":number(-0.6..0.6),"confidence":number(0..1),"sourceRoots":["..."],"earliestAt":ms,"latestAt":ms,"shortLabel":"short label"}]}. Return {"changes":[]} if evidence is weak.`
       :`根据跨日重复的真实互动模式，最多提出 1-2 项谨慎的长期表达习惯微调。允许的 traitKey：${[...ALLOWED_TRAIT_KEYS].join('、')}。仅输出 JSON：{"changes":[{"traitKey":"...","targetValue":数值(-0.6..0.6),"confidence":数值(0..1),"sourceRoots":["..."],"earliestAt":毫秒,"latestAt":毫秒,"shortLabel":"简短说明"}]}。证据不足时返回 {"changes":[]}。`;
+    const providedRoots=evidenceItems.map(item=>item.root);
     const input={
       currentTraits:read.state.traits??{},
       evidence:evidenceItems,
@@ -2200,6 +2248,12 @@ export class CompanionRuntime {
       return {skipped:true,reason:'stale_fence'};
     }
 
+    const forgottenNow=new Set(savedNow?.forgottenMessageIds??[]);
+    const usableNow=await this.store.filterUsableSourceIds(id,providedRoots).catch(()=>null);
+    if(!(usableNow instanceof Set))return {skipped:true,reason:'unverified_roots'};
+    const verifiedRootsNow=providedRoots.filter(r=>!forgottenNow.has(r)&&usableNow.has(r));
+    if(verifiedRootsNow.length<GROWTH_LIMITS.minDistinctRoots)return {skipped:true,reason:'unverified_roots'};
+
     let parsed;
     try {parsed=JSON.parse(String(raw).trim().replace(/^```(?:json)?\s*/iu,'').replace(/\s*```$/u,''));}
     catch {return {skipped:true,reason:'invalid_json'};}
@@ -2208,6 +2262,7 @@ export class CompanionRuntime {
     const applied=this.affectStore.applyGrowthReview(id,{
       reviewId,
       changes:parsed.changes,
+      allowedRoots:verifiedRootsNow,
       expectedGrowthRevision,
       expectedMemoryRevision,
       expectedPersonaRevision,
@@ -2684,10 +2739,10 @@ export class CompanionRuntime {
   async buildSourceUsable(id,savedState,candidateIds=[]) {
     const forgotten=new Set(savedState?.forgottenMessageIds??[]);
     const filtered=[...new Set((candidateIds??[]).filter(v=>typeof v==='string'&&v&&!forgotten.has(v)))];
-    if(!filtered.length)return v=>!forgotten.has(v);
+    if(!filtered.length)return ()=>false;
     const usable=await this.store.filterUsableSourceIds(id,filtered).catch(()=>null);
     if(usable instanceof Set)return v=>!forgotten.has(v)&&usable.has(v);
-    return v=>!forgotten.has(v);
+    return ()=>false;
   }
   async checkpointLifeForTurn(id,{now,profile,savedState,mood,arousal,coreConfigChanged=false,emitEvent=true}={}) {
     if(!this.affectStore||this.closed||this.memoryManagement.has(id))return null;
@@ -2761,7 +2816,7 @@ export class CompanionRuntime {
       return {recorded:false};
     }
   }
-  async applyTurnPublicExpressions(id,{proposals,root,at,expectedMemoryRevision,expectedPersonaRevision,expectedConfigEpoch,allowedSourceIds=[],emitEvent=true}={}) {
+  async applyTurnPublicExpressions(id,{proposals,root,at,expectedMemoryRevision,expectedPersonaRevision,expectedConfigEpoch,allowedSourceIds=[],requiredSourceIds,uncertainSources=false,allowEmptySources=false,emitEvent=true}={}) {
     if(!this.affectStore||this.closed||this.memoryManagement.has(id)||proposals===undefined||proposals===null)return null;
     try {
       const ctxInfo=await this.lifeContext(id);
@@ -2774,9 +2829,17 @@ export class CompanionRuntime {
       if(expectedConfigEpoch!==undefined&&expectedConfigEpoch!==ctxInfo.configEpoch)return {appliedCount:0,results:[{applied:false,reason:'stale'}]};
 
       const list=Array.isArray(proposals)?proposals.slice(0,2):[proposals];
-      const allowedSet=new Set((allowedSourceIds??[]).filter(v=>typeof v==='string'&&v.trim()));
-      const cited=list.flatMap(item=>Array.isArray(item?.sourceIds)?item.sourceIds:[]).filter(sid=>allowedSet.has(sid));
-      const cleanAllowed=[...new Set([...cited,...allowedSet])].slice(0,12);
+      if(!list.length)return {appliedCount:0,results:[]};
+      const isValidSourceStr=v=>typeof v==='string'&&v.trim().length>0;
+      const rawAllowedList=Array.isArray(allowedSourceIds)?allowedSourceIds:[];
+      const rawAllowed=[...new Set(rawAllowedList.filter(isValidSourceStr))];
+      const allowedSet=new Set(rawAllowed);
+      const hasInvalidAllowed=rawAllowedList.some(v=>!isValidSourceStr(v));
+      const hasRequiredArg=Array.isArray(requiredSourceIds);
+      const rawRequiredList=hasRequiredArg?requiredSourceIds:[];
+      const rawRequired=[...new Set(rawRequiredList.filter(isValidSourceStr))];
+      const hasInvalidRequired=hasRequiredArg&&rawRequiredList.some(v=>!isValidSourceStr(v));
+
       const lifeSnap=this.affectStore.readPersonaLife?.(id);
       const existingPubIds=[];
       if(lifeSnap?.publicState) {
@@ -2785,20 +2848,82 @@ export class CompanionRuntime {
         if(Array.isArray(ps.focus?.sourceIds))existingPubIds.push(...ps.focus.sourceIds);
         for(const d of ps.dynamics??[])if(Array.isArray(d?.sourceIds))existingPubIds.push(...d.sourceIds);
       }
-      const sourceUsable=await this.buildSourceUsable(id,ctxInfo.savedState,[...cleanAllowed,...existingPubIds]);
+      const sourceUsable=await this.buildSourceUsable(id,ctxInfo.savedState,[...rawAllowed,...rawRequired,...existingPubIds]);
+
+      const results=new Array(list.length);
+      const storeList=[];
+      const storeIndices=[];
+      const acceptedAllowedPool=new Set();
+
+      for(let i=0;i<list.length;i++) {
+        const item=list[i];
+        if(!item||typeof item!=='object'||Array.isArray(item)) {
+          results[i]={applied:false,reason:'invalid'};
+          continue;
+        }
+        if(item.action==='withdraw') {
+          storeIndices.push(i);
+          storeList.push(item);
+          continue;
+        }
+        if(item.action!=='publish') {
+          storeIndices.push(i);
+          storeList.push(item);
+          continue;
+        }
+        if(uncertainSources||hasInvalidAllowed||hasInvalidRequired||rawAllowed.length>12||rawRequired.length>12) {
+          results[i]={applied:false,reason:'unverified_sources'};
+          continue;
+        }
+        let itemSources=[];
+        if(item.sourceIds!==undefined) {
+          if(
+            !Array.isArray(item.sourceIds)
+            ||item.sourceIds.some(s=>!isValidSourceStr(s)||!allowedSet.has(s))
+            ||new Set(item.sourceIds).size!==item.sourceIds.length
+          ) {
+            results[i]={applied:false,reason:'unverified_sources'};
+            continue;
+          }
+          itemSources=item.sourceIds;
+        }
+        const mergedSources=[...new Set([...rawRequired,...itemSources])];
+        if(mergedSources.length>12) {
+          results[i]={applied:false,reason:'too_many_sources'};
+          continue;
+        }
+        if(mergedSources.length===0&&!allowEmptySources) {
+          results[i]={applied:false,reason:'unverified_sources'};
+          continue;
+        }
+        if(!mergedSources.every(sid=>sourceUsable(sid)===true)) {
+          results[i]={applied:false,reason:'unverified_sources'};
+          continue;
+        }
+        for(const sid of mergedSources)acceptedAllowedPool.add(sid);
+        storeIndices.push(i);
+        storeList.push({...item,sourceIds:mergedSources});
+      }
+
+      if(!storeList.length)return {appliedCount:0,results};
       const res=this.affectStore.applyPublicExpressions(id,{
-        proposals:list,
+        proposals:storeList,
         fence:ctxInfo.fence,
         root,
         at:effectiveAt,
         expectedMemoryRevision:expectedMemoryRevision??currentMem,
         expectedPersonaRevision:expectedPersonaRevision??currentPersona,
         expectedConfigEpoch:expectedConfigEpoch??ctxInfo.configEpoch,
-        allowedSourceIds:cleanAllowed,
+        allowedSourceIds:[...acceptedAllowedPool],
+        requiredSourceIds:hasRequiredArg?rawRequired:null,
+        uncertainSources:false,
         sourceUsable,
       });
+      if(Array.isArray(res?.results)) {
+        for(let j=0;j<storeIndices.length;j++)results[storeIndices[j]]=res.results[j];
+      }
       if(emitEvent&&res?.appliedCount>0)this.emit(id,'persona-life',{publicRevision:res.revision});
-      return res;
+      return res?{...res,results}:{appliedCount:0,results};
     } catch(error) {
       this.ctx.logger.warn('COMPANION_PUBLIC_EXPRESSION_FAILED: '+(error?.code||error?.name||'unknown'));
       return null;
