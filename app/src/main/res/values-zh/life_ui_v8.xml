@@ -98,7 +98,7 @@
     <string name="life_u_49582491" formatted="false">"粘贴 plan.json，校验并审核后再导入。现有历史及积分保留。"</string>
     <string name="life_u_49b15e34" formatted="false">"运动"</string>
     <string name="life_u_4a504a7e" formatted="false">"正式数据域"</string>
-    <string name="life_u_4a64cb29" formatted="false">"完成后的伙伴鼓励"</string>
+    <string name="life_u_4a64cb29" formatted="false">"打卡与兑换后的伙伴反馈"</string>
     <string name="life_u_4b71c287" formatted="false">"同步期间本地数据有新变化。"</string>
     <string name="life_u_4b9b6d5c" formatted="false">"版本"</string>
     <string name="life_u_4bd494ed" formatted="false">"不在有效期内"</string>
@@ -202,7 +202,7 @@
     <string name="life_u_91cc72b1" formatted="false">"编辑任务"</string>
     <string name="life_u_92022371" formatted="false">"测试数据"</string>
     <string name="life_u_924ec20e" formatted="false">"尚无生活计划，可创建任务、同步或手动导入。"</string>
-    <string name="life_u_92e12f3b" formatted="false">"完成后主动联系"</string>
+    <string name="life_u_92e12f3b" formatted="false">"打卡与兑换后主动联系"</string>
     <string name="life_u_9696c308" formatted="false">"最近全量成功："</string>
     <string name="life_u_97e2ff6d" formatted="false">"金币"</string>
     <string name="life_u_982ffc0b" formatted="false">"确认返还"</string>

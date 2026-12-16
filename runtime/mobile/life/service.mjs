@@ -142,7 +142,13 @@ export class LifeService {
       this.arm();
     }catch{this.runtime.ctx.logger.warn('LIFE_CHECK_IN_SCHEDULE_FAILED');}
   }
-  reward(input){return this.store.mutate(s=>applyReward(s,input,this.now()));}
+  reward(input){
+    const r=this.store.mutate(s=>applyReward(s,input,this.now(),this.uuid()));
+    if(r.changed&&(input.type==='redeem'||input.type==='refund')){
+      this.trace(input.type==='redeem'?'eligible':'undo');this.arm();
+    }
+    return r;
+  }
   feedback(revision){return feedbackDocument(this.store.read(),revision);}
   validBatch(id,batchId){
     if(this.closed||!this.hookReady||typeof batchId!=='string')return false;
@@ -150,6 +156,17 @@ export class LifeService {
       const s=this.store.read(),b=s.batches.find(b=>b.id===batchId&&b.companion_id===id);
       return !!b&&['claimed','sent'].includes(b.status)&&b.event_ids.length>0&&batchFacts(s,b,this.now()).length===b.event_ids.length;
     }catch{return false;}
+  }
+  // One known no-output recovery per claim, never a retry of an uncertain send.
+  reserveFeedbackFallback(id,batchId){
+    if(this.closed||this.runtime.closed||!this.hookReady)return false;
+    return this.store.mutate(s=>{
+      const b=s.batches.find(x=>x.id===batchId&&x.companion_id===id);
+      if(!b||b.status!=='claimed'||b.fallback_attempted||b.message_ids?.length||
+        !b.event_ids.length||batchFacts(s,b,this.now()).length!==b.event_ids.length)return false;
+      b.fallback_attempted=true;
+      return true;
+    });
   }
   recordDelivery(id,batchId,messageIds){
     if(this.closed||!Array.isArray(messageIds)||!messageIds.length)return;
