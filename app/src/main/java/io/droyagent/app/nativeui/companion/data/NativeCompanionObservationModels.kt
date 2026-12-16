@@ -83,7 +83,45 @@ internal data class NativePersonaPublicIntention(
 internal data class NativePersonaVirtualActivity(
     val label: String,
     val asOf: String,
-    val kind: String,       // simulated
+    val kind: String,       // simulated | activity key (rest, sing, music, reading, shower, tidy, sleep)
+    val id: String? = null,
+    val emoji: String? = null,
+    val source: String? = null,
+    val status: String? = null,
+    val startAt: String? = null,
+    val endAt: String? = null,
+)
+
+internal data class NativePersonaPublicItem(
+    val id: String,
+    val kind: String,
+    val body: String,
+    val createdAt: String,
+    val expiresAt: String?,
+    val emoji: String?,
+    val focus: String?,
+    val focusLabel: String?,
+)
+
+internal data class NativePersonaTimelineItem(
+    val id: String,
+    val kind: String,
+    val source: String,
+    val status: String?,
+    val label: String,
+    val emoji: String?,
+    val at: String?,
+    val startAt: String?,
+    val endAt: String?,
+    val body: String?,
+    val focus: String?,
+)
+
+internal data class NativePersonaTimelinePreview(
+    val items: List<NativePersonaTimelineItem> = emptyList(),
+    val nextCursor: String? = null,
+    val hasMore: Boolean = false,
+    val cursorInvalid: Boolean = false,
 )
 
 internal data class NativePersonaObservation(
@@ -105,6 +143,11 @@ internal data class NativePersonaObservation(
     val simulated: NativePersonaSimulatedState?,
     val lastPublicIntention: NativePersonaPublicIntention?,
     val virtualActivity: NativePersonaVirtualActivity?,
+    val signature: NativePersonaPublicItem? = null,
+    val dynamic: NativePersonaPublicItem? = null,
+    val dynamics: List<NativePersonaPublicItem> = emptyList(),
+    val publicFocus: NativePersonaPublicItem? = null,
+    val timeline: NativePersonaTimelinePreview? = null,
 )
 
 internal data class NativePersonaChangesPage(
@@ -119,6 +162,21 @@ internal data class NativePersonaChangesPage(
     val nextCursor: String?,
     val hasMore: Boolean,
     val cursorInvalid: Boolean,
+)
+
+internal data class NativePersonaTimelinePage(
+    val version: Int,
+    val personaId: String,
+    val incarnation: String,
+    val revision: Int,
+    val valid: String,
+    val reasonCode: String,
+    val kind: String,
+    val items: List<NativePersonaTimelineItem>,
+    val nextCursor: String?,
+    val hasMore: Boolean,
+    val cursorInvalid: Boolean,
+    val reset: Boolean,
 )
 
 internal object NativeCompanionObservationJson {
@@ -156,7 +214,22 @@ internal object NativeCompanionObservationJson {
             NativePersonaVirtualActivity(
                 label = it.optString("label", ""),
                 asOf = it.optString("asOf", ""),
-                kind = it.optString("kind", "simulated"),
+                kind = it.optString("kind", "rest"),
+                id = it.optStringOrNull("id"),
+                emoji = it.optStringOrNull("emoji"),
+                source = it.optStringOrNull("source"),
+                status = it.optStringOrNull("status"),
+                startAt = it.optStringOrNull("startAt"),
+                endAt = it.optStringOrNull("endAt"),
+            )
+        }
+        val timelineObj = json.optJSONObject("timeline")
+        val timeline = timelineObj?.let {
+            NativePersonaTimelinePreview(
+                items = it.optJSONArray("items").mapObjects(::parseTimelineItem),
+                nextCursor = it.optStringOrNull("nextCursor"),
+                hasMore = it.optBoolean("hasMore", false),
+                cursorInvalid = it.optBoolean("cursorInvalid", false),
             )
         }
         val modelAvail = if (json.isNull("modelAvailable") || !json.has("modelAvailable")) null else json.optBoolean("modelAvailable")
@@ -179,6 +252,11 @@ internal object NativeCompanionObservationJson {
             simulated = simulated,
             lastPublicIntention = intention,
             virtualActivity = virtual,
+            signature = json.optJSONObject("signature")?.let(::parsePublicItem),
+            dynamic = json.optJSONObject("dynamic")?.let(::parsePublicItem),
+            dynamics = json.optJSONArray("dynamics").mapObjects(::parsePublicItem),
+            publicFocus = json.optJSONObject("publicFocus")?.let(::parsePublicItem),
+            timeline = timeline,
         )
     }
 
@@ -199,6 +277,50 @@ internal object NativeCompanionObservationJson {
             cursorInvalid = json.optBoolean("cursorInvalid", false),
         )
     }
+
+    fun timelinePage(json: JSONObject): NativePersonaTimelinePage {
+        val version = json.optInt("version", -1)
+        if (version != SUPPORTED_VERSION) throw NativeApiException("COMPANION_OBSERVATION_VERSION_UNSUPPORTED")
+        return NativePersonaTimelinePage(
+            version = version,
+            personaId = json.getString("personaId"),
+            incarnation = json.optString("incarnation", ""),
+            revision = json.optInt("revision", 0),
+            valid = json.optString("valid", "unavailable"),
+            reasonCode = json.optString("reasonCode", "unknown"),
+            kind = json.optString("kind", "all"),
+            items = json.optJSONArray("items").mapObjects(::parseTimelineItem),
+            nextCursor = json.optStringOrNull("nextCursor"),
+            hasMore = json.optBoolean("hasMore", false),
+            cursorInvalid = json.optBoolean("cursorInvalid", false),
+            reset = json.optBoolean("reset", false),
+        )
+    }
+
+    private fun parsePublicItem(it: JSONObject) = NativePersonaPublicItem(
+        id = it.optString("id", ""),
+        kind = it.optString("kind", ""),
+        body = it.optString("body", ""),
+        createdAt = it.optString("createdAt", ""),
+        expiresAt = it.optStringOrNull("expiresAt"),
+        emoji = it.optStringOrNull("emoji"),
+        focus = it.optStringOrNull("focus"),
+        focusLabel = it.optStringOrNull("focusLabel"),
+    )
+
+    private fun parseTimelineItem(it: JSONObject) = NativePersonaTimelineItem(
+        id = it.optString("id", ""),
+        kind = it.optString("kind", ""),
+        source = it.optString("source", "public"),
+        status = it.optStringOrNull("status"),
+        label = it.optString("label", ""),
+        emoji = it.optStringOrNull("emoji"),
+        at = it.optStringOrNull("at"),
+        startAt = it.optStringOrNull("startAt"),
+        endAt = it.optStringOrNull("endAt"),
+        body = it.optStringOrNull("body"),
+        focus = it.optStringOrNull("focus"),
+    )
 
     private fun parseSimulated(obj: JSONObject): NativePersonaSimulatedState {
         val moodObj = obj.getJSONObject("mood")

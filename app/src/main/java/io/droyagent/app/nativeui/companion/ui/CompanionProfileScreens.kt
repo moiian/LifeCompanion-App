@@ -2,6 +2,10 @@ package io.droyagent.app.nativeui.companion.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -56,6 +60,29 @@ fun CompanionProfileScreen(
     }
     var name by rememberSaveable(companionId) { mutableStateOf(companion.name) }
     val profileBusy = state.profileSaving || state.stickerPackImporting
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var exportOwner by rememberSaveable(companion.id) { mutableStateOf<String?>(null) }
+    var exportBusy by remember { mutableStateOf(false) }
+    val exportDone = stringResource(R.string.native_companion_export_done)
+    val exportFailed = stringResource(R.string.native_companion_export_failed)
+    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { destination ->
+        val owner = exportOwner
+        exportOwner = null
+        if (destination != null && owner != null && owner == companion.id) {
+            exportBusy = true
+            scope.launch {
+                try {
+                    model.exportHistory(owner, companion.name, state.userProfile.name, destination)
+                    snackbar.showSnackbar(exportDone)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    snackbar.showSnackbar(exportFailed)
+                } finally { exportBusy = false }
+            }
+        }
+    }
     var nameEdited by rememberSaveable(companionId) { mutableStateOf(false) }
     var avatar by rememberSaveable(companionId) { mutableStateOf(companion.avatarUrl) }
     var avatarEdited by rememberSaveable(companionId) { mutableStateOf(false) }
@@ -132,7 +159,7 @@ fun CompanionProfileScreen(
             errorContent = { CompanionError(state.error, model::dismissError, modifier = Modifier.padding(horizontal = 20.dp)) })
     } else {
     Scaffold(modifier.fillMaxSize().testTag("native-companion-profile"), containerColor = MaterialTheme.colorScheme.surface,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbar) }, contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = { CompanionTopBar(stringResource(R.string.native_companion_profile), ::requestBack) {
             ProfileSaveBar(profileBusy, enabled = state.runtime.ready && dirty && name.isNotBlank() && name.codePointCount(0, name.length) <= 80,
                 tag = "native-companion-profile-save") {
@@ -168,6 +195,14 @@ fun CompanionProfileScreen(
                     DroySettingsLink(stringResource(R.string.native_companion_sticker_packs), R.drawable.native_companion_sentiment_satisfied,
                         "native-companion-sticker-packs") { keyboard?.hide(); sheet = "sticker-packs" },
                 ))
+            TextButton(onClick = {
+                exportOwner = companion.id
+                try { exportPicker.launch("Droy-chat.txt") }
+                catch (_: Exception) { exportOwner = null; scope.launch { snackbar.showSnackbar(exportFailed) } }
+            }, enabled = state.runtime.ready && !exportBusy && exportOwner == null,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("native-companion-export")) {
+                Text(stringResource(R.string.native_companion_export))
+            }
             onDeleteCompanion?.let { delete -> TextButton(onClick = { deleteConfirm = true }, enabled = !profileBusy,
                 modifier = Modifier.fillMaxWidth().testTag("native-companion-delete-profile")) { Text(stringResource(R.string.native_companion_delete_profile), color = MaterialTheme.colorScheme.error) } }
             CompanionError(state.error, model::dismissError)

@@ -267,7 +267,7 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
     when(page){
         StagePage.HISTORY->{
             Filters(listOf("all" to word(R.string.stage_all),"life" to word(R.string.stage_daily),"actual" to word(R.string.stage_interactions),"status" to word(R.string.stage_signature)),filter,onFilter)
-            val rows=v?.timeline?.items.orEmpty().filter{filter=="all"||when(filter){"life"->it.source=="virtual";"actual"->it.source=="digital"||it.source=="interaction";"status"->it.kind=="signature"||it.kind=="dynamic";else->false}}
+            val rows=v?.timeline?.items.orEmpty().filter{filter=="all"||when(filter){"life"->it.source=="virtual";"actual"->it.source=="digital"||it.source=="interaction";"status"->it.source=="public"||it.kind in setOf("signature","dynamic","focus");else->false}}
             EventRows(rows,zone,onEvent)
             if(v?.timeline?.nextCursor!=null)TextButton(onClick=onTimelineMore,enabled=!loading){Text(word(R.string.stage_more))}
         }

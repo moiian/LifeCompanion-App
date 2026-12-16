@@ -146,7 +146,7 @@ export class CompanionRuntime {
   locale() { return resolveMobileLocale(this.ctx); }
   copy() { return dialoguePrompts[this.locale()]; }
   emit(companionId,kind='message',extra=null) {
-    const event={companionId,kind,...(companionId?{status:this.status(companionId)}:{}),...(extra&&typeof extra==='object'?extra:{})};
+    const event={...(extra&&typeof extra==='object'?extra:{}),companionId,kind,...(companionId?{status:this.status(companionId)}:{})};
     if(companionId)this.state(companionId).publishedExecution=JSON.stringify(event.status.execution);
     for (const listener of this.listeners) listener(event);
   }
@@ -957,7 +957,6 @@ export class CompanionRuntime {
           await this.applyTurnPublicExpressions(id,{
             proposals:args.publicExpression,
             root:'quiet:'+owner.sessionId+':'+state.revision,
-            at:Date.now(),
             expectedMemoryRevision:saved.memoryRevision??0,
             expectedPersonaRevision:profile.personaRevision??1,
             expectedConfigEpoch:this.affectStore?.getConfigEpoch?.(id)??0,
@@ -1707,13 +1706,11 @@ export class CompanionRuntime {
         :null;
       if(draft.proactive?.lifeBatchId&&result.messageIds?.length)try{this.lifeCheckIn?.recordDelivery(id,draft.proactive.lifeBatchId,result.messageIds);}catch{this.ctx.logger.warn('LIFE_DELIVERY_RECEIPT_FAILED');}
       if(draft.proactive)state.proactiveIntent=null;
-      // A slow notification bridge must not prolong the visible typing state
-      // after the chat message itself has already been committed.
-      await onCommitted?.(result);
+      const emitLifeEvent=!onCommitted;
       if(result.newMessageIds?.length&&this.affectStore) {
         try {
-          const settledAt=Date.now();
-          await this.checkpointLifeForTurn(id,{now:settledAt,mood:publicMeta?.mood,arousal:publicMeta?.arousal});
+          const settledAt=(await this.rawClock().catch(()=>null))?.now??Date.now();
+          await this.checkpointLifeForTurn(id,{now:settledAt,mood:publicMeta?.mood,arousal:publicMeta?.arousal,emitEvent:emitLifeEvent});
           if(draft.proactive?.lifeBatchId) {
             const lifeSnapshot=this.lifeCheckIn?.store?.read?.();
             const isSample=lifeSnapshot?.plan?.sample===true||capturedCompletions?.some?.(c=>c?.sample===true);
@@ -1727,6 +1724,7 @@ export class CompanionRuntime {
                 receiptId:result.newMessageIds[0],
                 at:settledAt,
                 sourceIds:[],
+                emitEvent:emitLifeEvent,
               });
             }
           } else {
@@ -1736,6 +1734,7 @@ export class CompanionRuntime {
               receiptId:result.newMessageIds[0],
               at:settledAt,
               sourceIds:draft.sourceMessageIds??[],
+              emitEvent:emitLifeEvent,
             });
             if(publicMeta?.publicExpression!==undefined) {
               await this.applyTurnPublicExpressions(id,{
@@ -1746,6 +1745,7 @@ export class CompanionRuntime {
                 expectedPersonaRevision:publicMeta.expectedPersonaRevision,
                 expectedConfigEpoch:publicMeta.expectedConfigEpoch,
                 allowedSourceIds:publicMeta.allowedSourceIds??[],
+                emitEvent:emitLifeEvent,
               });
             }
           }
@@ -1753,6 +1753,9 @@ export class CompanionRuntime {
           this.ctx.logger.warn('COMPANION_LIFE_SETTLE_FAILED: '+(error?.code||error?.name||'unknown'));
         }
       }
+      // A slow notification bridge must not prolong the visible typing state
+      // after the chat message itself has already been committed.
+      await onCommitted?.(result);
       return {...result,notification:await this.deliverNotifications(id,{alertMessageId:alert?result.newMessageIds?.[0]:undefined})};
     }
     finally {
@@ -1875,7 +1878,7 @@ export class CompanionRuntime {
         state.workResults?.delete(owner.sessionId);
         state.workTasks.delete(owner.taskId);
         if(!cancelled&&completed) {
-          const settledAt=Date.now();
+          const settledAt=(await this.rawClock().catch(()=>null))?.now??Date.now();
           await this.checkpointLifeForTurn(id,{now:settledAt}).catch(()=>{});
           await this.recordSettledLifeReceipt(id,{
             root:owner.taskId,
@@ -2074,11 +2077,12 @@ export class CompanionRuntime {
         if(result?.discarded)finish='stale';
         if(!this.closed&&!controller.signal.aborted&&!result?.discarded&&(result?.learned||result?.compacted)) {
           const rootId='learn:'+(result.processedThrough??result.factsThrough??result.summaryThrough??startedAt);
+          const settledAt=(await this.rawClock(signal).catch(()=>null))?.now??Date.now();
           await this.recordSettledLifeReceipt(id,{
             root:rootId,
             kind:'learning',
             receiptId:'learn:'+startedAt,
-            at:Date.now(),
+            at:settledAt,
             sourceIds:[],
           }).catch(()=>{});
         }
@@ -2118,13 +2122,14 @@ export class CompanionRuntime {
     const expectedMemoryRevision=saved.memoryRevision??0;
     const expectedPersonaRevision=profile.personaRevision??1;
     const expectedConfigEpoch=this.affectStore.getConfigEpoch?.(id)??0;
-    const read=this.affectStore.readState(id,{now:Date.now(),profile,memoryRevision:expectedMemoryRevision,personaRevision:expectedPersonaRevision});
+    const now=(await this.rawClock(signal).catch(()=>null))?.now??Date.now();
+    const read=this.affectStore.readState(id,{now,profile,memoryRevision:expectedMemoryRevision,personaRevision:expectedPersonaRevision});
     if(read.dirty)return {skipped:true,reason:'dirty'};
     const expectedGrowthRevision=read.state.growthRevision??0;
     const journal=this.affectStore.journalAdapter?.();
     const cooldownMs=this.options.growthCooldownMs??6*3600_000;
     const lastCooldown=journal?.get?.(id,'affect_growth_cooldown','last',expectedMemoryRevision);
-    if(lastCooldown&&Number.isFinite(lastCooldown.at)&&(Date.now()-lastCooldown.at)<cooldownMs) {
+    if(lastCooldown&&Number.isFinite(lastCooldown.at)&&(now-lastCooldown.at)<cooldownMs) {
       return {skipped:true,reason:'cooldown'};
     }
     // Only invoke background growth review when >=3 verified unused active affect roots with semantic excerpts span >=24h.
@@ -2178,7 +2183,8 @@ export class CompanionRuntime {
     };
     const raw=await this.generate(profile,system,input,{signal,kind:'affect-growth',learningScope:'affect_growth',learningMaxTokens:512});
     signal?.throwIfAborted();
-    journal?.save?.(id,'affect_growth_cooldown','last',expectedMemoryRevision,{at:Date.now()});
+    const commitNow=(await this.rawClock(signal).catch(()=>null))?.now??Date.now();
+    journal?.save?.(id,'affect_growth_cooldown','last',expectedMemoryRevision,{at:commitNow});
 
     if(this.closed||this.memoryManagement.has(id))return {skipped:true,reason:'fenced'};
     const spaceNow=await this.memorySpaces?.current?.(id).catch(()=>null);
@@ -2207,7 +2213,7 @@ export class CompanionRuntime {
       expectedPersonaRevision,
       expectedConfigEpoch,
       profile:profileNow,
-      now:Date.now(),
+      now:commitNow,
     });
     if(applied.status==='applied')this.emit(id,'affect',{affectRevision:applied.state.affectRevision,growthRevision:applied.state.growthRevision});
     return applied;
@@ -2506,6 +2512,7 @@ export class CompanionRuntime {
       for(const r of lifeReceipts)if(Array.isArray(r?.sourceIds))lifeIds.push(...r.sourceIds);
       const sourceUsable=await this.buildSourceUsable(id,state,[...affected,...lifeIds]).catch(()=>()=>false);
       const affectedSet=new Set(affected);
+      const invNow=(await this.rawClock().catch(()=>null))?.now??Date.now();
       try {
         const inv=this.affectStore.invalidateSources(id,affected,{
           all,
@@ -2516,7 +2523,7 @@ export class CompanionRuntime {
           affectEnabled:profile?.settings?.affectEnabled!==false,
           sourceUsable:sid=>!affectedSet.has(sid)&&sourceUsable(sid),
           profile,
-          now:Date.now(),
+          now:invNow,
         });
         if(inv?.invalidated||all)this.emit(id,'affect',{affectRevision:inv?.state?.affectRevision??0});
         if(inv?.invalidatedReceipts>0||inv?.invalidatedPublic||all)this.emit(id,'persona-life',{invalidated:true});
@@ -2641,11 +2648,12 @@ export class CompanionRuntime {
     if(!this.affectStore)fail('COMPANION_NOT_FOUND');
     const profile=await this.store.getProfile(id);
     const saved=await this.store.getState(id);
+    const now=(await this.rawClock().catch(()=>null))?.now??Date.now();
     const result=this.affectStore.revertGrowthChange(id,changeId,{
       memoryRevision:saved.memoryRevision??0,
       personaRevision:profile.personaRevision??1,
       profile,
-      now:Date.now(),
+      now,
     });
     if(result.reverted)this.emit(id,'affect',{affectRevision:result.state?.affectRevision??0,growthRevision:result.state?.growthRevision??0});
     return {reverted:Boolean(result.reverted),growthRevision:result.state?.growthRevision??0};
@@ -2670,7 +2678,8 @@ export class CompanionRuntime {
     const zone=typeof clock?.timeZone==='string'&&clock.timeZone.trim()
       ?clock.timeZone.trim()
       :(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
-    return {profile:prof,savedState:saved,space,affectEnabled,configEpoch,fence,zone};
+    const now=Number.isFinite(clock?.now)?clock.now:Date.now();
+    return {profile:prof,savedState:saved,space,affectEnabled,configEpoch,fence,zone,now};
   }
   async buildSourceUsable(id,savedState,candidateIds=[]) {
     const forgotten=new Set(savedState?.forgottenMessageIds??[]);
@@ -2680,16 +2689,17 @@ export class CompanionRuntime {
     if(usable instanceof Set)return v=>!forgotten.has(v)&&usable.has(v);
     return v=>!forgotten.has(v);
   }
-  async checkpointLifeForTurn(id,{now=Date.now(),profile,savedState,mood,arousal,coreConfigChanged=false}={}) {
+  async checkpointLifeForTurn(id,{now,profile,savedState,mood,arousal,coreConfigChanged=false,emitEvent=true}={}) {
     if(!this.affectStore||this.closed||this.memoryManagement.has(id))return null;
     try {
       const ctxInfo=await this.lifeContext(id,{profile,savedState});
       if(!ctxInfo.profile||ctxInfo.space?.cloudRestore||['purging','purged'].includes(ctxInfo.space?.state))return null;
+      const effectiveNow=Number.isFinite(now)?now:ctxInfo.now;
       let moodValence=mood;
       let moodArousal=arousal;
       if(moodValence===undefined||moodArousal===undefined) {
         const read=this.affectStore.readState(id,{
-          now,
+          now:effectiveNow,
           profile:ctxInfo.profile,
           memoryRevision:ctxInfo.savedState?.memoryRevision??0,
           personaRevision:ctxInfo.profile?.personaRevision??1,
@@ -2699,7 +2709,7 @@ export class CompanionRuntime {
       }
       const res=this.affectStore.checkpointPersonaLife(id,{
         fence:ctxInfo.fence,
-        now,
+        now:effectiveNow,
         zone:ctxInfo.zone,
         profile:ctxInfo.profile,
         mood:moodValence,
@@ -2708,20 +2718,21 @@ export class CompanionRuntime {
         paused:false,
         coreConfigChanged,
       });
-      if(res?.changed)this.emit(id,'persona-life',{lifeRevision:res.lifeRevision});
+      if(emitEvent&&res?.changed)this.emit(id,'persona-life',{lifeRevision:res.lifeRevision});
       return res;
     } catch(error) {
       this.ctx.logger.warn('COMPANION_LIFE_CHECKPOINT_FAILED: '+(error?.code||error?.name||'unknown'));
       return null;
     }
   }
-  async recordSettledLifeReceipt(id,{root,kind,receiptId,at=Date.now(),sourceIds=[],test=false}={}) {
+  async recordSettledLifeReceipt(id,{root,kind,receiptId,at,sourceIds=[],test=false,emitEvent=true}={}) {
     if(!this.affectStore||this.closed||test===true||this.memoryManagement.has(id))return {recorded:false};
     try {
       const ctxInfo=await this.lifeContext(id);
       if(!ctxInfo.profile||!ctxInfo.affectEnabled||ctxInfo.space?.cloudRestore||['purging','purged'].includes(ctxInfo.space?.state)) {
         return {recorded:false};
       }
+      const effectiveAt=Number.isFinite(at)?at:ctxInfo.now;
       const phase=kind==='chat'?'visible':'completed';
       const cleanSources=[...new Set((sourceIds??[]).filter(v=>typeof v==='string'&&v.trim()))].slice(0,12);
       const sourceUsable=await this.buildSourceUsable(id,ctxInfo.savedState,cleanSources);
@@ -2731,7 +2742,7 @@ export class CompanionRuntime {
         phase,
         receiptId,
         kind,
-        at,
+        at:effectiveAt,
         status:phase,
         sourceIds:cleanSources,
         committed:true,
@@ -2740,21 +2751,22 @@ export class CompanionRuntime {
         replayed:false,
       },{
         fence:ctxInfo.fence,
-        now:Math.max(at,Date.now()),
+        now:Math.max(effectiveAt,ctxInfo.now),
         sourceUsable,
       });
-      if(res?.recorded)this.emit(id,'persona-life',{kind,root});
+      if(emitEvent&&res?.recorded)this.emit(id,'persona-life',{receiptKind:kind});
       return res;
     } catch(error) {
       this.ctx.logger.warn('COMPANION_LIFE_RECEIPT_FAILED: '+(error?.code||error?.name||'unknown'));
       return {recorded:false};
     }
   }
-  async applyTurnPublicExpressions(id,{proposals,root,at=Date.now(),expectedMemoryRevision,expectedPersonaRevision,expectedConfigEpoch,allowedSourceIds=[]}={}) {
+  async applyTurnPublicExpressions(id,{proposals,root,at,expectedMemoryRevision,expectedPersonaRevision,expectedConfigEpoch,allowedSourceIds=[],emitEvent=true}={}) {
     if(!this.affectStore||this.closed||this.memoryManagement.has(id)||proposals===undefined||proposals===null)return null;
     try {
       const ctxInfo=await this.lifeContext(id);
       if(!ctxInfo.profile||!ctxInfo.affectEnabled||ctxInfo.space?.cloudRestore||['purging','purged'].includes(ctxInfo.space?.state))return null;
+      const effectiveAt=Number.isFinite(at)?at:ctxInfo.now;
       const currentMem=ctxInfo.savedState?.memoryRevision??0;
       const currentPersona=ctxInfo.profile?.personaRevision??1;
       if(expectedMemoryRevision!==undefined&&expectedMemoryRevision!==currentMem)return {appliedCount:0,results:[{applied:false,reason:'stale'}]};
@@ -2778,14 +2790,14 @@ export class CompanionRuntime {
         proposals:list,
         fence:ctxInfo.fence,
         root,
-        at,
+        at:effectiveAt,
         expectedMemoryRevision:expectedMemoryRevision??currentMem,
         expectedPersonaRevision:expectedPersonaRevision??currentPersona,
         expectedConfigEpoch:expectedConfigEpoch??ctxInfo.configEpoch,
         allowedSourceIds:cleanAllowed,
         sourceUsable,
       });
-      if(res?.appliedCount>0)this.emit(id,'persona-life',{publicRevision:res.revision});
+      if(emitEvent&&res?.appliedCount>0)this.emit(id,'persona-life',{publicRevision:res.revision});
       return res;
     } catch(error) {
       this.ctx.logger.warn('COMPANION_PUBLIC_EXPRESSION_FAILED: '+(error?.code||error?.name||'unknown'));
@@ -2797,7 +2809,7 @@ export class CompanionRuntime {
       this.emit(id,'affect',{affectRevision:0});
       return null;
     }
-    const now=Date.now();
+    const now=(await this.rawClock().catch(()=>null))?.now??Date.now();
     const saved=await this.store.getState(id).catch(()=>({}));
     try {
       this.affectStore.bumpConfigEpoch?.(id,{

@@ -40,6 +40,7 @@ import io.droyagent.app.NativeCameraInputHost
 import io.droyagent.app.NativeStandardVoiceHost
 import io.droyagent.app.nativeui.companion.data.*
 import io.droyagent.app.nativeui.companion.ui.*
+import io.droyagent.app.nativeui.personastage.PersonaStageRoute
 import io.droyagent.app.nativeui.data.*
 import io.droyagent.app.nativeui.permissions.*
 import io.droyagent.app.nativeui.schedule.*
@@ -889,8 +890,15 @@ fun NativeAppShell(
                         pendingVoiceKey = voiceInput.operationId?.takeIf { operation ->
                             voiceInput.target?.companionId == id && voiceInput.showPendingBubble && companions.messages.none { it.clientId == operation }
                         }, pendingVoiceBubble = pendingVoiceBubble,
-                        onRetryVoiceTranscript = companionModel::retryVoiceTranscript)
+                        onRetryVoiceTranscript = companionModel::retryVoiceTranscript,
+                        onOpenPersonaStage = { open("persona-stage/${Uri.encode(it)}") })
                 }
+            }
+            composable("persona-stage/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { current ->
+                val id = current.arguments!!.getString("id")!!
+                PersonaStageRoute(id, companions, onBack = ::back,
+                    avatar = { person, size -> CompanionAvatar(person.name, person.avatarUrl.orEmpty(), companionModel::loadImage, size = size) },
+                    animationAllowed = android.animation.ValueAnimator.areAnimatorsEnabled())
             }
             composable("profile/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { current ->
                 val id = current.arguments!!.getString("id")!!

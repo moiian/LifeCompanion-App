@@ -12,6 +12,7 @@ import {
   validateGrowthProposal,
 } from './affect-engine.mjs';
 import {
+  LIFE_POLICY,
   advanceLife,
   checkpointLife,
   createLifeState,

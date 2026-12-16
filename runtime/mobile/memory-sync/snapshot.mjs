@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {canonical} from '@droyagent/memory/schema';
 import {MemosMemoryStore,readCompanionMemorySnapshot,validateCompanionMemorySnapshot} from '@droyagent/memory/memos';
 import {profileFromTemplate,profileNameKeys,profileName} from '../companions/profiles.mjs';
-import {CompanionAffectStore} from '../companions/affect-store.mjs';
+import {CompanionAffectStore,buildLifeFence} from '../companions/affect-store.mjs';
 import {fail,validId,LIMIT,hash} from './github.mjs';
 const profileFields=['id','templateId','name','nameCustomized','displayName','personality','personalityOverride','behaviorStyle','behaviorStyleOverride','replyStyle','replyStyleOverride','templateVersion','personaRevision','createdAt'];
 const stateFields=['impressions','expressions','jargon','jargonCandidates','events','summary','summaryState','summaryThrough','summaryCursor','summaryRevision',
@@ -68,7 +68,15 @@ function readAffectPortable(runtimeOrDirectory,companionId,validMessageIds){
   try{return store.exportPortable(companionId,{validMessageIds});}
   finally{store.close();}
 }
-function projectSnapshot(local,binding,companionId,{affect=null}={}) {
+function readPersonaLifePortable(runtimeOrDirectory,companionId,validMessageIds){
+  if(runtimeOrDirectory?.affectStore)return runtimeOrDirectory.affectStore.exportPortableLife?.(companionId,{validMessageIds})??null;
+  const dir=typeof runtimeOrDirectory==='string'?runtimeOrDirectory:runtimeOrDirectory?.directory;
+  if(!dir||!existsSync(join(dir,'affect.sqlite')))return null;
+  const store=CompanionAffectStore.open({directory:dir});
+  try{return store.exportPortableLife?.(companionId,{validMessageIds})??null;}
+  finally{store.close();}
+}
+function projectSnapshot(local,binding,companionId,{affect=null,personaLife=null}={}) {
   const sequences=local.messages.map(row=>row.seq);
   const rank=v=>{if(!cursor(v))fail('SYNC_CURSOR_INVALID');const n=Number(v.slice(4));let a=0,b=sequences.length;while(a<b){const mid=(a+b)>>1;if(sequences[mid]<=n)a=mid+1;else b=mid;}return 'seq:'+a;};
   const state=pick(local.state,stateFields);
@@ -76,11 +84,12 @@ function projectSnapshot(local,binding,companionId,{affect=null}={}) {
   const boundary=Math.max(Number((state.forgottenThrough??'seq:0').slice(4)),Number((binding?.sourceCaptureBoundary??'seq:0').slice(4)));
   if(!Number.isSafeInteger(boundary)||boundary<0)fail('SYNC_CURSOR_INVALID');
   state.forgottenThrough='seq:'+boundary;
-  const useV2=Boolean(affect);
-  const value={version:useV2?2:1,id:companionId,persona:portableProfile(local.profile,{includeAffectSettings:useV2}),
+  const useV3=Boolean(personaLife);
+  const useV2=!useV3&&Boolean(affect);
+  const value={version:useV3?3:useV2?2:1,id:companionId,persona:portableProfile(local.profile,{includeAffectSettings:useV2||useV3}),
     messages:local.messages.map(row=>remapMessage(portableMessage(JSON.parse(row.data)),rank)),
     learning:remapState(state,rank),tombstones:local.tombstones,memory:readCompanionMemorySnapshot(binding,{retained:true}),
-    ...(useV2?{affect}:{})};
+    ...(useV3?{affect:affect??null,personaLife}:useV2?{affect}:{})};
   validateSnapshot(value,companionId);
   return value;
 }
@@ -95,7 +104,8 @@ export function captureArchiveFence(directory,companionId,binding) {
     if(!local || local.state.replyDraft || local.state.pendingMessageIds?.length || local.state.waitingUntil || local.state.pendingIntent)return null;
     const validIds=new Set(local.messages.map(row=>JSON.parse(row.data).id));
     const affect=readAffectPortable(directory,companionId,validIds);
-    return hash(projectSnapshot(local,binding,companionId,{affect}));
+    const personaLife=readPersonaLifePortable(directory,companionId,validIds);
+    return hash(projectSnapshot(local,binding,companionId,{affect,personaLife}));
   } finally {if(db.isTransaction)db.exec('ROLLBACK');db.close();}
 }
 function localProjection(runtime,companionId,binding,db) {
@@ -103,7 +113,8 @@ function localProjection(runtime,companionId,binding,db) {
   if(!local)fail('SYNC_LOCAL_CHANGED');
   const validIds=new Set(local.messages.map(row=>JSON.parse(row.data).id));
   const affect=readAffectPortable(runtime,companionId,validIds);
-  return projectSnapshot(local,binding,companionId,{affect});
+  const personaLife=readPersonaLifePortable(runtime,companionId,validIds);
+  return projectSnapshot(local,binding,companionId,{affect,personaLife});
 }
 export async function captureCompanion(runtime,companionId){
   if(!validId(companionId))fail('SYNC_INVALID_ID');
@@ -119,7 +130,8 @@ export async function captureCompanion(runtime,companionId){
       if(local.state.replyDraft||local.state.pendingMessageIds?.length||local.state.waitingUntil||local.state.pendingIntent)fail('SYNC_COMPANION_BUSY');
       const validIds=new Set(local.messages.map(row=>JSON.parse(row.data).id));
       const affect=readAffectPortable(runtime,companionId,validIds);
-      return projectSnapshot(local,binding,companionId,{affect});
+      const personaLife=readPersonaLifePortable(runtime,companionId,validIds);
+      return projectSnapshot(local,binding,companionId,{affect,personaLife});
     }finally{if(db.isTransaction)db.exec('ROLLBACK');db.close();}
   }finally{runtime.memoryManagement.delete(companionId);}
 }
@@ -142,23 +154,59 @@ function validatePortableAffect(affect){
       ||typeof ev.algorithmVersion!=='string'||!ev.algorithmVersion.length)fail('SYNC_SNAPSHOT_INVALID');
   }
   for(const g of affect.growthChanges){
-    if(!only(g,['changeId','reviewId','traitKey','targetValue','previousValue','delta','sourceRoots','createdAt','shortLabel'])
+    if(!only(g,['changeId','reviewId','traitKey','targetValue','previousValue','delta','sourceRoots','createdAt','effectiveAt','shortLabel'])
       ||!id(g.changeId)||!id(g.reviewId)||typeof g.traitKey!=='string'||!g.traitKey.length||g.traitKey.length>64
       ||!Number.isFinite(g.targetValue)||Math.abs(g.targetValue)>0.6001
       ||!Number.isFinite(g.previousValue)||!Number.isFinite(g.delta)
       ||!Array.isArray(g.sourceRoots)||g.sourceRoots.length>32||g.sourceRoots.some(s=>!id(s))
-      ||!Number.isFinite(g.createdAt)||typeof g.shortLabel!=='string'||Buffer.byteLength(g.shortLabel)>256)fail('SYNC_SNAPSHOT_INVALID');
+      ||!Number.isFinite(g.createdAt)
+      ||(g.effectiveAt!==undefined&&(!Number.isFinite(g.effectiveAt)||g.effectiveAt<0))
+      ||typeof g.shortLabel!=='string'||Buffer.byteLength(g.shortLabel)>256)fail('SYNC_SNAPSHOT_INVALID');
+  }
+}
+function validatePortablePersonaLife(life){
+  if(!only(life,['schemaVersion','configEpoch','lifeRevision','publicRevision','lastPublicOrder','lifeState','publicState','publicOps','receipts'])
+    ||life.schemaVersion!==1
+    ||!Number.isSafeInteger(life.configEpoch)||life.configEpoch<0
+    ||!Number.isSafeInteger(life.lifeRevision)||life.lifeRevision<0
+    ||!Number.isSafeInteger(life.publicRevision)||life.publicRevision<0
+    ||!Number.isSafeInteger(life.lastPublicOrder)||life.lastPublicOrder<0
+    ||(life.lifeState!==null&&!object(life.lifeState))
+    ||(life.publicState!==null&&!object(life.publicState))
+    ||!Array.isArray(life.publicOps)||life.publicOps.length>128
+    ||!Array.isArray(life.receipts)||life.receipts.length>200)fail('SYNC_SNAPSHOT_INVALID');
+  for(const op of life.publicOps){
+    if(!only(op,['operationId','status','createdAt'])
+      ||typeof op.operationId!=='string'||!op.operationId.length||op.operationId.length>512
+      ||!['applied','withdrawn'].includes(op.status)
+      ||!Number.isSafeInteger(op.createdAt)||op.createdAt<0)fail('SYNC_SNAPSHOT_INVALID');
+  }
+  for(const r of life.receipts){
+    if(!only(r,['root','phase','receiptId','kind','at','status','sourceIds'])
+      ||typeof r.root!=='string'||!r.root.length||r.root.length>192
+      ||!['visible','completed'].includes(r.phase)
+      ||typeof r.receiptId!=='string'||!r.receiptId.length||r.receiptId.length>192
+      ||!['chat','maintenance','learning','work','reminder','checkin','reward'].includes(r.kind)
+      ||!Number.isSafeInteger(r.at)||r.at<0||r.status!==r.phase
+      ||!Array.isArray(r.sourceIds)||r.sourceIds.length>12
+      ||r.sourceIds.some(s=>typeof s!=='string'||!s.length||s.length>192))fail('SYNC_SNAPSHOT_INVALID');
   }
 }
 export function validateSnapshot(value,companionId){
+  const isV3=value?.version===3;
   const isV2=value?.version===2;
-  const topKeys=isV2?['version','id','persona','messages','learning','tombstones','memory','affect']:['version','id','persona','messages','learning','tombstones','memory'];
-  const allowedSettings=isV2?v2SettingsFields:settingsFields;
-  if(!validId(companionId)||!only(value,topKeys)||(value.version!==1&&value.version!==2)||value.id!==companionId||
+  const topKeys=isV3
+    ?['version','id','persona','messages','learning','tombstones','memory','affect','personaLife']
+    :isV2
+      ?['version','id','persona','messages','learning','tombstones','memory','affect']
+      :['version','id','persona','messages','learning','tombstones','memory'];
+  const allowedSettings=(isV2||isV3)?v2SettingsFields:settingsFields;
+  if(!validId(companionId)||!only(value,topKeys)||![1,2,3].includes(value.version)||value.id!==companionId||
     !only(value.persona,[...profileFields,'settings'])||value.persona.id!==companionId||
     !only(value.persona.settings,allowedSettings)||!Array.isArray(value.messages)||value.messages.length>50000||
     !Array.isArray(value.tombstones)||value.tombstones.length>50000||!only(value.learning,stateFields))fail('SYNC_SNAPSHOT_INVALID');
   if(isV2)validatePortableAffect(value.affect);
+  if(isV3){if(value.affect!==null)validatePortableAffect(value.affect);validatePortablePersonaLife(value.personaLife);}
   const p=value.persona,base=profileFromTemplate(p.templateId,{id:companionId});
   if(p.name!==null&&typeof p.name!=='string'||typeof p.nameCustomized!=='boolean'||!date(p.createdAt)||
     !Number.isSafeInteger(p.personaRevision)||p.personaRevision<1||
@@ -247,14 +295,45 @@ export async function restoreCompanion(runtime,value,{repositoryKey,receipt,allo
       try{await store.importSyncSnapshot(value.memory);}finally{await store.close();}
     }
     if(runtime.affectStore) {
-      if(value.version===2&&value.affect) {
+      if(value.version===3&&value.personaLife) {
+        if(value.affect) {
+          runtime.affectStore.importPortable(companionId,value.affect,{
+            memoryRevision:value.learning?.memoryRevision??0,
+            personaRevision:profile.personaRevision??1,
+            profile,
+          });
+        } else {
+          runtime.affectStore.purgeCompanion(companionId);
+        }
+        const lifeFence=buildLifeFence({
+          companionId,
+          memorySpaceId:binding.memorySpaceId,
+          personaRevision:profile.personaRevision??1,
+          memoryRevision:value.learning?.memoryRevision??0,
+          configEpoch:value.personaLife.configEpoch??0,
+          affectEnabled:profile.settings?.affectEnabled!==false,
+        });
+        runtime.affectStore.importPortableLife?.(companionId,value.personaLife,{
+          fence:lifeFence,
+          now:Date.now(),
+        });
+      } else if(value.version===2&&value.affect) {
         runtime.affectStore.importPortable(companionId,value.affect,{
           memoryRevision:value.learning?.memoryRevision??0,
           personaRevision:profile.personaRevision??1,
           profile,
         });
+        const lifeFence=buildLifeFence({
+          companionId,
+          memorySpaceId:binding.memorySpaceId,
+          personaRevision:profile.personaRevision??1,
+          memoryRevision:value.learning?.memoryRevision??0,
+          configEpoch:0,
+          affectEnabled:profile.settings?.affectEnabled!==false,
+        });
+        runtime.affectStore.importPortableLife?.(companionId,null,{fence:lifeFence,now:Date.now()});
       } else {
-        // v1 restore initializes a clean neutral D1-D4 baseline without replaying old chat.
+        // v1 restore initializes a clean neutral D1-D4 and persona-life baseline without replaying old chat.
         runtime.affectStore.purgeCompanion(companionId);
       }
     }
@@ -323,7 +402,8 @@ export async function recoverCloudRestores(runtime,{resumeRuntime=false}={}) {
         await runtime.memorySpaces.validateCloudRestoreSpace(binding.memorySpaceId,binding.revision);
         const validIds=new Set(local.messages.map(row=>JSON.parse(row.data).id));
         const affect=readAffectPortable(runtime,id,validIds);
-        if(!pending.localHash||hash(projectSnapshot(local,binding,id,{affect}))!==pending.localHash)fail('SYNC_RESTORE_RECOVERY_CONFLICT');
+        const personaLife=readPersonaLifePortable(runtime,id,validIds);
+        if(!pending.localHash||hash(projectSnapshot(local,binding,id,{affect,personaLife}))!==pending.localHash)fail('SYNC_RESTORE_RECOVERY_CONFLICT');
       }finally{if(db.isTransaction)db.exec('ROLLBACK');db.close();}
       await runtime.memorySpaces.finishCloudRestore(binding.memorySpaceId,pending); completed=true;
       results.push({id,status:'completed'});

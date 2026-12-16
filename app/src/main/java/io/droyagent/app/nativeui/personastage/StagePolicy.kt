@@ -33,8 +33,11 @@ internal object StagePolicy {
         else ((value-min)/(max-min)).toFloat()
     fun ordered(items:List<StageEvent>):List<StageEvent> = items.filter{it.id.isNotBlank()&&time(it.at)!=null}
         .distinctBy{it.id}.sortedWith(compareBy<StageEvent>{time(it.at)}.thenBy{it.id})
-    fun merge(old:StageHistory,next:StageHistory,reset:Boolean):StageHistory =
-        next.copy(items=ordered(if(reset)next.items else old.items+next.items).takeLast(250))
+    fun merge(old:StageHistory,next:StageHistory,reset:Boolean):StageHistory {
+        val merged=ordered(if(reset)next.items else old.items+next.items)
+        return if(merged.size>250) next.copy(items=merged.takeLast(250),nextCursor=null)
+        else next.copy(items=merged)
+    }
     fun activeExpression(x:StageExpression?,now:Instant):StageExpression? = x?.takeIf{
         it.id.isNotBlank()&&it.body.isNotBlank()&&time(it.at)?.let{t->t<=now}==true &&
         (it.expiresAt==null||time(it.expiresAt)?.let{t->t>now}==true)
