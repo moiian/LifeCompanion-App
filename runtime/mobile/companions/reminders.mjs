@@ -397,6 +397,7 @@ export class CompanionReminders {
         const local = this.get(native.reminderId);
         if (!local) continue;
         if (local.state === 'chat_reconciled' || local.state === 'cancelled' || local.state === 'blocked') continue;
+        if (native.companionId !== local.companionId || native.messageId !== local.messageId) continue;
         // A native cancellation bumps its generation. Never import a stale
         // receipt or adopt a newer armed generation from an unrelated request.
         if (native.generation !== local.generation) {
@@ -406,7 +407,6 @@ export class CompanionReminders {
           }
           continue;
         }
-        if (native.companionId !== local.companionId || native.messageId !== local.messageId) continue;
         if (local.state === 'armed' && ['armed','due_committed','expired'].includes(native.state)) {
           if (['persona','fallback'].includes(native.contentState) && typeof native.text === 'string' &&
               typeof native.confirmationText === 'string') {
