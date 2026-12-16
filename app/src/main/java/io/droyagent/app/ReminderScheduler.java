@@ -86,7 +86,8 @@ final class ReminderScheduler {
             long triggerAt = useElapsed ? next.optLong("elapsedDue", SystemClock.elapsedRealtime()) : dueAtUtc;
             if (useElapsed) {
                 long projectedUtc = nowUtc + (triggerAt - SystemClock.elapsedRealtime());
-                if (Math.abs(projectedUtc - dueAtUtc) > 60_000L) {
+                if (Math.abs(projectedUtc - dueAtUtc) > 60_000L
+                        || (triggerAt <= SystemClock.elapsedRealtime() && nowUtc < dueAtUtc)) {
                     useElapsed = false;
                     triggerAt = dueAtUtc;
                 }
@@ -159,7 +160,8 @@ final class ReminderScheduler {
                     request.optString("reminderId", ""),
                     request.optString("companionId", ""),
                     request.optString("sourceMessageId", ""),
-                    request.optString("reason", "cancelled"));
+                    request.optString("reason", "cancelled"),
+                    request.optInt("generation", -1));
                 rearm(app);
                 emitAnonymousTrace(app, "cancelled", "none", canScheduleExact(app), 0L, store.armedCount(), "completed");
                 yield new JSONObject().put("cancelled", count);
@@ -217,7 +219,7 @@ final class ReminderScheduler {
                 emitAnonymousTrace(app, "fired", "none", canScheduleExact(app), 0L, 0, "error");
                 return;
             }
-            if (!claimed.isEmpty()) rearm(app);
+            if (!claimed.isEmpty() || !"bridge".equals(trigger)) rearm(app);
             // Recover a claim persisted before the notification receipt. The
             // existing ProactiveNoticeStore handles stable-ID replay quietly.
             // Do not retry a recorded failed/unknown external side effect.
