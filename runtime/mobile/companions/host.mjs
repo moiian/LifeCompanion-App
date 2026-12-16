@@ -198,6 +198,20 @@ export function createCompanionHandler({ctx,runtime,store,assets=new URL('./asse
         if(['read','hide'].includes(input.action))await runtime.syncReadNotifications(id);
         runtime.emit(id,'profile');return send(res,200,conversation);
       }
+      if(path[1]==='affect' && path.length===2 && req.method==='GET') {
+        return send(res,200,await runtime.getAffectObservation(id));
+      }
+      if(path[1]==='affect' && path[2]==='changes' && path.length===3 && req.method==='GET') {
+        if([...url.searchParams.keys()].some(key=>!['kind','cursor','limit'].includes(key)))fail('COMPANION_INVALID_INPUT');
+        return send(res,200,await runtime.getAffectChanges(id,{
+          kind:url.searchParams.get('kind')??'all',
+          cursor:url.searchParams.get('cursor')??null,
+          limit:url.searchParams.get('limit')??10,
+        }));
+      }
+      if(path[1]==='affect' && path[2]==='growth' && path.length===4 && req.method==='DELETE') {
+        return send(res,200,await runtime.revertAffectGrowth(id,path[3]));
+      }
       if(path.length===1 && req.method==='PATCH') {
         const input=await body(req);
         if(input.model) await ctx.llm.resolveCallConfig(input.model);
@@ -219,6 +233,9 @@ export function createCompanionHandler({ctx,runtime,store,assets=new URL('./asse
         }
         if(input.settings?.memoryEnabled===false) {
           await runtime.invalidate(id,[],{all:true});
+        }
+        if(input.settings?.affectEnabled!==undefined||input.settings?.affectMode!==undefined) {
+          runtime.emit(id,'affect',{affectRevision:0});
         }
         runtime.emit(id,'profile');return send(res,200,{...localizedProfile(updated,resolveMobileLocale(ctx)),avatarUrl:updated.avatar});
       }

@@ -17,12 +17,16 @@ export const scheduledAppointmentMethods = {
     if(record.nativeRegistered===true)return record;
     if(typeof this.options.reminders==='function') {
       const response=await this.syncNativeReminder('upsert',{reminder:record},signal);
-      const native=response?.reminder;
-      if(!native||native.reminderId!==record.reminderId||native.companionId!==record.companionId||
-          native.messageId!==record.messageId||native.generation!==record.generation||
-          !['armed','due_committed','expired'].includes(native.state))fail('COMPANION_REMINDER_REGISTER_FAILED');
-      if(native.state==='armed'&&!['exact','inexact'].includes(response.alarmMode))fail('COMPANION_REMINDER_REGISTER_FAILED');
-      this.reminders.applyNativeRecords([native]);
+      if(response?.reminder) {
+        const native=response.reminder;
+        if(native.reminderId!==record.reminderId||native.companionId!==record.companionId||
+            native.messageId!==record.messageId||native.generation!==record.generation||
+            !['armed','due_committed','expired'].includes(native.state))fail('COMPANION_REMINDER_REGISTER_FAILED');
+        if(native.state==='armed'&&!['exact','inexact'].includes(response.alarmMode))fail('COMPANION_REMINDER_REGISTER_FAILED');
+        this.reminders.applyNativeRecords([native]);
+      } else if(!['exact','inexact'].includes(response?.alarmMode)) {
+        fail('COMPANION_REMINDER_REGISTER_FAILED');
+      }
       return this.reminders.updateAlarmMeta(record.reminderId,{generation:record.generation,nativeRegistered:true,
         alarmMode:response.alarmMode??record.alarmMode,exactAllowed:response.exactAllowed??record.exactAllowed});
     }
@@ -90,15 +94,18 @@ export const scheduledAppointmentMethods = {
     if(canGenerate){
       this.scheduledPersonaGenerating=true;
       if(!contextual)state.replyAbort=controller;
+      const finishScheduled=this.maintenance?.begin?.('scheduled-persona',id);
       try {
+        const dueDeadline=Math.min(Date.now()+20000,Math.max(Date.now()+2000,record.dueAtUtc-2000));
         pair=await generateScheduledPersona({record,persona:localizedProfile(profile,this.locale()),sourceText:source.text??source.transcript,
           locale:this.locale(),signal:AbortSignal.any([signal??this.lifetime.signal,this.lifetime.signal,controller.signal]),
           generate:async({system,input},modelSignal)=>{
             if(!contextual)await this.preemptBackgroundLearning(profile.model);
             modelSignal.throwIfAborted();
-            return this.generate(profile,system,input,{signal:modelSignal,kind:'replyer'});
+            return this.generate(profile,system,input,{signal:modelSignal,kind:'scheduled-persona',deadline:dueDeadline});
           }});
       } finally {
+        finishScheduled?.();
         if(state.replyAbort===controller)state.replyAbort=null;
         this.scheduledPersonaGenerating=false;
       }

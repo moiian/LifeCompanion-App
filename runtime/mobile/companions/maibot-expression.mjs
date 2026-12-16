@@ -142,7 +142,13 @@ export async function selectExpressions({profile,context={},args={},locale='zh',
   const history=(context.messages??[]).slice(-10).map(message=>`${message.role}: ${message.text??''}`).join('\n');
   const target=(context.messages??[]).find(message=>message.id===(args.msg_id??args.target_message_id??args.targetMessageId));
   const system=renderMaiBotPrompt('maisaka_expression_selector',locale,{max_selected:settings.maxSelected,candidates:numbered.join('\n')})+'\n\n'+c.language;
-  const raw=await generate({system,messages:[{role:'user',content:[c.history+'\n'+history,target?c.target+'\n'+target.text:'',query].filter(Boolean).join('\n\n')}],purpose:'expression_selector',signal});
+  let raw;
+  try {
+    raw=await generate({system,messages:[{role:'user',content:[c.history+'\n'+history,target?c.target+'\n'+target.text:'',query].filter(Boolean).join('\n\n')}],purpose:'expression_selector',signal});
+  } catch(error) {
+    if(signal?.aborted||error?.name==='AbortError'||['COMPANION_CANCELLED','COMPANION_AUTH_FAILED'].includes(error?.code))throw error;
+    return finish(sampleCandidates(all,random,settings.minimumCandidates),locale,'fast',1,{retrievalMode,warning:'COMPANION_EXPRESSION_SELECTOR_FAILED'});
+  }
   signal?.throwIfAborted();
   let parsed;
   try {parsed=JSON.parse(String(raw?.text??raw).replace(/^\s*`{3}(?:json)?\s*/iu,'').replace(/\s*`{3}\s*$/u,''));}
