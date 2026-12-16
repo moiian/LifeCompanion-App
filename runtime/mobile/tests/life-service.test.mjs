@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {LifeService} from '../life/service.mjs';
-import {initialState} from '../life/contract.mjs';
+import {initialState,rewardBalance} from '../life/contract.mjs';
 const plan={schema_version:1,plan_id:'life',revision:1,requirements_revision:1,sample:false,title:'Synthetic',zone:'Asia/Shanghai',
  start_date:'2030-01-01',end_date:'2030-01-31',goals:[{id:'g',title:'G',description:''}],
  tasks:['a','b','c'].map(id=>({id:'fixture_'+id,goal_id:'g',title:id,description:'',completion:'manual',repeat:'daily',points:1}))};
@@ -187,7 +187,7 @@ test('new check-in and redemption share one immediate typed wake per recipient; 
  f.s.reward({type:'add',reward_id:'r',title:'Reward',cost:1});
  const redeem={type:'redeem',reward_id:'r',redemption_id:'earned'};
  assert.equal(f.s.reward(redeem).changed,true);assert.equal(f.s.reward(redeem).changed,false);
- assert.equal(f.armed.at,due);assert.equal((await f.s.view()).points,0);
+ assert.equal(f.armed.at,due);assert.equal(rewardBalance(f.store.read(),false),0);
  await f.s.dispatch();await f.s.dispatch();
  assert.equal(f.calls.length,2);
  for(const {id,intent} of f.calls){
@@ -209,7 +209,7 @@ test('refund cancels only pending reward fact, invalidates claimed mixed draft, 
  refund('y','f2');assert.equal(f.s.validBatch(id,intent.lifeBatchId),false);
  spend('z');await f.s.dispatch();
  assert.deepEqual(f.calls[1].intent.completions.map(e=>e.event_id),['reward:z']);
- assert.equal((await f.s.view()).points,0);
+ assert.equal(rewardBalance(f.store.read(),false),0);
 });
 test('sample, disabled selection and restored reward history never dispatch new feedback',async()=>{
  for(const sample of [true,false]){
@@ -246,4 +246,21 @@ test('a claimed reward survives restart as a fence and is not redispatched',asyn
  const restarted=new LifeService(f.rt,{store:f.store,now:()=>Date.parse('2030-01-02T10:00:00+08:00'),uuid:()=> 'new-batch'});
  restarted.arm();await restarted.dispatch();assert.equal(f.calls.length,1);
  assert.equal(f.store.read().batches[0].status,'claimed');
+});
+
+test('known empty output recovery can be reserved once; no reservation after delivery, cancellation or restart',async()=>{
+ const f=fixture({multiple:true});const ids=[f.profile.id,'companion-second'];
+ await f.s.settings({companion_ids:ids,enabled:true});f.complete('a');
+ await f.s.dispatch();await f.s.dispatch();
+ const a=f.calls[0],b=f.calls[1];
+ assert.equal(f.s.reserveFeedbackFallback(a.id,a.intent.lifeBatchId),true);
+ assert.equal(f.s.reserveFeedbackFallback(a.id,a.intent.lifeBatchId),false);
+ const restarted=new LifeService(f.rt,{store:f.store,now:()=>Date.parse('2030-01-02T10:00:00+08:00'),uuid:()=> 'new-batch'});
+ assert.equal(restarted.reserveFeedbackFallback(a.id,a.intent.lifeBatchId),false);
+ f.s.recordDelivery(b.id,b.intent.lifeBatchId,['already-delivered']);
+ assert.equal(f.s.reserveFeedbackFallback(b.id,b.intent.lifeBatchId),false);
+ f.s.finishBatch(a.id,a.intent.lifeBatchId,'no_reply');
+ assert.equal(f.s.reserveFeedbackFallback(a.id,a.intent.lifeBatchId),false);
+ f.complete('b','b');await f.s.dispatch();const c=f.calls.at(-1);
+ f.s.cancel(c.id);assert.equal(f.s.reserveFeedbackFallback(c.id,c.intent.lifeBatchId),false);
 });

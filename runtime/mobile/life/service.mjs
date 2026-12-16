@@ -157,6 +157,17 @@ export class LifeService {
       return !!b&&['claimed','sent'].includes(b.status)&&b.event_ids.length>0&&batchFacts(s,b,this.now()).length===b.event_ids.length;
     }catch{return false;}
   }
+  // One known no-output recovery per claim, never a retry of an uncertain send.
+  reserveFeedbackFallback(id,batchId){
+    if(this.closed||this.runtime.closed||!this.hookReady)return false;
+    return this.store.mutate(s=>{
+      const b=s.batches.find(x=>x.id===batchId&&x.companion_id===id);
+      if(!b||b.status!=='claimed'||b.fallback_attempted||b.message_ids?.length||
+        !b.event_ids.length||batchFacts(s,b,this.now()).length!==b.event_ids.length)return false;
+      b.fallback_attempted=true;
+      return true;
+    });
+  }
   recordDelivery(id,batchId,messageIds){
     if(this.closed||!Array.isArray(messageIds)||!messageIds.length)return;
     this.trace('delivered','receipt',messageIds.length);

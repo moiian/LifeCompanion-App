@@ -98,7 +98,7 @@
     <string name="life_u_49582491" formatted="false">"Paste plan.json, validate and review before import. Existing history and coins are retained."</string>
     <string name="life_u_49b15e34" formatted="false">"Sports"</string>
     <string name="life_u_4a504a7e" formatted="false">"Real domain"</string>
-    <string name="life_u_4a64cb29" formatted="false">"Companion encouragement"</string>
+    <string name="life_u_4a64cb29" formatted="false">"Companion feedback"</string>
     <string name="life_u_4b71c287" formatted="false">"Local data changed during sync."</string>
     <string name="life_u_4b9b6d5c" formatted="false">"Rev"</string>
     <string name="life_u_4bd494ed" formatted="false">"Outside active dates"</string>
@@ -202,7 +202,7 @@
     <string name="life_u_91cc72b1" formatted="false">"Edit task"</string>
     <string name="life_u_92022371" formatted="false">"Sample data"</string>
     <string name="life_u_924ec20e" formatted="false">"No life plan. Create a task, sync or import manually."</string>
-    <string name="life_u_92e12f3b" formatted="false">"Contact after check-in"</string>
+    <string name="life_u_92e12f3b" formatted="false">"Contact after check-in or redemption"</string>
     <string name="life_u_9696c308" formatted="false">"Last full success: "</string>
     <string name="life_u_97e2ff6d" formatted="false">"coins"</string>
     <string name="life_u_982ffc0b" formatted="false">"Confirm refund"</string>
