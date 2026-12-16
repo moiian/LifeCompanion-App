@@ -22,6 +22,15 @@ class LifeUiPolicyTest {
         assertFalse(LifeUiPolicy.celebrate(true,"complete"))
     }
 
+    @Test fun soundRespectsIndependentGates() {
+        assertEquals(null,LifeUiPolicy.soundBlock(true,true,true,true,true))
+        assertEquals("app_disabled",LifeUiPolicy.soundBlock(false,true,true,true,true))
+        assertEquals("ringer_silent",LifeUiPolicy.soundBlock(true,false,true,true,true))
+        assertEquals("system_volume_zero",LifeUiPolicy.soundBlock(true,true,false,true,true))
+        assertEquals("dnd_or_unknown",LifeUiPolicy.soundBlock(true,true,true,false,true))
+        assertEquals("system_sounds_disabled",LifeUiPolicy.soundBlock(true,true,true,true,false))
+    }
+
     @Test fun onlyReadyIdlePreviewCanConfirm() {
         for(ready in listOf(false,true)) for(busy in listOf(false,true))
             assertEquals(ready&&!busy,LifeUiPolicy.canConfirmSync(ready,busy))

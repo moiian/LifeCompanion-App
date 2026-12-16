@@ -239,7 +239,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     fun feedbackFor(v:JSONObject,reward:Boolean) {
         val prefs=v.optJSONObject("preferences")
         checkInFeedback(androidView,prefs?.optBoolean("haptic",true)!=false,reward)
-        scope.launch{playLifeChime(context,prefs?.optBoolean("sound",true)!=false,reward)}
+        playLifeChime(context,prefs?.optBoolean("sound",true)!=false,reward)
     }
     // A failed/ambiguous response retains the exact operation id in memory.
     // The same user action can retry without duplicate points; refresh is explicit.
