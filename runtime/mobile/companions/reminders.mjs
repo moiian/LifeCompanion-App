@@ -245,7 +245,7 @@ export class CompanionReminders {
     const expiresAtUtc = Number.isSafeInteger(input.expiresAtUtc) ? input.expiresAtUtc : dueAtUtc + DEFAULT_LATE_GRACE_MS;
 
     // Idempotent retry on identical source message when no explicit reminderId reschedule was requested.
-    if (!input.reminderId && sourceMessageId) {
+    if (sourceMessageId && (!input.reminderId || input.personaPending === true)) {
       const existing = this.findBySource(companionId, sourceMessageId);
       if (existing) {
         return { record: existing, created: false, idempotent: true };
@@ -254,9 +254,14 @@ export class CompanionReminders {
 
     const existing = input.reminderId ? this.get(input.reminderId) : null;
     if (existing && existing.companionId !== companionId) fail('COMPANION_REMINDER_SCOPE');
-    const reminderId = existing ? existing.reminderId : (input.reminderId && validId(input.reminderId) ? input.reminderId : randomUUID());
-    const generation = existing ? existing.generation + 1 : 1;
     const personaPending = input.personaPending === true;
+    // A v9 reschedule has a new appointment identity; keep the old row/receipt
+    // intact if its alarm wins the race. Native atomically fences the replaced
+    // armed generation when registering the new row.
+    const replacement = personaPending && existing ? existing : null;
+    const reminderId = replacement ? randomUUID() : existing ? existing.reminderId
+      : (input.reminderId && validId(input.reminderId) ? input.reminderId : randomUUID());
+    const generation = existing && !replacement ? existing.generation + 1 : 1;
     // A real retry of the same reschedule source must not advance generation.
     if (existing && sourceMessageId && existing.sourceMessageId === sourceMessageId)
       return { record: existing, created: false, idempotent: true };
@@ -279,6 +284,7 @@ export class CompanionReminders {
       confirmationText: null,
       confirmationCommittedAtUtc: null,
       nativeRegistered: personaPending ? false : undefined,
+      ...(replacement ? { replacesReminderId: replacement.reminderId, replacesGeneration: replacement.generation } : {}),
       timeZone: typeof input.timeZone === 'string' ? input.timeZone : null,
       topic: typeof input.topic === 'string' ? input.topic.slice(0, 120) : '',
       text,
@@ -292,7 +298,7 @@ export class CompanionReminders {
       noticeOutcome: null,
       missed: false,
     };
-    return { record: this.#save(record), created: !existing, idempotent: false };
+    return { record: this.#save(record), created: !existing || !!replacement, idempotent: false };
   }
 
   updateAlarmMeta(reminderId, { alarmMode, exactAllowed, confirmationMessageId, nativeRegistered, generation } = {}) {
