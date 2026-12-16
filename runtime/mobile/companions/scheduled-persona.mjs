@@ -23,7 +23,7 @@ export function parseExplicitAppointment(value) {
   if (!m) m = text.match(/^(?:in|after)\s+(.+?),\s*(?:please\s+)?(?:message|contact|text|chat with|talk to|check in with)\s+me[.!]*$/iu);
   if (m) {
     const timing = parseExplicitReminder('remind me in ' + m[1] + ' to chat');
-    if (timing) return { ...timing, topic: 'chat', appointmentKind: 'contact' };
+    if (timing?.topic === 'chat') return { ...timing, topic: 'chat', appointmentKind: 'contact' };
   }
   return null;
 }
@@ -94,7 +94,7 @@ export function scheduledGenerationBudget(record, now = Date.now()) {
  * failure paths. The host must still CAS on native generation before publishing. */
 export async function generateScheduledPersona({ record, persona, sourceText, locale = 'zh', generate, signal, now = Date.now, maxBudgetMs = MODEL_BUDGET_MS }) {
   const budget = Math.min(maxBudgetMs, scheduledGenerationBudget(record, now()));
-  if (budget <= 0 || signal?.aborted || typeof generate !== 'function') return { kind: 'fallback', reason: 'unavailable' };
+  if (!Number.isFinite(budget) || budget <= 0 || signal?.aborted || typeof generate !== 'function') return { kind: 'fallback', reason: 'unavailable' };
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort, { once: true });
