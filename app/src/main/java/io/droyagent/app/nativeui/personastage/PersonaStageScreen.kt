@@ -274,7 +274,7 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
         StagePage.CHANGES->{
             DetailLink(pageTitle(StagePage.MOOD),word(R.string.stage_mood_desc),"☀️",Modifier.fillMaxWidth()){go(StagePage.MOOD)}
             Filters(listOf("all" to word(R.string.stage_all),"mood" to word(R.string.stage_mood),"relation" to word(R.string.stage_relation),"activity" to word(R.string.stage_actual)),filter,onFilter)
-            EventRows(changes?.items.orEmpty(),zone,onEvent)
+            EventRows(changes?.items.orEmpty().filter{filter!="mood"||it.kind in setOf("mood","emotion")},zone,onEvent)
             DetailLink(pageTitle(StagePage.ACTUAL),word(R.string.stage_actual_desc),"◷",Modifier.fillMaxWidth()){go(StagePage.ACTUAL)}
             if(changes?.nextCursor!=null)TextButton(onClick=onMore,enabled=!loading){Text(word(R.string.stage_more))}
         }
