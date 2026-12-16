@@ -6,7 +6,19 @@ import {
   GROWTH_LIMITS,
   decayState,
 } from './affect-engine.mjs';
+import {
+  lifeView,
+  publicView,
+  timelinePage,
+  emojiFor,
+} from './persona-life/index.mjs';
+import {
+  opaqueLifeId,
+  buildIncarnation,
+  buildLifeFence,
+} from './affect-store.mjs';
 
+export { buildIncarnation };
 export const OBSERVATION_VERSION = 1;
 
 const MOOD_LABELS = Object.freeze({
@@ -49,22 +61,81 @@ const RELATION_SEMANTIC = Object.freeze({
   ],
 });
 
-const VIRTUAL_ACTIVITY_LABELS = Object.freeze({
+const VIRTUAL_ACT_LABELS = Object.freeze({
   zh: {
-    calm_positive: '在安静地待着，状态轻松',
-    warm_lively: '兴致不错，随时能聊两句',
-    neutral: '在安静地待着',
-    reflective_mixed: '在慢慢消化刚才的想法',
-    low_quiet: '在安静地歇一会儿',
-    tense_uneasy: '在缓口气，整理思绪',
+    rest: '在安静歇一会儿',
+    sing: '在轻声哼着歌',
+    music: '在听一会儿音乐',
+    reading: '在安静翻书',
+    shower: '在洗漱放松一下',
+    tidy: '在随手收拾整理',
+    sleep: '在安静休息睡觉',
   },
   en: {
-    calm_positive: 'Resting quietly, in a light mood',
-    warm_lively: 'In good spirits and ready to chat',
-    neutral: 'Taking a quiet moment',
-    reflective_mixed: 'Quietly mulling things over',
-    low_quiet: 'Taking a quiet breather',
-    tense_uneasy: 'Catching a breath and settling down',
+    rest: 'Resting quietly',
+    sing: 'Humming a quiet tune',
+    music: 'Listening to music',
+    reading: 'Reading quietly',
+    shower: 'Freshening up',
+    tidy: 'Tidying up',
+    sleep: 'Sleeping quietly',
+  },
+});
+
+const PUBLIC_FOCUS_LABELS = Object.freeze({
+  zh: {
+    conversation: '认真聊着天',
+    schedule: '安排日程',
+    care: '惦记着关心',
+    learning: '学习整理',
+    interest: '沉浸在兴趣里',
+    reflection: '安静想想事情',
+    work: '处理手头任务',
+    other: '当下专注',
+  },
+  en: {
+    conversation: 'In conversation',
+    schedule: 'Planning schedule',
+    care: 'Checking in with care',
+    learning: 'Learning & notes',
+    interest: 'Exploring interests',
+    reflection: 'Quiet reflection',
+    work: 'Focused on work',
+    other: 'Current focus',
+  },
+});
+
+const PUBLIC_KIND_LABELS = Object.freeze({
+  zh: {
+    signature: '更新了签名',
+    dynamic: '发了一条动态',
+    focus: '更新了公开专注状态',
+  },
+  en: {
+    signature: 'Updated signature',
+    dynamic: 'Posted an update',
+    focus: 'Updated public focus',
+  },
+});
+
+const REAL_RECEIPT_LABELS = Object.freeze({
+  zh: {
+    chat: '完成了一次对话回复',
+    maintenance: '完成了后台记忆维护',
+    work: '完成了一次后台任务',
+    reminder: '送达了一条定时提醒',
+    learning: '整理了近期互动记忆',
+    checkin: '送出了一次生活打卡问候',
+    reward: '发送了生活完成反馈',
+  },
+  en: {
+    chat: 'Completed a chat reply',
+    maintenance: 'Completed background memory maintenance',
+    work: 'Completed a background task',
+    reminder: 'Delivered a scheduled reminder',
+    learning: 'Consolidated recent memory',
+    checkin: 'Sent a life check-in',
+    reward: 'Sent a life reward follow-up',
   },
 });
 
@@ -110,10 +181,6 @@ export function relationSemanticKey(axis, value) {
     if (numeric < upper) return key;
   }
   return bands.at(-1)[1];
-}
-
-export function buildIncarnation({ memorySpaceId = null, personaRevision = 1, memoryRevision = 0, affectEnabled = true } = {}) {
-  return `${memorySpaceId || 'local'}:p${personaRevision}:m${memoryRevision}:${affectEnabled ? 'on' : 'off'}`;
 }
 
 export function resolveModelActivity({ runtime, scheduler, companionId, now = Date.now() } = {}) {
@@ -265,6 +332,198 @@ function formatRecentChange(item, index, lang) {
  * Guarantees: 0 DB writes, 0 clock-high-water mutations, 0 LLM dispatches,
  * 0 profileForUse(requireModel=true) calls, 0 maintenance observer revisions.
  */
+async function buildSourceUsable(store, companionId, savedState, candidateIds = []) {
+  const forgotten = new Set(savedState?.forgottenMessageIds ?? []);
+  const filtered = [...new Set(candidateIds.filter(x => typeof x === 'string' && x && !forgotten.has(x)))];
+  if (!filtered.length) return x => !forgotten.has(x);
+  if (typeof store?.filterUsableSourceIds === 'function') {
+    const usable = await store.filterUsableSourceIds(companionId, filtered).catch(() => null);
+    if (usable instanceof Set) return x => !forgotten.has(x) && usable.has(x);
+  }
+  if (typeof store?.getMessage === 'function') {
+    const pairs = await Promise.all(filtered.map(async x => [x, Boolean(await store.getMessage(companionId, x).catch(() => null))]));
+    const usable = new Set(pairs.filter(([, ok]) => ok).map(([x]) => x));
+    return x => !forgotten.has(x) && usable.has(x);
+  }
+  return x => !forgotten.has(x);
+}
+
+function collectLifeSourceIds(lifeSnap, receipts = []) {
+  const ids = [];
+  const pub = lifeSnap?.publicState;
+  if (pub) {
+    if (Array.isArray(pub.signature?.sourceIds)) ids.push(...pub.signature.sourceIds);
+    if (Array.isArray(pub.focus?.sourceIds)) ids.push(...pub.focus.sourceIds);
+    for (const d of pub.dynamics ?? []) {
+      if (Array.isArray(d?.sourceIds)) ids.push(...d.sourceIds);
+    }
+    for (const h of pub.history ?? []) {
+      if (Array.isArray(h?.sourceIds)) ids.push(...h.sourceIds);
+    }
+  }
+  for (const r of receipts ?? []) {
+    if (Array.isArray(r?.sourceIds)) ids.push(...r.sourceIds);
+  }
+  return ids;
+}
+
+function collectVirtualEvents(lv) {
+  if (!lv?.valid) return [];
+  const past = Array.isArray(lv.events) ? lv.events : [];
+  return lv.virtualActivity ? [...past, lv.virtualActivity] : past;
+}
+
+function hydrateReceipts(rows, fence) {
+  return (rows ?? []).map(r => ({
+    fence,
+    root: r.root,
+    phase: r.phase,
+    receiptId: r.receiptId,
+    kind: r.kind,
+    at: r.at,
+    status: r.status,
+    sourceIds: r.sourceIds ?? [],
+    committed: true,
+    authorized: true,
+    test: false,
+    replayed: false,
+  }));
+}
+
+function emptyTimeline() {
+  return { items: [], nextCursor: null, hasMore: false, cursorInvalid: false };
+}
+
+function formatPublicItem(record, companionId, lang) {
+  if (!record) return null;
+  const isFocus = record.type === 'focus';
+  return {
+    id: opaqueLifeId(companionId, record.id),
+    kind: record.type,
+    type: record.type,
+    body: record.body,
+    createdAt: new Date(record.createdAt).toISOString(),
+    expiresAt: new Date(record.expiresAt).toISOString(),
+    emoji: isFocus ? (emojiFor('focus', record.kind) ?? emojiFor('public', 'focus')) : emojiFor('public', record.type),
+    ...(isFocus && record.kind ? {
+      focus: record.kind,
+      focusLabel: PUBLIC_FOCUS_LABELS[lang]?.[record.kind] ?? record.kind,
+    } : {}),
+  };
+}
+
+function formatVirtualActivity(v, companionId, lang, now) {
+  if (!v) return null;
+  return {
+    id: opaqueLifeId(companionId, v.eventId),
+    kind: v.kind,
+    label: VIRTUAL_ACT_LABELS[lang]?.[v.kind] ?? VIRTUAL_ACT_LABELS[lang].rest,
+    emoji: v.emoji ?? emojiFor('activity', v.kind),
+    source: 'virtual',
+    status: v.status,
+    startAt: new Date(v.startAt).toISOString(),
+    endAt: new Date(v.endAt).toISOString(),
+    asOf: new Date(v.observedAt ?? now).toISOString(),
+    zone: v.zone,
+    policyVersion: v.policyVersion,
+  };
+}
+
+function buildPublicLookup(publicState, visibleEvents = []) {
+  const allowedIds = new Set((visibleEvents ?? []).map(e => e.eventId));
+  const map = new Map();
+  if (!publicState || !allowedIds.size) return map;
+  const add = r => {
+    if (r && allowedIds.has(r.id) && !map.has(r.id)) map.set(r.id, r);
+  };
+  add(publicState.signature);
+  add(publicState.focus);
+  for (const r of publicState.dynamics ?? []) add(r);
+  for (const r of publicState.history ?? []) add(r);
+  return map;
+}
+
+function formatTimelineItem(item, companionId, lang, publicById) {
+  const maskedId = opaqueLifeId(companionId, item.eventId);
+  if (item.sourceType === 'virtual') {
+    return {
+      id: maskedId,
+      kind: item.kind,
+      source: 'virtual',
+      status: item.status,
+      label: VIRTUAL_ACT_LABELS[lang]?.[item.kind] ?? VIRTUAL_ACT_LABELS[lang].rest,
+      emoji: item.emoji ?? emojiFor('activity', item.kind),
+      at: new Date(item.occurredAt).toISOString(),
+      startAt: Number.isFinite(item.startAt) ? new Date(item.startAt).toISOString() : null,
+      endAt: Number.isFinite(item.endAt) ? new Date(item.endAt).toISOString() : null,
+      body: null,
+      focus: null,
+    };
+  }
+  if (item.sourceType === 'public') {
+    const pub = publicById?.get(item.eventId) ?? null;
+    const focusKey = pub?.type === 'focus' ? pub.kind : null;
+    return {
+      id: maskedId,
+      kind: item.kind,
+      source: 'public',
+      status: item.status,
+      label: PUBLIC_KIND_LABELS[lang]?.[item.kind] ?? item.kind,
+      emoji: focusKey ? (emojiFor('focus', focusKey) ?? item.emoji) : (item.emoji ?? emojiFor('public', item.kind)),
+      at: new Date(item.occurredAt).toISOString(),
+      startAt: null,
+      endAt: Number.isFinite(pub?.expiresAt) ? new Date(pub.expiresAt).toISOString() : null,
+      body: pub?.body ?? null,
+      focus: focusKey,
+    };
+  }
+  return {
+    id: maskedId,
+    kind: item.kind,
+    source: item.sourceType,
+    status: item.status,
+    label: REAL_RECEIPT_LABELS[lang]?.[item.kind] ?? item.kind,
+    emoji: item.emoji ?? emojiFor('real', item.kind),
+    at: new Date(item.occurredAt).toISOString(),
+    startAt: null,
+    endAt: null,
+    body: null,
+    focus: null,
+  };
+}
+
+function encodeTimelineCursor(rawCursor) {
+  return rawCursor ? Buffer.from(rawCursor, 'utf8').toString('base64url') : null;
+}
+
+function decodeTimelineCursor(cursor, { companionId, incarnation, revision, filter, now }) {
+  if (cursor === null || cursor === undefined || cursor === '') {
+    return { valid: true, rawCursor: null, asOf: null };
+  }
+  try {
+    if (typeof cursor !== 'string' || cursor.length > 3500) throw new Error('invalid');
+    const rawCursor = Buffer.from(cursor, 'base64url').toString('utf8');
+    const parsed = JSON.parse(rawCursor);
+    if (
+      !Array.isArray(parsed) ||
+      parsed.length !== 6 ||
+      parsed[0] !== companionId ||
+      parsed[1] !== incarnation ||
+      parsed[2] !== revision ||
+      parsed[3] !== filter ||
+      !Number.isSafeInteger(parsed[4]) ||
+      parsed[4] <= 0 ||
+      parsed[4] > now ||
+      typeof parsed[5] !== 'string'
+    ) {
+      return { valid: false, rawCursor: null, asOf: null };
+    }
+    return { valid: true, rawCursor, asOf: parsed[4] };
+  } catch {
+    return { valid: false, rawCursor: null, asOf: null };
+  }
+}
+
 export async function buildPersonaObservation({
   runtime,
   store,
@@ -299,6 +558,11 @@ export async function buildPersonaObservation({
       simulated: null,
       lastPublicIntention: null,
       virtualActivity: null,
+      signature: null,
+      dynamic: null,
+      dynamics: [],
+      publicFocus: null,
+      timeline: emptyTimeline(),
     };
   }
 
@@ -306,12 +570,17 @@ export async function buildPersonaObservation({
   const space = await runtime?.memorySpaces?.current?.(companionId).catch(() => null);
   const affectEnabled = profile.settings?.affectEnabled !== false;
   const affectMode = !affectEnabled ? 'off' : (profile.settings?.affectMode ?? runtime?.options?.affectMode ?? 'appraisal');
-  const incarnation = buildIncarnation({
+  const lifeSnap = affectStore?.readPersonaLife?.(companionId) ?? null;
+  const configEpoch = lifeSnap?.configEpoch ?? affectStore?.getConfigEpoch?.(companionId) ?? 0;
+  const fence = buildLifeFence({
+    companionId,
     memorySpaceId: space?.memorySpaceId ?? null,
     personaRevision: profile.personaRevision ?? 1,
     memoryRevision: savedState?.memoryRevision ?? 0,
+    configEpoch,
     affectEnabled,
   });
+  const incarnation = fence.incarnation;
 
   // Check model availability purely from saved profile/default selection — never triggers resolveCallConfig/LLM.
   const configuredModel = profile.model ?? runtime?.ctx?.agentDefaultModel?.currentSelection?.() ?? null;
@@ -338,6 +607,11 @@ export async function buildPersonaObservation({
       simulated: null,
       lastPublicIntention: null,
       virtualActivity: null,
+      signature: null,
+      dynamic: null,
+      dynamics: [],
+      publicFocus: null,
+      timeline: emptyTimeline(),
     };
   }
   if (runtime?.memoryManagement?.has?.(companionId)) {
@@ -360,6 +634,11 @@ export async function buildPersonaObservation({
       simulated: null,
       lastPublicIntention: null,
       virtualActivity: null,
+      signature: null,
+      dynamic: null,
+      dynamics: [],
+      publicFocus: null,
+      timeline: emptyTimeline(),
     };
   }
   if (!affectEnabled || affectMode === 'off') {
@@ -382,6 +661,11 @@ export async function buildPersonaObservation({
       simulated: null,
       lastPublicIntention: null,
       virtualActivity: null,
+      signature: null,
+      dynamic: null,
+      dynamics: [],
+      publicFocus: null,
+      timeline: emptyTimeline(),
     };
   }
   if (!affectStore) {
@@ -404,6 +688,11 @@ export async function buildPersonaObservation({
       simulated: null,
       lastPublicIntention: null,
       virtualActivity: null,
+      signature: null,
+      dynamic: null,
+      dynamics: [],
+      publicFocus: null,
+      timeline: emptyTimeline(),
     };
   }
 
@@ -414,7 +703,7 @@ export async function buildPersonaObservation({
     personaRevision: profile.personaRevision ?? 1,
   });
 
-  if (read.dirty) {
+  if (read.dirty || lifeSnap?.dirty) {
     return {
       version: OBSERVATION_VERSION,
       personaId: companionId,
@@ -434,12 +723,38 @@ export async function buildPersonaObservation({
       simulated: null,
       lastPublicIntention: null,
       virtualActivity: null,
+      signature: null,
+      dynamic: null,
+      dynamics: [],
+      publicFocus: null,
+      timeline: emptyTimeline(),
     };
   }
 
   const state = read.state;
-  const hasRecords = (state.affectRevision ?? 0) > 0 || (state.growthRevision ?? 0) > 0 || Boolean(state.lastEventAt);
-  const clockUncertain = Boolean(state.clockUncertain);
+  const unifiedRevision = (state.affectRevision ?? 0)
+    + (lifeSnap?.lifeRevision ?? 0)
+    + (lifeSnap?.publicRevision ?? 0)
+    + (lifeSnap?.maxReceiptSeq ?? 0);
+
+  const lv = lifeSnap?.lifeState ? lifeView(lifeSnap.lifeState, { fence, now }) : null;
+  const clockUncertain = Boolean(state.clockUncertain) || Boolean(lv && !lv.valid && lv.reason === 'clockUncertain');
+  const receipts = !clockUncertain ? (affectStore.listLifeReceipts?.(companionId, { upToAt: now, limit: 512 }) ?? []) : [];
+  const candidateIds = collectLifeSourceIds(lifeSnap, receipts);
+  const sourceUsable = await buildSourceUsable(store, companionId, savedState, candidateIds);
+  const pv = !clockUncertain && lifeSnap?.publicState
+    ? publicView(lifeSnap.publicState, { fence, now, enabled: true, sourceUsable })
+    : { signature: null, dynamic: null, dynamics: [], publicFocus: null, events: [] };
+
+  const hasLifeRecords = Boolean(
+    (lifeSnap?.lifeRevision ?? 0) > 0
+    || (lifeSnap?.publicRevision ?? 0) > 0
+    || (lifeSnap?.maxReceiptSeq ?? 0) > 0
+    || (lv?.valid && lv.virtualActivity)
+    || pv.events.length
+    || receipts.length
+  );
+  const hasRecords = (state.affectRevision ?? 0) > 0 || (state.growthRevision ?? 0) > 0 || Boolean(state.lastEventAt) || hasLifeRecords;
 
   if (!hasRecords) {
     return {
@@ -448,7 +763,7 @@ export async function buildPersonaObservation({
       incarnation,
       enabled: true,
       affectMode,
-      revision: state.affectRevision ?? 0,
+      revision: unifiedRevision,
       growthRevision: state.growthRevision ?? 0,
       valid: 'not_recorded',
       reasonCode: 'no_records',
@@ -479,6 +794,11 @@ export async function buildPersonaObservation({
       },
       lastPublicIntention: null,
       virtualActivity: null,
+      signature: null,
+      dynamic: null,
+      dynamics: [],
+      publicFocus: null,
+      timeline: emptyTimeline(),
     };
   }
 
@@ -496,7 +816,30 @@ export async function buildPersonaObservation({
     .slice(0, 10)
     .map((item, idx) => formatRecentChange(item, idx, lang));
 
-  const lastEventIso = Number.isFinite(state.lastEventAt) ? new Date(state.lastEventAt).toISOString() : null;
+  const latestMs = Math.max(
+    Number.isFinite(state.lastEventAt) ? state.lastEventAt : 0,
+    receipts[0]?.at ?? 0,
+    pv.events[0]?.occurredAt ?? 0,
+    lv?.valid && lv.virtualActivity?.observedAt ? lv.virtualActivity.observedAt : 0,
+  );
+  const lastEventIso = latestMs > 0 ? new Date(latestMs).toISOString() : null;
+
+  const publicById = buildPublicLookup(lifeSnap?.publicState, pv.events);
+  const tlPage = !clockUncertain
+    ? timelinePage({
+      fence,
+      revision: Math.max(1, unifiedRevision),
+      now,
+      virtual: collectVirtualEvents(lv),
+      publicEvents: pv.events ?? [],
+      receipts: hydrateReceipts(receipts, fence),
+      sourceUsable,
+      filter: 'all',
+      cursor: null,
+      limit: 10,
+      moreBefore: false,
+    })
+    : { items: [], nextCursor: null, hasMore: false, cursorInvalid: false };
 
   return {
     version: OBSERVATION_VERSION,
@@ -504,7 +847,7 @@ export async function buildPersonaObservation({
     incarnation,
     enabled: true,
     affectMode,
-    revision: state.affectRevision ?? 0,
+    revision: unifiedRevision,
     growthRevision: state.growthRevision ?? 0,
     valid: 'valid',
     reasonCode: clockUncertain ? 'clock_uncertain' : 'ok',
@@ -517,7 +860,7 @@ export async function buildPersonaObservation({
     simulated: {
       mood: {
         key: moodKey,
-        label: MOOD_LABELS[lang][moodKey] ?? MOOD_LABELS[lang].neutral,
+        label: MOOD_LABELS[lang]?.[moodKey] ?? MOOD_LABELS[lang].neutral,
         valence: Number(state.mood?.valence ?? 0),
         arousal: Number(state.mood?.arousal ?? 0.25),
       },
@@ -542,11 +885,253 @@ export async function buildPersonaObservation({
       changesHasMore: Boolean(changesPage.hasMore),
     },
     lastPublicIntention: sanitizePublicIntention(savedState, { now, allowed: !clockUncertain }),
-    virtualActivity: clockUncertain ? null : {
-      label: VIRTUAL_ACTIVITY_LABELS[lang][moodKey] ?? VIRTUAL_ACTIVITY_LABELS[lang].neutral,
-      asOf: lastEventIso ?? computedAt,
-      kind: 'simulated',
+    virtualActivity: (!clockUncertain && lv?.valid) ? formatVirtualActivity(lv.virtualActivity, companionId, lang, now) : null,
+    signature: formatPublicItem(pv.signature, companionId, lang),
+    dynamic: formatPublicItem(pv.dynamic, companionId, lang),
+    dynamics: (pv.dynamics ?? []).map(item => formatPublicItem(item, companionId, lang)),
+    publicFocus: formatPublicItem(pv.publicFocus, companionId, lang),
+    timeline: {
+      items: (tlPage.items ?? []).map(item => formatTimelineItem(item, companionId, lang, publicById)),
+      nextCursor: encodeTimelineCursor(tlPage.nextCursor),
+      hasMore: Boolean(tlPage.hasMore && tlPage.nextCursor),
+      cursorInvalid: false,
     },
+  };
+}
+
+/**
+ * Strictly read-only paginated V3.1 life/activity timeline query
+ * (`GET /droy/companions/:id/affect/timeline`).
+ * Enforces incarnation + revision + frozen-moment (`asOf`) cursor binding and live expiry check.
+ */
+export async function queryPersonaTimeline({
+  runtime,
+  store,
+  affectStore,
+  companionId,
+  kind = 'all',
+  cursor = null,
+  limit = 10,
+  locale = 'zh',
+  now = Date.now(),
+} = {}) {
+  const lang = /^en(?:-|$)/i.test(locale ?? '') ? 'en' : 'zh';
+  const normalizedKind = ['all', 'virtual', 'interaction', 'digital', 'public', 'actual', 'life', 'status'].includes(kind)
+    ? kind
+    : 'all';
+  const boundedLimit = Math.max(1, Math.min(25, Number.isSafeInteger(Number(limit)) ? Number(limit) : 10));
+
+  const profile = await store.getProfile(companionId).catch(() => null);
+  if (!profile) {
+    return {
+      version: OBSERVATION_VERSION,
+      personaId: companionId,
+      incarnation: buildIncarnation({ memorySpaceId: 'missing' }),
+      revision: 0,
+      valid: 'unavailable',
+      reasonCode: 'persona_unavailable',
+      kind: normalizedKind,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      cursorInvalid: false,
+      reset: false,
+    };
+  }
+
+  const savedState = await store.getState(companionId).catch(() => ({}));
+  const space = await runtime?.memorySpaces?.current?.(companionId).catch(() => null);
+  const affectEnabled = profile.settings?.affectEnabled !== false;
+  const affectMode = !affectEnabled ? 'off' : (profile.settings?.affectMode ?? runtime?.options?.affectMode ?? 'appraisal');
+  const lifeSnap = affectStore?.readPersonaLife?.(companionId) ?? null;
+  const configEpoch = lifeSnap?.configEpoch ?? affectStore?.getConfigEpoch?.(companionId) ?? 0;
+  const fence = buildLifeFence({
+    companionId,
+    memorySpaceId: space?.memorySpaceId ?? null,
+    personaRevision: profile.personaRevision ?? 1,
+    memoryRevision: savedState?.memoryRevision ?? 0,
+    configEpoch,
+    affectEnabled,
+  });
+  const incarnation = fence.incarnation;
+
+  if (space?.cloudRestore || space?.state === 'purging' || space?.state === 'purged' || runtime?.memoryManagement?.has?.(companionId)) {
+    return {
+      version: OBSERVATION_VERSION,
+      personaId: companionId,
+      incarnation,
+      revision: 0,
+      valid: 'restoring',
+      reasonCode: space?.cloudRestore ? 'cloud_restore' : (runtime?.memoryManagement?.has?.(companionId) ? 'memory_management' : 'memory_purge'),
+      kind: normalizedKind,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      cursorInvalid: false,
+      reset: false,
+    };
+  }
+  if (!affectEnabled || affectMode === 'off') {
+    return {
+      version: OBSERVATION_VERSION,
+      personaId: companionId,
+      incarnation,
+      revision: 0,
+      valid: 'disabled',
+      reasonCode: 'feature_disabled',
+      kind: normalizedKind,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      cursorInvalid: false,
+      reset: false,
+    };
+  }
+  if (!affectStore) {
+    return {
+      version: OBSERVATION_VERSION,
+      personaId: companionId,
+      incarnation,
+      revision: 0,
+      valid: 'unavailable',
+      reasonCode: 'affect_store_unavailable',
+      kind: normalizedKind,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      cursorInvalid: false,
+      reset: false,
+    };
+  }
+
+  const read = affectStore.readState(companionId, {
+    now,
+    profile,
+    memoryRevision: savedState?.memoryRevision ?? 0,
+    personaRevision: profile.personaRevision ?? 1,
+  });
+  if (read.dirty || lifeSnap?.dirty) {
+    return {
+      version: OBSERVATION_VERSION,
+      personaId: companionId,
+      incarnation,
+      revision: read.state?.affectRevision ?? 0,
+      valid: 'dirty',
+      reasonCode: 'rebuilding',
+      kind: normalizedKind,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      cursorInvalid: false,
+      reset: false,
+    };
+  }
+
+  const state = read.state;
+  const unifiedRevision = (state.affectRevision ?? 0)
+    + (lifeSnap?.lifeRevision ?? 0)
+    + (lifeSnap?.publicRevision ?? 0)
+    + (lifeSnap?.maxReceiptSeq ?? 0);
+  const pageRevision = Math.max(1, unifiedRevision);
+
+  const lvLive = lifeSnap?.lifeState ? lifeView(lifeSnap.lifeState, { fence, now }) : null;
+  const clockUncertain = Boolean(state.clockUncertain) || Boolean(lvLive && !lvLive.valid && lvLive.reason === 'clockUncertain');
+  if (clockUncertain) {
+    return {
+      version: OBSERVATION_VERSION,
+      personaId: companionId,
+      incarnation,
+      revision: unifiedRevision,
+      valid: 'valid',
+      reasonCode: 'clock_uncertain',
+      kind: normalizedKind,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      cursorInvalid: cursor !== null && cursor !== undefined && cursor !== '',
+      reset: cursor !== null && cursor !== undefined && cursor !== '',
+    };
+  }
+
+  const allReceipts = affectStore.listLifeReceipts?.(companionId, { upToAt: now, limit: 512 }) ?? [];
+  const sourceUsable = await buildSourceUsable(store, companionId, savedState, collectLifeSourceIds(lifeSnap, allReceipts));
+  const pvLive = lifeSnap?.publicState
+    ? publicView(lifeSnap.publicState, { fence, now, enabled: true, sourceUsable })
+    : { signature: null, dynamic: null, dynamics: [], publicFocus: null, events: [] };
+
+  const decoded = decodeTimelineCursor(cursor, {
+    companionId,
+    incarnation,
+    revision: pageRevision,
+    filter: normalizedKind,
+    now,
+  });
+  let cursorInvalid = !decoded.valid;
+  let pageNow = decoded.valid && decoded.asOf ? decoded.asOf : now;
+  let activeCursor = decoded.valid ? decoded.rawCursor : null;
+
+  if (activeCursor) {
+    const pvFrozen = lifeSnap?.publicState
+      ? publicView(lifeSnap.publicState, { fence, now: pageNow, enabled: true, sourceUsable })
+      : { events: [] };
+    if (
+      pvFrozen.events.length !== pvLive.events.length ||
+      pvFrozen.events.some((e, idx) => pvLive.events[idx]?.eventId !== e.eventId)
+    ) {
+      cursorInvalid = true;
+      activeCursor = null;
+      pageNow = now;
+    }
+  }
+
+  const pageReceipts = pageNow === now ? allReceipts : allReceipts.filter(r => r.at <= pageNow);
+  const lvPage = pageNow === now ? lvLive : (lifeSnap?.lifeState ? lifeView(lifeSnap.lifeState, { fence, now: pageNow }) : null);
+  let res = timelinePage({
+    fence,
+    revision: pageRevision,
+    now: pageNow,
+    virtual: collectVirtualEvents(lvPage),
+    publicEvents: pvLive.events ?? [],
+    receipts: hydrateReceipts(pageReceipts, fence),
+    sourceUsable,
+    filter: normalizedKind,
+    cursor: activeCursor,
+    limit: boundedLimit,
+    moreBefore: false,
+  });
+  if (res.cursorInvalid) {
+    cursorInvalid = true;
+    pageNow = now;
+    res = timelinePage({
+      fence,
+      revision: pageRevision,
+      now: pageNow,
+      virtual: collectVirtualEvents(lvLive),
+      publicEvents: pvLive.events ?? [],
+      receipts: hydrateReceipts(allReceipts, fence),
+      sourceUsable,
+      filter: normalizedKind,
+      cursor: null,
+      limit: boundedLimit,
+      moreBefore: false,
+    });
+  }
+
+  const publicById = buildPublicLookup(lifeSnap?.publicState, pvLive.events);
+  const nextCursor = encodeTimelineCursor(res.nextCursor);
+  return {
+    version: OBSERVATION_VERSION,
+    personaId: companionId,
+    incarnation,
+    revision: unifiedRevision,
+    valid: (state.affectRevision ?? 0) > 0 || (state.growthRevision ?? 0) > 0 || Boolean(state.lastEventAt) || unifiedRevision > 0 || (res.items?.length ?? 0) > 0 ? 'valid' : 'not_recorded',
+    reasonCode: 'ok',
+    kind: normalizedKind,
+    items: (res.items ?? []).map(item => formatTimelineItem(item, companionId, lang, publicById)),
+    nextCursor,
+    hasMore: Boolean(res.hasMore && nextCursor),
+    cursorInvalid,
+    reset: cursorInvalid,
   };
 }
 

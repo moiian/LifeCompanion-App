@@ -12,7 +12,12 @@ export { MAIBOT_REPLY_TOOL_COPY } from './maibot/tool-copy.mjs';
 
 export function replyToolDescriptions(locale = 'zh') {
   const c = copy[language(locale)];
-  return { ...baseReplyToolDescriptions(locale), quoteReply: c.quoteDescription, appraisal: c.appraisalDescription };
+  return {
+    ...baseReplyToolDescriptions(locale),
+    quoteReply: c.quoteDescription,
+    appraisal: c.appraisalDescription,
+    publicExpression: c.publicExpressionDescription,
+  };
 }
 
 const cache = new Map();
@@ -68,6 +73,8 @@ const copy = {
     reminderTools: "仅在当前真实用户明确要求单次定时提醒或未来主动联系时调用 companion_reminder_set：sourceMessageId 必须为当前消息；delaySeconds 基于原消息时刻，或提供带时区 dueAtIso；topic 为事项；appointmentKind=reminder 提醒用户做事，contact 是你主动联系用户。仅当整条消息只有该预约时 appointmentOnly=true。工具原生登记后一次生成两段人格消息。confirmationCommitted=true 表示确认已发，不再重复；复合请求继续回答其他部分。失败不承诺成功。自然等待用 companion_wait，不用预约代替自主连续认知。取消/查看用 companion_reminder_cancel/list。",
     appraisalDescription: '可选，用于记录本轮真实交流引发的情绪评价线索（JSON 对象，不用于控制工具权限或编造事实）。可传 {"sourceIds":["真实消息id"],"addressedToPersona":true,"quotedOrFictional":false,"cues":{"praise":0..3,"warmth":0..3,"blameSelf":0..3,"unfairness":0..3,"loss":0..3,"worry":0..3,"bashful":0..3}} 或省略。引述他人、小说台词或不确定时保持 addressedToPersona=false 或省略。',
     appraisalGuidance: '情绪与关系状态：若本轮真实用户消息引发明确的情感波动，可在调用 companion_reply 时附带可选 appraisal 字段（仅引用真实用户消息 sourceIds；引述他人或虚构台词设为 quotedOrFictional=true，不确定或普通事务可省略）。不得因情绪拒绝已确认的提醒、工作或生活回执。',
+    publicExpressionDescription: '可选 JSON（仅在确实想发布、更新或撤回人格主页公开表达时填写；无需更新则省略，绝不影响正常回复）。格式：发布传 {"type":"signature|dynamic|focus","action":"publish","visibility":"persona-home","body":"公开文本","sourceIds":["真实用户消息id"],可选"kind":"conversation|schedule|care|learning|interest|reflection|work|other"(仅focus必填),可选"ttlMs":毫秒}；撤回传 {"type":"signature|dynamic|focus","action":"withdraw","visibility":"persona-home","targetId":"公开记录id"}。',
+    publicExpressionGuidance: '主页公开表达（可选）：仅当当前真实交流自然促使你更新人格主页的签名（signature）、动态（dynamic）或当前公开专注状态（focus），或需要撤回此前发布内容时，可在 companion_reply 或 companion_quiet 附带可选 publicExpression 字段；无必要时直接省略，不得包含隐私原文、虚构或未核实依据，也不得因此延迟或拒绝当前回应。',
     attachedEmoji: '本轮已启用附加表情逻辑：也可以从 companion_stickers 的候选中选择表情，通过 companion_reply 的 attach_emoji 随文字发送。',
     privateAttention: '在该聊天中的注意事项：\n通用注意事项：\n',
     protocol: 'companion_reply 的 msg_id 指向真实目标消息；reply_reference 是上下文关键信息与回复方向，不是回复正文。reply_style 可选“简短表达”“正常回复”“长回复”；expression_intent 可描述 focus、reply_act、scene、tone、prefer、avoid，供表达选择使用。只使用本轮实际提供的工具。',
@@ -120,6 +127,8 @@ const copy = {
     reminderTools: "For a current explicit single-shot reminder or requested future contact only, call companion_reminder_set with its real sourceMessageId, delaySeconds from send time or timezone-qualified dueAtIso, and topic. appointmentKind=reminder asks the user to act; contact means YOU initiate contact. Set appointmentOnly=true only when the entire input is the appointment. The tool arms natively and generates both messages. When confirmationCommitted=true, do not repeat the confirmation; answer other parts of compound requests. Never promise success on failure. Keep companion_wait for natural waiting, not scheduled requests. Cancel/list with companion_reminder_cancel/list.",
     appraisalDescription: 'Optional JSON object recording affective appraisal cues from the current real exchange (never alters tool authority or invents facts). Pass {"sourceIds":["real msg id"],"addressedToPersona":true,"quotedOrFictional":false,"cues":{"praise":0..3,"warmth":0..3,"blameSelf":0..3,"unfairness":0..3,"loss":0..3,"worry":0..3,"bashful":0..3}} or omit. Keep addressedToPersona=false or omit for quotes, fiction, or uncertainty.',
     appraisalGuidance: 'Affective & relationship state: when the current real user message evokes a clear emotional response, you may include the optional appraisal field on companion_reply (cite only real user sourceIds; set quotedOrFictional=true for quotes/fiction; omit when neutral or uncertain). Never let emotion impair confirmed reminders, tasks, or life receipts.',
+    publicExpressionDescription: 'Optional JSON object (only when intentionally publishing, updating, or withdrawing a persona-home public expression; omit otherwise and never delay normal replies). Publish: {"type":"signature|dynamic|focus","action":"publish","visibility":"persona-home","body":"public text","sourceIds":["real user msg id"], optional "kind":"conversation|schedule|care|learning|interest|reflection|work|other" (required for focus), optional "ttlMs":ms}; Withdraw: {"type":"signature|dynamic|focus","action":"withdraw","visibility":"persona-home","targetId":"public record id"}.',
+    publicExpressionGuidance: 'Persona-home public expression (optional): when a current real exchange naturally prompts updating your public signature, dynamic status, or public focus, or withdrawing an earlier item, you may pass optional publicExpression on companion_reply or companion_quiet; omit otherwise. Never include raw private details, fiction, or unverified claims, and never delay or block replies.',
     attachedEmoji: 'Attached-sticker logic is enabled for this turn. You may also choose a candidate from companion_stickers and send it with text through companion_reply’s attach_emoji parameter.',
     privateAttention: 'Points to note in this chat:\nGeneral guidance:\n',
     protocol: 'companion_reply uses msg_id for the real target message. reply_reference supplies essential context and reply direction, not the reply text. Optional reply_style values are “简短表达” (short), “正常回复” (normal), and “长回复” (long). expression_intent may describe focus, reply_act, scene, tone, prefer, and avoid for expression selection. Only use tools actually available in this turn.',
@@ -216,7 +225,9 @@ export function buildPlannerPrompt({ profile, locale = 'zh', kind = 'chat', opti
     if (can('companion_sticker_search') && can('companion_sticker_download') && can('companion_emoji')) prompt += '\n' + c.onlineStickers;
     if (can('companion_life_query') && can('companion_life_requirements')) prompt += '\n' + c.lifeTools;
     if (can('companion_reminder_set')) prompt += '\n' + c.reminderTools;
-    if (includeAppraisalGuidance && !lifeFeedback) prompt += '\n' + c.appraisalGuidance;
+    if (includeAppraisalGuidance && !lifeFeedback) {
+      prompt += '\n' + c.appraisalGuidance + '\n' + c.publicExpressionGuidance;
+    }
     if (options.useNewSendLogic && can('companion_stickers')) prompt += '\n' + c.attachedEmoji;
   } else prompt += '\n' + c.protocol + '\n' + c.workOwner;
   return [prompt, affectPrompt, buildAttentionDriftPrompt(locale, options.attentionDrift), p.settings?.allowProfanity === false ? c.profanity : '', responseLanguagePrompts[l]].filter(Boolean).join('\n\n');

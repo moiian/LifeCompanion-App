@@ -214,6 +214,17 @@ export const scheduledAppointmentMethods = {
           }
           this.reminders.markChatReconciled(item.reminderId,{generation:item.generation,chatCommittedAtUtc:clockRaw.now,
             noticeOutcome:item.noticeOutcome??(shouldNotify?'delivered':inQuiet?'quiet_suppressed':'none')});
+          if(!item.missed&&item.state!=='expired') {
+            try {
+              await this.recordSettledLifeReceipt?.(id,{
+                root:item.reminderId,
+                kind:'reminder',
+                receiptId:item.messageId,
+                at:clockRaw.now,
+                sourceIds:item.sourceMessageId?[item.sourceMessageId]:[],
+              });
+            } catch {}
+          }
           if(native)await this.syncNativeReminder('reconciled',{reminderId:item.reminderId,generation:item.generation},signal).catch(()=>{});
           if(shouldNotify)await this.deliverNotifications(id,{alertMessageId:item.messageId});
           this.contextTrace.emit('reminder',id,{reminderStage:item.missed?'expired':'reconciled',alarmMode:item.alarmMode,

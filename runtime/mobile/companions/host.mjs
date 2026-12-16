@@ -209,6 +209,14 @@ export function createCompanionHandler({ctx,runtime,store,assets=new URL('./asse
           limit:url.searchParams.get('limit')??10,
         }));
       }
+      if(path[1]==='affect' && path[2]==='timeline' && path.length===3 && req.method==='GET') {
+        if([...url.searchParams.keys()].some(key=>!['kind','cursor','limit'].includes(key)))fail('COMPANION_INVALID_INPUT');
+        return send(res,200,await runtime.getAffectTimeline(id,{
+          kind:url.searchParams.get('kind')??'all',
+          cursor:url.searchParams.get('cursor')??null,
+          limit:url.searchParams.get('limit')??10,
+        }));
+      }
       if(path[1]==='affect' && path[2]==='growth' && path.length===4 && req.method==='DELETE') {
         return send(res,200,await runtime.revertAffectGrowth(id,path[3]));
       }
@@ -234,8 +242,10 @@ export function createCompanionHandler({ctx,runtime,store,assets=new URL('./asse
         if(input.settings?.memoryEnabled===false) {
           await runtime.invalidate(id,[],{all:true});
         }
-        if(input.settings?.affectEnabled!==undefined||input.settings?.affectMode!==undefined) {
-          runtime.emit(id,'affect',{affectRevision:0});
+        const affectTouched=input.settings?.affectEnabled!==undefined||input.settings?.affectMode!==undefined;
+        const coreConfigChanged=input.personalityOverride!==undefined||input.behaviorStyleOverride!==undefined||input.replyStyleOverride!==undefined;
+        if(affectTouched||coreConfigChanged) {
+          await runtime.onAffectConfigChanged?.(id,updated,{coreConfigChanged});
         }
         runtime.emit(id,'profile');return send(res,200,{...localizedProfile(updated,resolveMobileLocale(ctx)),avatarUrl:updated.avatar});
       }

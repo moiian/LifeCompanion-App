@@ -819,6 +819,27 @@ export class CompanionStore {
       return [[message.id, { id: message.id, text: [...(message.text || message.transcript || '')].slice(0, 180).join(''), type: message.type }]];
     }));
   }
+  async filterUsableSourceIds(companionId, messageIds) {
+    this.#profile(companionId);
+    const unique = [...new Set((Array.isArray(messageIds) ? messageIds : []).filter(v => typeof v === 'string' && v.trim()))];
+    if (!unique.length) return new Set();
+    const stateRow = this.#db.prepare('SELECT data FROM companion_state WHERE companion_id=?').get(companionId);
+    const state = stateRow ? JSON.parse(stateRow.data) : {};
+    const forgotten = new Set(state.forgottenMessageIds ?? []);
+    const through = Number((state.forgottenThrough ?? 'seq:0').slice(4));
+    const usable = new Set();
+    for (let i = 0; i < unique.length; i += 200) {
+      const chunk = unique.slice(i, i + 200);
+      const rows = this.#db.prepare('SELECT seq,message_id,data FROM messages WHERE companion_id=? AND message_id IN (' + chunk.map(() => '?').join(',') + ')').all(companionId, ...chunk);
+      for (const row of rows) {
+        if (row.seq <= through || forgotten.has(row.message_id)) continue;
+        const msg = JSON.parse(row.data);
+        if (msg.contextExcluded || msg.role === 'system' || msg.type === 'task') continue;
+        usable.add(row.message_id);
+      }
+    }
+    return usable;
+  }
   async getMessageCursor(companionId,messageId) {
     this.#profile(companionId);id(messageId);
     const row=this.#db.prepare('SELECT seq FROM messages WHERE companion_id=? AND message_id=?').get(companionId,messageId);

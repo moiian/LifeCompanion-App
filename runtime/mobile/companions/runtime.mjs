@@ -7,9 +7,9 @@ import { parseExplicitAppointment } from './scheduled-persona.mjs';
 import { scheduledAppointmentMethods } from './scheduled-persona-runtime.mjs';
 import { lifeFeedbackInstruction, lifeFeedbackReplyRequirements } from '../life/feedback-prompts.mjs';
 import { CognitionScheduler } from './cognition-scheduler.mjs';
-import { CompanionAffectStore } from './affect-store.mjs';
+import { CompanionAffectStore, buildLifeFence } from './affect-store.mjs';
 import { narrowAppraisal, formatAffectPrompt, ALLOWED_TRAIT_KEYS, GROWTH_LIMITS } from './affect-engine.mjs';
-import { buildPersonaObservation, queryPersonaChanges } from './affect-observe.mjs';
+import { buildPersonaObservation, queryPersonaChanges, queryPersonaTimeline } from './affect-observe.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -864,7 +864,7 @@ export class CompanionRuntime {
         web_search:'searchDescription',web_fetch:'fetchDescription'};
       assembly.tools = assembly.tools.filter(tool=>availableTools.includes(tool.name)).map(tool=>({...tool,
         ...(descriptions[tool.name]?{description:dialoguePrompts[locale][descriptions[tool.name]]}:{}),
-        ...(['companion_reply','companion_emoji'].includes(tool.name)?{parameters:replyParameters(tool.parameters,locale)}:{})}));
+        ...(['companion_reply','companion_emoji','companion_quiet'].includes(tool.name)?{parameters:replyParameters(tool.parameters,locale)}:{})}));
       return assembly;
     },{prepend:true});
     this.plannerAdmission?.attach(agent,async({signal,maxContextTokens,hard})=>{
@@ -923,6 +923,7 @@ export class CompanionRuntime {
       expression_intent:{type:'object',additionalProperties:false,properties:{focus:{type:'string'},reply_act:{type:'string'},
         scene:{type:'string'},tone:{type:'string'},prefer:{type:'array',items:{type:'string'}},avoid:{type:'array',items:{type:'string'}}}},
       appraisal:{type:'json'},
+      publicExpression:{type:'json'},
       attach_pic:{type:'array',items:{type:'object',additionalProperties:false,properties:{msg_id:{type:'string',required:true},index:{type:'integer'}}}},
       ...(this.options.maibot?.useNewSendLogic?{attach_emoji:{type:'integer'}}:{}),
     },async(args,exec)=>{
@@ -932,7 +933,9 @@ export class CompanionRuntime {
       return result;
     });
     register('companion_wait','waitDescription',{seconds:{type:'number',required:true}},(args,exec)=>this.wait(owner,args,exec.signal));
-    register('companion_quiet','stopDescription',{},async(_args,exec)=>{
+    register('companion_quiet','stopDescription',{
+      publicExpression:{type:'json'},
+    },async(args,exec)=>{
       const state=this.state(owner.companionId);
       const lifeBatchId=owner.kind==='chat'?state.proactiveIntent?.lifeBatchId:null;
       if(lifeBatchId) {
@@ -942,7 +945,27 @@ export class CompanionRuntime {
       }
       state.quietSources??=new Set();
       for(const source of state.inFlightIds??[])state.quietSources.add(source);
-      state.phase='idle';state.turnAction='quiet';this.emit(owner.companionId,'status'); exec.concludeTurn(); return {quiet:true};
+      state.phase='idle';state.turnAction='quiet';this.emit(owner.companionId,'status'); exec.concludeTurn();
+      if(owner.kind==='chat'&&!lifeBatchId&&args?.publicExpression!==undefined) {
+        try {
+          const id=owner.companionId;
+          const profile=await this.store.getProfile(id);
+          const saved=await this.store.getState(id);
+          const tail=await this.store.listTailMessagesWithSeq(id,{limit:20}).catch(()=>({rows:[]}));
+          const allowed=[...new Set([...(state.inFlightIds??[]),...(tail.rows??[]).map(r=>r.message).filter(m=>m?.role==='user'&&!m.contextExcluded&&m.type!=='task').map(m=>m.id)])];
+          await this.checkpointLifeForTurn(id,{profile,savedState:saved});
+          await this.applyTurnPublicExpressions(id,{
+            proposals:args.publicExpression,
+            root:'quiet:'+owner.sessionId+':'+state.revision,
+            at:Date.now(),
+            expectedMemoryRevision:saved.memoryRevision??0,
+            expectedPersonaRevision:profile.personaRevision??1,
+            expectedConfigEpoch:this.affectStore?.getConfigEpoch?.(id)??0,
+            allowedSourceIds:allowed,
+          });
+        } catch {}
+      }
+      return {quiet:true};
     });
     register('companion_recall','recallDescription',{query:{type:'string',required:true}},async(args,exec)=>{
       const profile = await this.store.getProfile(owner.companionId);
@@ -1298,14 +1321,17 @@ export class CompanionRuntime {
     // D1-D4 causal appraisal: runs BEFORE selectExpressions and buildReplyerRequest,
     // soft-validates optional args.appraisal, and never fails the reply on abstain/error.
     const {enabled:affectEnabled,mode:affectMode}=this.affectConfig(profile);
+    const allowedSources=owner.kind==='chat'?new Set([
+      ...(state.inFlightIds??[]),
+      ...(replyTo&&target?.role==='user'&&!target.contextExcluded&&target.type!=='task'?[replyTo]:[]),
+      ...context.messages.filter(m=>m.role==='user'&&!m.contextExcluded&&m.type!=='task').map(m=>m.id),
+      ...(context.explicitTargets??[]).filter(m=>m.role==='user'&&!m.contextExcluded&&m.type!=='task').map(m=>m.id),
+    ]):new Set();
+    const savedStateForTurn=owner.kind==='chat'&&this.affectStore?await this.store.getState(id).catch(()=>({})):null;
+    const configEpochForTurn=owner.kind==='chat'&&this.affectStore?(this.affectStore.getConfigEpoch?.(id)??0):0;
     if(owner.kind==='chat'&&affectEnabled&&this.affectStore&&args.appraisal!==undefined&&!state.proactiveIntent?.lifeBatchId) {
       try {
-        const savedState=await this.store.getState(id);
-        const allowedSources=new Set([
-          ...(state.inFlightIds??[]),
-          ...context.messages.filter(m=>m.role==='user'&&!m.contextExcluded&&m.type!=='task').map(m=>m.id),
-          ...(context.explicitTargets??[]).filter(m=>m.role==='user'&&!m.contextExcluded&&m.type!=='task').map(m=>m.id),
-        ]);
+        const savedState=savedStateForTurn??await this.store.getState(id);
         const narrowed=narrowAppraisal(args.appraisal,{allowedSources,mode:affectMode});
         if(narrowed.status==='validated') {
           const stableRoot=narrowed.sourceIds[0]||(allowedSources.has(replyTo)?replyTo:(state.inFlightIds??[]).find(sid=>allowedSources.has(sid)));
@@ -1422,7 +1448,16 @@ export class CompanionRuntime {
     }
     const draft=await prepareReply({store:this.store,companionId:id,sourceMessageIds:state.inFlightIds??[],parts,proactive:state.proactiveIntent});
     if(state.replyAbort===abort)state.replyAbort=null;
-    const delivered=await this.publish(id,draft,signal,{onCommitted:()=>{
+    const publicMeta={
+      publicExpression:args.publicExpression,
+      allowedSourceIds:[...allowedSources],
+      expectedMemoryRevision:savedStateForTurn?.memoryRevision??0,
+      expectedPersonaRevision:profile?.personaRevision??1,
+      expectedConfigEpoch:configEpochForTurn,
+      mood:context.affect?.mood?.valence,
+      arousal:context.affect?.mood?.arousal,
+    };
+    const delivered=await this.publish(id,draft,signal,{publicMeta,onCommitted:()=>{
       state.delivered++;state.turnAction='reply';state.replyAbort=null;state.phase=state.pending.length?'thinking':'idle';delete state.error;this.emit(id,'status');
     }}),ids=delivered.messageIds;
     if(delivered.suppressed){state.phase='idle';this.emit(id,'status');return {delivered:false,reason:delivered.reason??'proactive_no_longer_appropriate'};}
@@ -1610,7 +1645,7 @@ export class CompanionRuntime {
     const jitter=Math.round((max-min)*0.25*Math.max(0,Math.min(1,Number(random())||0)));
     return Math.max(min,Math.min(max,min+Math.round(lengthFactor*0.75)+jitter));
   }
-  async publish(id,draft,signal,{alert=true,onCommitted}={}) {
+  async publish(id,draft,signal,{alert=true,onCommitted,publicMeta=null}={}) {
     const finish=this.beginChat(id);
     const state=this.state(id);
     const publishAbort=new AbortController();
@@ -1667,11 +1702,57 @@ export class CompanionRuntime {
           for(const source of draft.sourceMessageIds)state.receipt.sources.add(source);
         }
       }
+      const capturedCompletions=draft.proactive?.lifeBatchId&&state.proactiveIntent?.lifeBatchId===draft.proactive.lifeBatchId
+        ?state.proactiveIntent?.completions
+        :null;
       if(draft.proactive?.lifeBatchId&&result.messageIds?.length)try{this.lifeCheckIn?.recordDelivery(id,draft.proactive.lifeBatchId,result.messageIds);}catch{this.ctx.logger.warn('LIFE_DELIVERY_RECEIPT_FAILED');}
       if(draft.proactive)state.proactiveIntent=null;
       // A slow notification bridge must not prolong the visible typing state
       // after the chat message itself has already been committed.
       await onCommitted?.(result);
+      if(result.newMessageIds?.length&&this.affectStore) {
+        try {
+          const settledAt=Date.now();
+          await this.checkpointLifeForTurn(id,{now:settledAt,mood:publicMeta?.mood,arousal:publicMeta?.arousal});
+          if(draft.proactive?.lifeBatchId) {
+            const lifeSnapshot=this.lifeCheckIn?.store?.read?.();
+            const isSample=lifeSnapshot?.plan?.sample===true||capturedCompletions?.some?.(c=>c?.sample===true);
+            if(!isSample) {
+              const batch=lifeSnapshot?.batches?.find?.(b=>b.id===draft.proactive.lifeBatchId);
+              const isReward=Boolean(capturedCompletions?.some?.(c=>c?.kind==='reward_redeemed')
+                ||batch?.event_ids?.some?.(e=>String(e).includes('reward')));
+              await this.recordSettledLifeReceipt(id,{
+                root:draft.proactive.lifeBatchId,
+                kind:isReward?'reward':'checkin',
+                receiptId:result.newMessageIds[0],
+                at:settledAt,
+                sourceIds:[],
+              });
+            }
+          } else {
+            await this.recordSettledLifeReceipt(id,{
+              root:draft.sourceMessageIds?.[0]||draft.id,
+              kind:'chat',
+              receiptId:result.newMessageIds[0],
+              at:settledAt,
+              sourceIds:draft.sourceMessageIds??[],
+            });
+            if(publicMeta?.publicExpression!==undefined) {
+              await this.applyTurnPublicExpressions(id,{
+                proposals:publicMeta.publicExpression,
+                root:draft.id,
+                at:settledAt,
+                expectedMemoryRevision:publicMeta.expectedMemoryRevision,
+                expectedPersonaRevision:publicMeta.expectedPersonaRevision,
+                expectedConfigEpoch:publicMeta.expectedConfigEpoch,
+                allowedSourceIds:publicMeta.allowedSourceIds??[],
+              });
+            }
+          }
+        } catch(error) {
+          this.ctx.logger.warn('COMPANION_LIFE_SETTLE_FAILED: '+(error?.code||error?.name||'unknown'));
+        }
+      }
       return {...result,notification:await this.deliverNotifications(id,{alertMessageId:alert?result.newMessageIds?.[0]:undefined})};
     }
     finally {
@@ -1793,6 +1874,17 @@ export class CompanionRuntime {
           contextSourceIds:[...new Set([...(taskMessage.contextSourceIds??[]),...(sources.contextSourceIds??[])])]}); this.emit(id);
         state.workResults?.delete(owner.sessionId);
         state.workTasks.delete(owner.taskId);
+        if(!cancelled&&completed) {
+          const settledAt=Date.now();
+          await this.checkpointLifeForTurn(id,{now:settledAt}).catch(()=>{});
+          await this.recordSettledLifeReceipt(id,{
+            root:owner.taskId,
+            kind:'work',
+            receiptId:owner.sessionId,
+            at:settledAt,
+            sourceIds:[],
+          }).catch(()=>{});
+        }
         if(!cancelled)await this.enqueue(id,updated);
       }
       state.workTasks.delete(owner.taskId);state.workResults?.delete(owner.sessionId);this.activityChanged();
@@ -1980,6 +2072,16 @@ export class CompanionRuntime {
           this.learningPending.delete(id);
         }
         if(result?.discarded)finish='stale';
+        if(!this.closed&&!controller.signal.aborted&&!result?.discarded&&(result?.learned||result?.compacted)) {
+          const rootId='learn:'+(result.processedThrough??result.factsThrough??result.summaryThrough??startedAt);
+          await this.recordSettledLifeReceipt(id,{
+            root:rootId,
+            kind:'learning',
+            receiptId:'learn:'+startedAt,
+            at:Date.now(),
+            sourceIds:[],
+          }).catch(()=>{});
+        }
         if(!this.closed&&!controller.signal.aborted&&profile?.model) {
           await this.maybeRunAffectGrowthReview(id,profile,signal).catch(error=>{
             if(!this.closed&&error?.name!=='AbortError'&&error?.code!=='COMPANION_CANCELLED') {
@@ -2009,43 +2111,102 @@ export class CompanionRuntime {
   }
   async maybeRunAffectGrowthReview(id,profile,signal) {
     const {enabled}=this.affectConfig(profile);
-    if(!enabled||!this.affectStore||!profile?.model||this.closed||signal?.aborted)return {skipped:true};
+    if(!enabled||!this.affectStore||!profile?.model||this.closed||signal?.aborted||this.memoryManagement.has(id))return {skipped:true};
+    const space=await this.memorySpaces?.current?.(id).catch(()=>null);
+    if(space?.cloudRestore||['purging','purged'].includes(space?.state))return {skipped:true,reason:'fenced'};
     const saved=await this.store.getState(id);
-    const read=this.affectStore.readState(id,{now:Date.now(),profile,memoryRevision:saved.memoryRevision??0,personaRevision:profile.personaRevision??1});
+    const expectedMemoryRevision=saved.memoryRevision??0;
+    const expectedPersonaRevision=profile.personaRevision??1;
+    const expectedConfigEpoch=this.affectStore.getConfigEpoch?.(id)??0;
+    const read=this.affectStore.readState(id,{now:Date.now(),profile,memoryRevision:expectedMemoryRevision,personaRevision:expectedPersonaRevision});
     if(read.dirty)return {skipped:true,reason:'dirty'};
-    // Only invoke background growth review when >=3 unused distinct active affect roots span >=24h (0 LLM calls otherwise).
+    const expectedGrowthRevision=read.state.growthRevision??0;
+    const journal=this.affectStore.journalAdapter?.();
+    const cooldownMs=this.options.growthCooldownMs??6*3600_000;
+    const lastCooldown=journal?.get?.(id,'affect_growth_cooldown','last',expectedMemoryRevision);
+    if(lastCooldown&&Number.isFinite(lastCooldown.at)&&(Date.now()-lastCooldown.at)<cooldownMs) {
+      return {skipped:true,reason:'cooldown'};
+    }
+    // Only invoke background growth review when >=3 verified unused active affect roots with semantic excerpts span >=24h.
     const portable=this.affectStore.exportPortable(id);
     if(!portable||portable.events.length<GROWTH_LIMITS.minDistinctRoots)return {skipped:true,reason:'insufficient_evidence'};
+    const forgotten=new Set(saved.forgottenMessageIds??[]);
     const usedRoots=new Set((portable.growthChanges??[]).flatMap(g=>g.sourceRoots??[]));
-    const fresh=portable.events.filter(ev=>ev.stableRoot&&!usedRoots.has(ev.stableRoot));
+    const fresh=portable.events.filter(ev=>ev.stableRoot&&!usedRoots.has(ev.stableRoot)&&!forgotten.has(ev.stableRoot));
     const byRoot=new Map();
     for(const ev of fresh)if(!byRoot.has(ev.stableRoot))byRoot.set(ev.stableRoot,ev);
     const roots=[...byRoot.values()].sort((a,b)=>a.observedAt-b.observedAt);
     if(roots.length<GROWTH_LIMITS.minDistinctRoots)return {skipped:true,reason:'insufficient_fresh_roots'};
     if(roots.at(-1).observedAt-roots[0].observedAt<GROWTH_LIMITS.minSpanMs)return {skipped:true,reason:'span_too_short'};
+
     const recentRoots=roots.slice(-12);
+    const tail=await this.store.listTailMessagesWithSeq(id,{limit:80}).catch(()=>({rows:[]}));
+    const replyByTarget=new Map();
+    for(const row of tail.rows??[]) {
+      const m=row?.message;
+      if(m?.role==='assistant'&&m.replyTo&&!m.contextExcluded&&m.type!=='task'&&!forgotten.has(m.id))replyByTarget.set(m.replyTo,m);
+    }
+    const cleanExcerpt=text=>String(text??'').replace(/[\u0000-\u001f\u007f]/gu,' ').trim().slice(0,160);
+    const evidenceItems=[];
+    for(const ev of recentRoots) {
+      const userMsg=await this.store.getMessage(id,ev.stableRoot).catch(()=>null);
+      if(!userMsg||userMsg.contextExcluded||userMsg.role==='system'||userMsg.type==='task')continue;
+      const userExcerpt=cleanExcerpt(userMsg.text||userMsg.transcript||'');
+      const assistantMsg=replyByTarget.get(ev.stableRoot);
+      const assistantExcerpt=assistantMsg?cleanExcerpt(assistantMsg.text||''):'';
+      evidenceItems.push({
+        root:ev.stableRoot,
+        at:ev.observedAt,
+        kind:ev.kind,
+        cues:ev.proposal?.cues??{},
+        stance:ev.proposal?.stance??null,
+        relationDelta:ev.proposal?.relationDelta??null,
+        userExcerpt,
+        ...(assistantExcerpt?{assistantExcerpt}:{}),
+      });
+    }
+    if(evidenceItems.length<GROWTH_LIMITS.minDistinctRoots)return {skipped:true,reason:'insufficient_verified_evidence'};
+    if(evidenceItems.at(-1).at-evidenceItems[0].at<GROWTH_LIMITS.minSpanMs)return {skipped:true,reason:'verified_span_too_short'};
+
     const locale=this.locale();
     const system=locale==='en'
       ?`Review repeated real interaction patterns and propose at most 1-2 cautious long-term habit shifts. Allowed traitKey values: ${[...ALLOWED_TRAIT_KEYS].join(', ')}. Output JSON only: {"changes":[{"traitKey":"...","targetValue":number(-0.6..0.6),"confidence":number(0..1),"sourceRoots":["..."],"earliestAt":ms,"latestAt":ms,"shortLabel":"short label"}]}. Return {"changes":[]} if evidence is weak.`
       :`根据跨日重复的真实互动模式，最多提出 1-2 项谨慎的长期表达习惯微调。允许的 traitKey：${[...ALLOWED_TRAIT_KEYS].join('、')}。仅输出 JSON：{"changes":[{"traitKey":"...","targetValue":数值(-0.6..0.6),"confidence":数值(0..1),"sourceRoots":["..."],"earliestAt":毫秒,"latestAt":毫秒,"shortLabel":"简短说明"}]}。证据不足时返回 {"changes":[]}。`;
     const input={
       currentTraits:read.state.traits??{},
-      evidenceRoots:recentRoots.map(ev=>({root:ev.stableRoot,at:ev.observedAt,kind:ev.kind})),
+      evidence:evidenceItems,
     };
     const raw=await this.generate(profile,system,input,{signal,kind:'affect-growth',learningScope:'affect_growth',learningMaxTokens:512});
     signal?.throwIfAborted();
+    journal?.save?.(id,'affect_growth_cooldown','last',expectedMemoryRevision,{at:Date.now()});
+
+    if(this.closed||this.memoryManagement.has(id))return {skipped:true,reason:'fenced'};
+    const spaceNow=await this.memorySpaces?.current?.(id).catch(()=>null);
+    if(spaceNow?.cloudRestore||['purging','purged'].includes(spaceNow?.state))return {skipped:true,reason:'fenced'};
+    const savedNow=await this.store.getState(id);
+    const profileNow=await this.store.getProfile(id).catch(()=>null);
+    const configEpochNow=this.affectStore.getConfigEpoch?.(id)??0;
+    if(
+      (savedNow?.memoryRevision??0)!==expectedMemoryRevision
+      ||(profileNow?.personaRevision??1)!==expectedPersonaRevision
+      ||configEpochNow!==expectedConfigEpoch
+    ) {
+      return {skipped:true,reason:'stale_fence'};
+    }
+
     let parsed;
     try {parsed=JSON.parse(String(raw).trim().replace(/^```(?:json)?\s*/iu,'').replace(/\s*```$/u,''));}
     catch {return {skipped:true,reason:'invalid_json'};}
     if(!Array.isArray(parsed?.changes)||!parsed.changes.length)return {skipped:true,reason:'no_changes'};
-    const reviewId=`growth-rev:${read.state.growthRevision??0}:${recentRoots.at(-1).stableRoot}`;
+    const reviewId=`growth-rev:${expectedGrowthRevision}:${evidenceItems.at(-1).root}`;
     const applied=this.affectStore.applyGrowthReview(id,{
       reviewId,
       changes:parsed.changes,
-      expectedGrowthRevision:read.state.growthRevision??0,
-      expectedMemoryRevision:saved.memoryRevision??0,
-      expectedPersonaRevision:profile.personaRevision??1,
-      profile,
+      expectedGrowthRevision,
+      expectedMemoryRevision,
+      expectedPersonaRevision,
+      expectedConfigEpoch,
+      profile:profileNow,
       now:Date.now(),
     });
     if(applied.status==='applied')this.emit(id,'affect',{affectRevision:applied.state.affectRevision,growthRevision:applied.state.growthRevision});
@@ -2331,15 +2492,34 @@ export class CompanionRuntime {
       forgottenMessageIds:[...new Set([...(current.forgottenMessageIds??[]),...(preserveMemorySources?[]:sourceIds)])]}));
     if(this.affectStore) {
       const profile=await this.store.getProfile(id).catch(()=>null);
+      const space=await this.memorySpaces?.current?.(id).catch(()=>null);
+      const lifeSnap=this.affectStore.readPersonaLife?.(id);
+      const lifeReceipts=this.affectStore.listLifeReceipts?.(id,{limit:512})??[];
+      const lifeIds=[];
+      if(lifeSnap?.publicState) {
+        const ps=lifeSnap.publicState;
+        if(Array.isArray(ps.signature?.sourceIds))lifeIds.push(...ps.signature.sourceIds);
+        if(Array.isArray(ps.focus?.sourceIds))lifeIds.push(...ps.focus.sourceIds);
+        for(const d of ps.dynamics??[])if(Array.isArray(d?.sourceIds))lifeIds.push(...d.sourceIds);
+        for(const h of ps.history??[])if(Array.isArray(h?.sourceIds))lifeIds.push(...h.sourceIds);
+      }
+      for(const r of lifeReceipts)if(Array.isArray(r?.sourceIds))lifeIds.push(...r.sourceIds);
+      const sourceUsable=await this.buildSourceUsable(id,state,[...affected,...lifeIds]).catch(()=>()=>false);
+      const affectedSet=new Set(affected);
       try {
         const inv=this.affectStore.invalidateSources(id,affected,{
           all,
           memoryRevision:state.memoryRevision??0,
           personaRevision:profile?.personaRevision??1,
+          memorySpaceId:space?.memorySpaceId??'local',
+          configEpoch:this.affectStore.getConfigEpoch?.(id)??0,
+          affectEnabled:profile?.settings?.affectEnabled!==false,
+          sourceUsable:sid=>!affectedSet.has(sid)&&sourceUsable(sid),
           profile,
           now:Date.now(),
         });
         if(inv?.invalidated||all)this.emit(id,'affect',{affectRevision:inv?.state?.affectRevision??0});
+        if(inv?.invalidatedReceipts>0||inv?.invalidatedPublic||all)this.emit(id,'persona-life',{invalidated:true});
       } catch(error) {
         this.ctx.logger.warn('COMPANION_AFFECT_INVALIDATE_FAILED: '+(error?.code||error?.name||'unknown'));
       }
@@ -2441,6 +2621,22 @@ export class CompanionRuntime {
       now:effectiveNow,
     });
   }
+  // Strictly read-only paginated V3.1 life/activity timeline feed (0 DB writes, 0 LLM calls).
+  async getAffectTimeline(id,{kind='all',cursor=null,limit=10,now}={}) {
+    const clock=this.options.getClock?await this.options.getClock(this.lifetime.signal).catch(()=>null):null;
+    const effectiveNow=Number.isFinite(now)?now:(Number.isFinite(clock?.now)?clock.now:Date.now());
+    return queryPersonaTimeline({
+      runtime:this,
+      store:this.store,
+      affectStore:this.affectStore,
+      companionId:id,
+      kind,
+      cursor,
+      limit,
+      locale:this.locale(),
+      now:effectiveNow,
+    });
+  }
   async revertAffectGrowth(id,changeId) {
     if(!this.affectStore)fail('COMPANION_NOT_FOUND');
     const profile=await this.store.getProfile(id);
@@ -2453,6 +2649,168 @@ export class CompanionRuntime {
     });
     if(result.reverted)this.emit(id,'affect',{affectRevision:result.state?.affectRevision??0,growthRevision:result.state?.growthRevision??0});
     return {reverted:Boolean(result.reverted),growthRevision:result.state?.growthRevision??0};
+  }
+  async lifeContext(id,{profile,savedState}={}) {
+    const prof=profile??await this.store.getProfile(id).catch(()=>null);
+    const saved=savedState??await this.store.getState(id).catch(()=>({}));
+    const space=await this.memorySpaces?.current?.(id).catch(()=>null);
+    const {enabled:affectEnabled}=this.affectConfig(prof);
+    const configEpoch=this.affectStore?.getConfigEpoch?.(id)??0;
+    const fence=buildLifeFence({
+      companionId:id,
+      memorySpaceId:space?.memorySpaceId??null,
+      personaRevision:prof?.personaRevision??1,
+      memoryRevision:saved?.memoryRevision??0,
+      configEpoch,
+      affectEnabled,
+    });
+    const clock=this.options.getClock
+      ?await this.options.getClock(this.lifetime.signal).catch(()=>null)
+      :await this.clock?.(this.lifetime.signal).catch(()=>null);
+    const zone=typeof clock?.timeZone==='string'&&clock.timeZone.trim()
+      ?clock.timeZone.trim()
+      :(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
+    return {profile:prof,savedState:saved,space,affectEnabled,configEpoch,fence,zone};
+  }
+  async buildSourceUsable(id,savedState,candidateIds=[]) {
+    const forgotten=new Set(savedState?.forgottenMessageIds??[]);
+    const filtered=[...new Set((candidateIds??[]).filter(v=>typeof v==='string'&&v&&!forgotten.has(v)))];
+    if(!filtered.length)return v=>!forgotten.has(v);
+    const usable=await this.store.filterUsableSourceIds(id,filtered).catch(()=>null);
+    if(usable instanceof Set)return v=>!forgotten.has(v)&&usable.has(v);
+    return v=>!forgotten.has(v);
+  }
+  async checkpointLifeForTurn(id,{now=Date.now(),profile,savedState,mood,arousal,coreConfigChanged=false}={}) {
+    if(!this.affectStore||this.closed||this.memoryManagement.has(id))return null;
+    try {
+      const ctxInfo=await this.lifeContext(id,{profile,savedState});
+      if(!ctxInfo.profile||ctxInfo.space?.cloudRestore||['purging','purged'].includes(ctxInfo.space?.state))return null;
+      let moodValence=mood;
+      let moodArousal=arousal;
+      if(moodValence===undefined||moodArousal===undefined) {
+        const read=this.affectStore.readState(id,{
+          now,
+          profile:ctxInfo.profile,
+          memoryRevision:ctxInfo.savedState?.memoryRevision??0,
+          personaRevision:ctxInfo.profile?.personaRevision??1,
+        });
+        moodValence=moodValence??read?.state?.mood?.valence??0;
+        moodArousal=moodArousal??read?.state?.mood?.arousal??0.25;
+      }
+      const res=this.affectStore.checkpointPersonaLife(id,{
+        fence:ctxInfo.fence,
+        now,
+        zone:ctxInfo.zone,
+        profile:ctxInfo.profile,
+        mood:moodValence,
+        arousal:moodArousal,
+        enabled:ctxInfo.affectEnabled,
+        paused:false,
+        coreConfigChanged,
+      });
+      if(res?.changed)this.emit(id,'persona-life',{lifeRevision:res.lifeRevision});
+      return res;
+    } catch(error) {
+      this.ctx.logger.warn('COMPANION_LIFE_CHECKPOINT_FAILED: '+(error?.code||error?.name||'unknown'));
+      return null;
+    }
+  }
+  async recordSettledLifeReceipt(id,{root,kind,receiptId,at=Date.now(),sourceIds=[],test=false}={}) {
+    if(!this.affectStore||this.closed||test===true||this.memoryManagement.has(id))return {recorded:false};
+    try {
+      const ctxInfo=await this.lifeContext(id);
+      if(!ctxInfo.profile||!ctxInfo.affectEnabled||ctxInfo.space?.cloudRestore||['purging','purged'].includes(ctxInfo.space?.state)) {
+        return {recorded:false};
+      }
+      const phase=kind==='chat'?'visible':'completed';
+      const cleanSources=[...new Set((sourceIds??[]).filter(v=>typeof v==='string'&&v.trim()))].slice(0,12);
+      const sourceUsable=await this.buildSourceUsable(id,ctxInfo.savedState,cleanSources);
+      const res=this.affectStore.recordLifeReceipt(id,{
+        fence:ctxInfo.fence,
+        root,
+        phase,
+        receiptId,
+        kind,
+        at,
+        status:phase,
+        sourceIds:cleanSources,
+        committed:true,
+        authorized:true,
+        test:false,
+        replayed:false,
+      },{
+        fence:ctxInfo.fence,
+        now:Math.max(at,Date.now()),
+        sourceUsable,
+      });
+      if(res?.recorded)this.emit(id,'persona-life',{kind,root});
+      return res;
+    } catch(error) {
+      this.ctx.logger.warn('COMPANION_LIFE_RECEIPT_FAILED: '+(error?.code||error?.name||'unknown'));
+      return {recorded:false};
+    }
+  }
+  async applyTurnPublicExpressions(id,{proposals,root,at=Date.now(),expectedMemoryRevision,expectedPersonaRevision,expectedConfigEpoch,allowedSourceIds=[]}={}) {
+    if(!this.affectStore||this.closed||this.memoryManagement.has(id)||proposals===undefined||proposals===null)return null;
+    try {
+      const ctxInfo=await this.lifeContext(id);
+      if(!ctxInfo.profile||!ctxInfo.affectEnabled||ctxInfo.space?.cloudRestore||['purging','purged'].includes(ctxInfo.space?.state))return null;
+      const currentMem=ctxInfo.savedState?.memoryRevision??0;
+      const currentPersona=ctxInfo.profile?.personaRevision??1;
+      if(expectedMemoryRevision!==undefined&&expectedMemoryRevision!==currentMem)return {appliedCount:0,results:[{applied:false,reason:'stale'}]};
+      if(expectedPersonaRevision!==undefined&&expectedPersonaRevision!==currentPersona)return {appliedCount:0,results:[{applied:false,reason:'stale'}]};
+      if(expectedConfigEpoch!==undefined&&expectedConfigEpoch!==ctxInfo.configEpoch)return {appliedCount:0,results:[{applied:false,reason:'stale'}]};
+
+      const list=Array.isArray(proposals)?proposals.slice(0,2):[proposals];
+      const allowedSet=new Set((allowedSourceIds??[]).filter(v=>typeof v==='string'&&v.trim()));
+      const cited=list.flatMap(item=>Array.isArray(item?.sourceIds)?item.sourceIds:[]).filter(sid=>allowedSet.has(sid));
+      const cleanAllowed=[...new Set([...cited,...allowedSet])].slice(0,12);
+      const lifeSnap=this.affectStore.readPersonaLife?.(id);
+      const existingPubIds=[];
+      if(lifeSnap?.publicState) {
+        const ps=lifeSnap.publicState;
+        if(Array.isArray(ps.signature?.sourceIds))existingPubIds.push(...ps.signature.sourceIds);
+        if(Array.isArray(ps.focus?.sourceIds))existingPubIds.push(...ps.focus.sourceIds);
+        for(const d of ps.dynamics??[])if(Array.isArray(d?.sourceIds))existingPubIds.push(...d.sourceIds);
+      }
+      const sourceUsable=await this.buildSourceUsable(id,ctxInfo.savedState,[...cleanAllowed,...existingPubIds]);
+      const res=this.affectStore.applyPublicExpressions(id,{
+        proposals:list,
+        fence:ctxInfo.fence,
+        root,
+        at,
+        expectedMemoryRevision:expectedMemoryRevision??currentMem,
+        expectedPersonaRevision:expectedPersonaRevision??currentPersona,
+        expectedConfigEpoch:expectedConfigEpoch??ctxInfo.configEpoch,
+        allowedSourceIds:cleanAllowed,
+        sourceUsable,
+      });
+      if(res?.appliedCount>0)this.emit(id,'persona-life',{publicRevision:res.revision});
+      return res;
+    } catch(error) {
+      this.ctx.logger.warn('COMPANION_PUBLIC_EXPRESSION_FAILED: '+(error?.code||error?.name||'unknown'));
+      return null;
+    }
+  }
+  async onAffectConfigChanged(id,updated,{coreConfigChanged=false}={}) {
+    if(!this.affectStore||this.closed||this.memoryManagement.has(id)) {
+      this.emit(id,'affect',{affectRevision:0});
+      return null;
+    }
+    const now=Date.now();
+    const saved=await this.store.getState(id).catch(()=>({}));
+    try {
+      this.affectStore.bumpConfigEpoch?.(id,{
+        memoryRevision:saved?.memoryRevision??0,
+        personaRevision:updated?.personaRevision??1,
+        profile:updated,
+        now,
+      });
+    } catch {}
+    await this.checkpointLifeForTurn(id,{now,profile:updated,savedState:saved,coreConfigChanged});
+    this.emit(id,'affect',{affectRevision:0});
+    this.emit(id,'persona-life',{configChanged:true});
+    return {updated:true};
   }
   async listMemorySpaces() {
     for(const profile of await this.store.profiles()) {

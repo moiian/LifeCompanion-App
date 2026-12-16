@@ -526,6 +526,7 @@ export function validateGrowthProposal(proposal, { existingUsedRoots = new Set()
     const stepDelta = clamp(desired - prev, -GROWTH_LIMITS.step, GROWTH_LIMITS.step);
     if (Math.abs(stepDelta) < 0.01) continue;
     const nextValue = round4(clamp(prev + stepDelta, -GROWTH_LIMITS.absCap, GROWTH_LIMITS.absCap));
+    const latestEvidenceAt = freshTimes.at(-1);
     validated.push({
       traitKey: item.traitKey,
       previousValue: round4(prev),
@@ -534,6 +535,7 @@ export function validateGrowthProposal(proposal, { existingUsedRoots = new Set()
       sourceRoots: freshRoots.slice(0, 12),
       shortLabel: typeof item.shortLabel === 'string' && item.shortLabel.trim() ? item.shortLabel.trim().slice(0, 64) : item.traitKey,
       createdAt: now,
+      effectiveAt: Math.max(now, latestEvidenceAt),
     });
   }
   if (!validated.length) return { valid: false, reason: 'no_qualified_changes' };
@@ -556,25 +558,44 @@ export function replayGrowthTraits(activeGrowthChanges = []) {
 
 /**
  * Full counterfactual replay from baseline over ordered active events and
- * active growth changes. Re-evaluates saturation, 24h caps, and cooldowns from
- * original proposals (fixes Become Human appliedDelta summation bug X2/X5).
+ * active growth changes. Applies each growth change chronologically at its
+ * effectiveAt/createdAt so later growth never retroactively alters earlier
+ * emotional reactions, while re-evaluating saturation, caps, and cooldowns.
  */
 export function replayAffectEvents(baselineState, orderedEvents = [], activeGrowthChanges = []) {
+  const sortedGrowth = (activeGrowthChanges ?? [])
+    .filter(g => g && g.status === 'active' && ALLOWED_TRAIT_KEYS.has(g.traitKey))
+    .slice()
+    .sort((a, b) => {
+      const ta = Number(a.effectiveAt ?? a.createdAt ?? 0);
+      const tb = Number(b.effectiveAt ?? b.createdAt ?? 0);
+      if (ta !== tb) return ta - tb;
+      const ida = String(a.changeId ?? '');
+      const idb = String(b.changeId ?? '');
+      return ida < idb ? -1 : ida > idb ? 1 : 0;
+    });
+
   let state = {
     ...structuredClone(baselineState),
     emotions: emptyEmotions(),
     mood: { valence: baselineState.baseline.moodValence, arousal: baselineState.baseline.moodArousal },
     relation: { ...RELATION_DEFAULTS },
-    traits: replayGrowthTraits(activeGrowthChanges),
+    traits: {},
     recentChanges: [],
     lastPublicIntention: null,
     lastEventAt: null,
     asOf: orderedEvents[0]?.observedAt ?? baselineState.asOf ?? Date.now(),
     dirty: false,
   };
+  let gIdx = 0;
+  const appliedGrowth = [];
   const appliedHistory = [];
   for (const ev of orderedEvents) {
     if (ev.status !== 'active') continue;
+    while (gIdx < sortedGrowth.length && Number(sortedGrowth[gIdx].effectiveAt ?? sortedGrowth[gIdx].createdAt ?? 0) <= ev.observedAt) {
+      appliedGrowth.push(sortedGrowth[gIdx++]);
+      state.traits = replayGrowthTraits(appliedGrowth);
+    }
     const { state: next, audit } = foldAffectEvent(state, ev, { priorEvents: appliedHistory });
     state = next;
     appliedHistory.push({
@@ -584,7 +605,7 @@ export function replayAffectEvents(baselineState, orderedEvents = [], activeGrow
       appliedRelationDelta: audit.appliedRelationDelta,
     });
   }
-  state.traits = replayGrowthTraits(activeGrowthChanges);
+  state.traits = replayGrowthTraits(sortedGrowth);
   return state;
 }
 
