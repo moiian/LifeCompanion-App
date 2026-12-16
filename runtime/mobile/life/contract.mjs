@@ -130,24 +130,44 @@ export function setSettings(state,input) {
     &&(!next.enabled||!next.companion_ids.includes(b.companion_id)))b.status='suppressed';
   state.settings=next;
 }
-function batchAdd(state,event,epoch,batchId) {
+function batchAdd(state,key,sample,epoch,batchId) {
   const settings=normalizeSettings(state.settings);
-  if(!settings.enabled)return;
+  if(sample!==false||!settings.enabled)return;
   for(const [index,target] of settings.companion_ids.entries()){
     let b=state.batches.find(x=>x.status==='pending'&&x.companion_id===target&&x.expires>epoch&&x.event_ids.length<64);
     if(!b){b={id:batchId+':'+index,companion_id:target,status:'pending',first:epoch,due:epoch,expires:epoch+EXPIRY_MS,event_ids:[]};state.batches.push(b);}
-    b.event_ids.push(event.event_id);
+    b.event_ids.push(key);
     // Pending facts can join an already eligible batch; never delay its due time.
     b.due=Math.min(b.due,epoch);
     b.expires=Math.max(b.expires,epoch+EXPIRY_MS);
   }
+  pruneBatches(state,epoch);
 }
+function pruneBatches(state,epoch){
+  state.batches=state.batches.filter(b=>['pending','claimed'].includes(b.status)||epoch-b.expires<86400000);
+}
+function cancelFact(state,key){
+  for(const b of state.batches)if(b.event_ids.includes(key)){
+    if(b.status==='pending'){b.event_ids=b.event_ids.filter(x=>x!==key);if(!b.event_ids.length)b.status='suppressed';}
+    else if(['claimed','sent'].includes(b.status))b.status='suppressed';
+  }
+}
+// A colon is forbidden in actual ledger IDs. Reward references cannot collide.
+const rewardKey=id=>'reward:'+id;
 export function batchFacts(state,b,epoch) {
   const settings=normalizeSettings(state.settings);
   if(!b||!['pending','claimed','sent'].includes(b.status)||epoch>=b.expires
     ||!settings.enabled||!settings.companion_ids.includes(b.companion_id))return [];
-  const active=activeCompletions(state.events),events=new Map([...active.values()].map(e=>[e.event_id,e]));
-  return b.event_ids.map(key=>events.get(key)).filter(e=>e&&epoch<Date.parse(e.at)+EXPIRY_MS).map(e=>({event_id:e.event_id,title:e.title,completed_at:e.at,sample:e.sample}));
+  if(state.plan?.sample!==false)return [];
+  const active=activeCompletions(state.events),events=new Map([...active.values()].filter(e=>e.sample===false).map(e=>[e.event_id,e]));
+  const refunded=new Set((state.refunds??[]).map(r=>r.redemption_id));
+  const rewards=new Map((state.redemptions??[]).filter(r=>r.sample===false&&!refunded.has(r.id)).map(r=>[rewardKey(r.id),r]));
+  return b.event_ids.flatMap(key=>{
+    const e=events.get(key),r=rewards.get(key);
+    if(e&&epoch<Date.parse(e.at)+EXPIRY_MS)return [{kind:'check_in',event_id:key,title:e.title,completed_at:e.at,sample:false}];
+    if(r&&epoch<Date.parse(r.at)+EXPIRY_MS)return [{kind:'reward_redeemed',event_id:key,title:r.title,redeemed_at:r.at,cost:r.cost,sample:false}];
+    return [];
+  });
 }
 export function applyAction(state,input,epoch,batchId) {
   shape(input,['event_id','instance_id','revision','type']);
@@ -177,15 +197,9 @@ export function applyAction(state,input,epoch,batchId) {
     ...(type==='complete'&&plan.schema_version===2?{icon:task.icon}:type==='undo'&&active.icon?{icon:active.icon}:{}),
     ...(type==='undo'&&(plan.schema_version===2||instance_id.includes('#'))?{undo_of:active.event_id}:{})};
   state.events.push(event);
-  if(type==='complete')batchAdd(state,event,epoch,batchId);
-  else {
-    for(const b of state.batches)if(b.event_ids.includes(active.event_id)){
-      if(b.status==='pending'){b.event_ids=b.event_ids.filter(key=>key!==active.event_id);if(!b.event_ids.length)b.status='suppressed';}
-      else if(['claimed','sent'].includes(b.status))b.status='suppressed';
-    }
-  }
-  // Final batches are only a short-lived dedupe fence; event history is never pruned.
-  state.batches=state.batches.filter(b=>['pending','claimed'].includes(b.status)||epoch-b.expires<86400000);
+  if(type==='complete')batchAdd(state,event.event_id,event.sample,epoch,batchId);
+  else cancelFact(state,active.event_id);
+  pruneBatches(state,epoch);
   return {changed:true,event};
 }
 
@@ -249,7 +263,7 @@ function editRewardEntry(r,patch){
   Object.assign(r,next,{version:rewardVersion(r)+1,history});
   return true;
 }
-export function applyReward(state,input,epoch) {
+export function applyReward(state,input,epoch,batchId) {
   if(!state.plan)fail('LIFE_TASK_NOT_FOUND');
   const sample=state.plan.sample;
   state.rewards??=[];state.redemptions??=[];state.refunds??=[];
@@ -285,7 +299,11 @@ export function applyReward(state,input,epoch) {
     if(state.redemptions.length>=MAX_EVENTS)fail('LIFE_HISTORY_FULL');
     const receipt={id:redemption_id,reward_id,title:reward.title,cost:reward.cost,sample,at:new Date(epoch).toISOString(),
       ...(reward.version?{reward_version:reward.version,icon:reward.icon}:{})};
-    state.redemptions.push(receipt);return {changed:true,receipt};
+    state.redemptions.push(receipt);
+    // Only new local transactions enqueue feedback, in the same durable mutation.
+    if(batchId)batchAdd(state,rewardKey(receipt.id),receipt.sample,epoch,batchId);
+    pruneBatches(state,epoch);
+    return {changed:true,receipt};
   }else if(input?.type==='refund'){
     shape(input,['type','redemption_id','refund_id']);
     const redemption_id=id(input.redemption_id),refund_id=id(input.refund_id);
@@ -297,7 +315,8 @@ export function applyReward(state,input,epoch) {
     if(state.refunds.length>=MAX_EVENTS)fail('LIFE_HISTORY_FULL');
     const refund={id:refund_id,redemption_id,reward_id:receipt.reward_id,title:receipt.title,cost:receipt.cost,sample,at:new Date(epoch).toISOString(),
       ...(receipt.icon?{icon:receipt.icon}:{})};
-    state.refunds.push(refund);return {changed:true,receipt:refund};
+    state.refunds.push(refund);cancelFact(state,rewardKey(redemption_id));pruneBatches(state,epoch);
+    return {changed:true,receipt:refund};
   }else invalid();
 }
 
@@ -501,6 +520,7 @@ export function restoreLedger(state,input) {
   state.redemptions??=[];
   state.redemptions.push(...remote.redemptions.slice(local.redemptions.length));
   state.refunds??=[];state.refunds.push(...(remote.refunds??[]).slice((local.refunds??[]).length));
+  for(const r of (remote.refunds??[]).slice((local.refunds??[]).length))cancelFact(state,rewardKey(r.redemption_id));
   const registry=taskRegistry(state);if(registry.size>4096)fail('LIFE_HISTORY_FULL');
   state.task_registry=[...registry].map(([id,sample])=>({id,sample}));
   return rewardBalance(state,remote.sample);
