@@ -75,4 +75,16 @@
     <string name="stage_public">Public expression</string>
     <string name="stage_back">Back</string>
     <string name="stage_profile_of">Open %1$s’s personal space</string>
+    <string name="stage_distant">Distant</string>
+    <string name="stage_warm">Warm</string>
+    <string name="stage_deep">Deep</string>
+    <string name="stage_guarded">Guarded</string>
+    <string name="stage_opening">Opening up</string>
+    <string name="stage_close_relation">Close</string>
+    <string name="stage_trusted_close">Trusted and close</string>
+    <string name="stage_cautious">Cautious</string>
+    <string name="stage_reliable">Reliable</string>
+    <string name="stage_firm">Firm</string>
+    <string name="stage_mood_history_short">Mood history</string>
+    <string name="stage_mood_history_desc">Emotion and state history</string>
 </resources>
