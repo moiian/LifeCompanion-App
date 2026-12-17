@@ -156,11 +156,7 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
             for(i in 0..18){val x=(i*83%97)/100f*size.width;val y=(i*47%71)/100f*size.height
                 drawCircle(p.paper.copy(alpha=if(p.dark).14f else .65f),if(i%3==0)2.dp.toPx() else 1.dp.toPx(),Offset(x,y))}
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),horizontalAlignment=Alignment.CenterHorizontally){
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Small(if(v?.freshness=="live")stamp(v.computedAt,zone,"MM.dd · EEE") else word(R.string.stage_last_saved),Modifier.weight(1f))
-                TextButton(onClick=choose,modifier=Modifier.background(p.paper.copy(alpha=.6f),CircleShape)){Text(word(R.string.stage_switch)+" ⌄",fontSize=12.sp,color=p.muted)}
-            }
+        Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=3.dp),horizontalAlignment=Alignment.CenterHorizontally){
             BoxWithConstraints(Modifier.fillMaxWidth().widthIn(max=410.dp)){
                 val w=maxWidth;val h=if(w<=328.dp)238.dp else ((w+32.dp)*.69f).coerceIn(252.dp,292.dp);val a=(w*.55f).coerceAtMost(216.dp)
                 val bw=(w*.21f).coerceAtLeast(48.dp);val bh=if(w<=328.dp)66.dp else ((w+32.dp)*.20f).coerceIn(66.dp,86.dp)
@@ -176,7 +172,7 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
                         drawCircle(Brush.radialGradient(listOf(p.paper.copy(alpha=.78f),p.scene.copy(alpha=.26f),Color.Transparent),center=center,radius=radius),radius,center)
                         for(r in listOf(radius,radius+12.dp.toPx(),radius+24.dp.toPx()))drawCircle(p.art.copy(alpha=.18f),r,center,style=Stroke(1.dp.toPx()))
                     }
-                    Box(Modifier.align(Alignment.BottomCenter).offset(y=(-8).dp).size(a).shadow(if(p.dark)0.dp else 8.dp,CircleShape).clip(CircleShape).background(p.paper).padding(5.dp).clip(CircleShape),contentAlignment=Alignment.Center){avatar(person,a-10.dp)}
+                    Box(Modifier.align(Alignment.BottomCenter).offset(y=(-8).dp).size(a).shadow(if(p.dark)0.dp else 8.dp,CircleShape).clip(CircleShape).background(p.paper).padding(5.dp).clip(CircleShape).clickable(role=Role.Button,onClickLabel=word(R.string.stage_switch),onClick=choose),contentAlignment=Alignment.Center){avatar(person,a-10.dp)}
                     Text("✧",Modifier.offset(x=w*.24f,y=h*.2f+drift),color=p.art,fontSize=20.sp)
                     Text("✦",Modifier.offset(x=w*.73f,y=h*.86f-drift),color=p.art,fontSize=13.sp)
                     v?.emotions.orEmpty().forEachIndexed{i,e->

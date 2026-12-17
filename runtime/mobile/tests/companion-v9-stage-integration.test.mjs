@@ -26,7 +26,7 @@ const hooks = registerHooks({
 });
 after(() => hooks.deregister());
 
-const { CompanionRuntime } = await import('../companions/runtime.mjs');
+const { CompanionRuntime,replyParameters } = await import('../companions/runtime.mjs');
 const { createCompanionHandler } = await import('../companions/host.mjs');
 const { captureArchiveFence, captureCompanion, restoreCompanion, validateSnapshot } = await import('../memory-sync/snapshot.mjs');
 
@@ -306,6 +306,7 @@ test('I2 settled receipts, optional publicExpression on reply & quiet, opaque ID
   await runtime.reply(owner, {
     msg_id: u1.id,
     reply_reference: 'Encourage briefly',
+    appraisal: {sourceIds:[u1.id],cues:{warmth:3,praise:2},relation:{trust:1}},
     publicExpression: [
       { type: 'signature', action: 'publish', visibility: 'persona-home', body: 'Keeping company late tonight', sourceIds: [u1.id], ttlMs: 3600_000 },
       { type: 'invalid-kind', action: 'publish', visibility: 'persona-home', body: 'bad' },
@@ -320,8 +321,12 @@ test('I2 settled receipts, optional publicExpression on reply & quiet, opaque ID
   assert.match(obs1.virtualActivity.id, /^evt_/);
   assert.equal(obs1.signature?.body, 'Keeping company late tonight');
   assert.match(obs1.signature?.id, /^evt_/);
-  assert.equal(obs1.timeline.items.filter(x => x.kind === 'chat').length, 1, 'Multi-bubble reply must produce exactly 1 settled chat receipt');
+  assert.equal(obs1.timeline.items.filter(x => x.kind === 'chat').length, 0, 'Routine chat stays out of the default feed');
 
+  assert.equal(runtime.affectStore.listChanges(kakaId,{kind:'relation'}).items.length,1);
+  assert.ok(obs1.timeline.items.some(x=>x.kind==='mood'));
+  const actual=await queryPersonaTimeline({runtime,store,affectStore:runtime.affectStore,companionId:kakaId,kind:'actual',now:t0+15000});
+  assert.equal(actual.items.filter(x=>x.kind==='chat').length,1);
   // 2. companion_quiet with focus + dynamic publish -> 0 extra LLM calls!
   fixture.setClock(t0 + 20_000);
   const agent = await runtime.agent(kakaId);
@@ -513,7 +518,7 @@ test('I2 memory-sync v3 preserves personaLife round-trip while companions.sqlite
   assert.equal(obsRestored.valid, 'valid');
   assert.equal(obsRestored.signature?.body, 'Portable status');
   assert.ok(obsRestored.virtualActivity);
-  assert.ok(obsRestored.timeline.items.some(x => x.kind === 'chat'));
+  assert.ok(!obsRestored.timeline.items.some(x => x.kind === 'chat'));
 });
 
 test('I2 Fix 1: publicExpression enforces host context provenance, fails on >12/uncertain without aborting reply, and wipes on forget/restore', async t => {
@@ -746,4 +751,16 @@ test('I2 Fix 2: maybeRunAffectGrowthReview & applyGrowthReview reject unprovided
   const okRes = await runtime.maybeRunAffectGrowthReview(kakaId, profile, new AbortController().signal);
   assert.equal(okRes.status, 'applied');
   assert.equal(runtime.affectStore.listActiveGrowth(kakaId).length, 1);
+});
+
+test('DSH object schema is enriched on the wire only, without requiring affect proposals',()=>{
+  const original={type:'object',properties:{appraisal:{},publicExpression:{}},required:['msg_id']};
+  for(const locale of ['zh','en']){
+    const wire=replyParameters(original,locale);
+    assert.equal(wire.properties.appraisal.properties.cues.properties.warmth.type,'number');
+    assert.equal(wire.properties.publicExpression.properties.sourceIds.items.type,'string');
+    assert.ok(wire.properties.appraisal.description);
+    assert.deepEqual(wire.required,['msg_id']);
+    assert.deepEqual(original.properties.appraisal,{});
+  }
 });

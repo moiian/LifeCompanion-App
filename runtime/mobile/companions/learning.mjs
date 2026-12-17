@@ -368,7 +368,7 @@ export class CompanionLearning {
     this.store=store; this.memoryFor=memoryFor; this.generate=generate; this.getLocale=getLocale;
     this.getProfile=getProfile; this.getStickers=getStickers; this.getLearningWindow=getLearningWindow; this.journal=journal;
     this.options={...defaults,...options}; this.running=new Map(); this.transientContexts=new Map(); this.summaryFailures=new Map();
-    this.learningHints=new Map(); this.fragmentResults=new Map(); this.stagedPlans=new Map();
+    this.invalidFacts=new Map(); this.learningHints=new Map(); this.fragmentResults=new Map(); this.stagedPlans=new Map();
     for (const key of Object.keys(defaults)) if (key!=='semanticRecall'&&(!Number.isSafeInteger(this.options[key]) || this.options[key]<1)) fail('COMPANION_LEARNING_CONFIGURATION');
     if(typeof this.options.semanticRecall!=='boolean')fail('COMPANION_LEARNING_CONFIGURATION');
     if (this.options.batchMessages>200 || this.options.memoryCandidates>100 || this.options.recallLimit>100 || this.options.memoryBytes<256 || this.options.memoryBytes>262144
@@ -381,7 +381,7 @@ export class CompanionLearning {
     operation.finally(()=>{if(this.running.get(id)===operation)this.running.delete(id);}).catch(()=>{});
     return operation;
   }
-  invalidate(id) { this.transientContexts.delete(id); this.summaryFailures.delete(id); this.learningHints.delete(id); this.fragmentResults.delete(id); this.stagedPlans.delete(id); this.journal?.clear?.(id); }
+  invalidate(id) { this.invalidFacts.delete(id);this.transientContexts.delete(id); this.summaryFailures.delete(id); this.learningHints.delete(id); this.fragmentResults.delete(id); this.stagedPlans.delete(id); this.journal?.clear?.(id); }
   async hasExcludedSources(id,sources,state,{memoryRefs=false,sourceCache}={}) {
     const forgotten=new Set(state.forgottenMessageIds ?? []),prefix='im:'+id+':';
     const baseline=Number(baselineCursor(state).slice(4));
@@ -484,7 +484,7 @@ export class CompanionLearning {
   // not prompt text or uncommitted model outputs; expiry survives restart.
   async prepareLearningBatch(id,profile,state,after,scope,{signal,force,expected,locale},prepare) {
     const base=await this.limits(profile,scope,signal),model=fingerprint(profile.model);
-    const saved=state.learningRetry?.[scope];
+    const saved=(scope==='facts'?this.invalidFacts.get(id):null)??state.learningRetry?.[scope];
     const prior=saved?.after===after&&saved.revision===expected&&saved.model===model&&
       Number.isSafeInteger(saved.attempts)&&saved.attempts>0&&Number.isSafeInteger(saved.until)&&
       Number.isSafeInteger(saved.maxMessages)&&saved.maxMessages>0&&Number.isSafeInteger(saved.sourceTokens)&&saved.sourceTokens>0?saved:null;
@@ -530,12 +530,22 @@ export class CompanionLearning {
         return {page,messages,data};
       }catch(error) {
         checkSignal(signal);await this.guard(id,expected,signal);
-        if(!learningBudgetErrors.has(error.code)&&error.code!=='COMPANION_LEARNING_SOURCE_TOO_LARGE')throw error;
+        const invalidFacts=scope==='facts'&&error.learningScope==='facts'&&[
+          'COMPANION_INVALID_LEARNING','COMPANION_LEARNING_TARGET_REQUIRED',
+          'COMPANION_LEARNING_SOURCE_REQUIRED','COMPANION_LEARNING_EVIDENCE_REQUIRED'
+        ].includes(error.code);
+        if(!invalidFacts&&!learningBudgetErrors.has(error.code)&&error.code!=='COMPANION_LEARNING_SOURCE_TOO_LARGE')throw error;
         maxMessages=Math.max(1,Math.floor(Math.min(maxMessages,page.messages.length)/2));
         limits={...limits,sourceTokens:Math.max(Math.min(512,base.sourceTokens),Math.floor(limits.sourceTokens/2))};
-        if(attempt===1) {
+        if(invalidFacts||attempt===1) {
           const attempts=(prior?.attempts??0)+1,until=Date.now()+Math.min(900000,30000*2**Math.min(attempts,5));
           const failure={after,revision:expected,model,maxMessages,sourceTokens:limits.sourceTokens,until,attempts,code:error.code};
+          // Invalid evidence must not write even retry metadata or a cursor.
+          if(invalidFacts){
+            this.invalidFacts.set(id,failure);
+            error.retryAt=until;
+            throw error;
+          }
           await this.store.updateState(id,current=>{
             if(revision(current)!==expected)fail('COMPANION_LEARNING_STALE');
             // Pin the legacy fallback before the independent language cursor
@@ -793,7 +803,13 @@ export class CompanionLearning {
     await this.guard(id,expected,signal);
     const raw=cached?cached.raw:await this.budgetedGenerate(profile,system,input,{signal},scope,limits);
     await this.guard(id,expected,signal);
-    const operations=parseLearning(raw,messages,providedEntries,providedRecords,providedEvents,scope);
+    let operations;
+    try {
+      operations=parseLearning(raw,messages,providedEntries,providedRecords,providedEvents,scope);
+    } catch(error) {
+      error.learningScope=scope;
+      throw error;
+    }
     if(resumable&&!cached&&typeof raw==='string'&&Buffer.byteLength(raw)<=32768) {
       const cache=this.fragmentResults.get(id)??new Map();
       for(const [key,value] of cache)if(value.until<=Date.now())cache.delete(key);
@@ -929,7 +945,7 @@ export class CompanionLearning {
     if(!profile.model)return {...result,skipped:'model_required'};
     const locale=this.getLocale()==='en'?'en':'zh',extracted=new Map(),reviewCache=new Map();
     let languageError;
-    const batchLimit=value=>Number.isSafeInteger(value)&&value>0?Math.min(value,this.options.maxBatches):this.options.maxBatches;
+    const batchLimit=value=>Number.isSafeInteger(value)&&value>=0?Math.min(value,this.options.maxBatches):this.options.maxBatches;
     const factLimit=batchLimit(maxFactBatches),languageLimit=batchLimit(maxLanguageBatches);
     result.learningFailures={};
     try {
@@ -1039,6 +1055,7 @@ export class CompanionLearning {
         }
         const last=page.messages.at(-1);
         await this.commitLearningPage(id,expected,signal,'facts',{...learnedPatch,factLearningCursor:page.nextAfter,factsThroughMessageId:last.id});
+        this.invalidFacts.delete(id);
         this.stagedPlans.delete(planKey);
         this.journal?.delete?.(id,'facts',after);
         this.fragmentResults.delete(id);
@@ -1075,7 +1092,7 @@ export class CompanionLearning {
         languageError=error;
         await this.store.updateState(id,{languageLearningStatus:{status:'failed',code:/^(?:COMPANION|MEMORY)_[A-Z_]+$/u.test(error.code ?? '')?error.code:'COMPANION_LANGUAGE_LEARNING_FAILED'}});
       }
-      const compactLimit=Number.isSafeInteger(maxCompactBatches)&&maxCompactBatches>0?Math.min(maxCompactBatches,this.options.maxBatches):this.options.maxBatches;
+      const compactLimit=batchLimit(maxCompactBatches);
       for(let batch=0;compact&&batch<compactLimit;batch++) {
         const state=await this.guard(id,expected,signal);
         const stale=(state.summaryRevision ?? 0)!==expected || state.summaryThrough===null;

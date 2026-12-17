@@ -102,6 +102,8 @@ test('packaged companions run isolated Planner and Replyer conversations without
         const schema=options.tools.find(tool=>tool.name==='companion_reply').parameters;
         assert.ok(schema.required.includes('reply_reference'));assert.ok(schema.required.includes('msg_id'));
         assert.equal(schema.properties.quoteReply.type,'boolean');
+        assert.equal(schema.properties.appraisal.properties.cues.properties.praise.type,'number');
+        assert.equal(schema.properties.publicExpression.properties.sourceIds.items.type,'string');
         assert.equal(schema.properties.intent,undefined);
         const owner=companions.owners.get(options.sessionId),script=scripts.get(options.sessionId);
         let step=script?.shift();

@@ -136,6 +136,14 @@ test('E integration: simple explicit appointment creates native reminder, genera
 
   await store.updateProfile(kakaId, { model: { provider: 'fixture', model: 'synthetic-model' } });
 
+  // A previous Planner is still settling after delivery. Its physical
+  // stream must finish before the reminder can run.
+  const previous=await runtime.agent(kakaId);
+  previous.status='running';
+  const key=runtime.scheduler.backendKeyFor('fixture','synthetic-model');
+  const lease=await runtime.scheduler.acquirePhysicalLease({kind:'planner',backendKey:key});
+  const release=setTimeout(()=>{previous.status='idle';lease.release();},60);
+  t.after(()=>clearTimeout(release));
   // Submit explicit simple reminder -> E parses, arms, generates both parts in ONE model call, commits confirmation
   await runtime.submit(kakaId, { clientId: 'rem-u1', text: '5分钟后提醒我喝水' });
   assert.equal(modelCalls, 1, 'Two-part scheduled persona must use a single generation call');
@@ -152,7 +160,7 @@ test('E integration: simple explicit appointment creates native reminder, genera
   assert.ok(afterDue.some(m => m.role === 'assistant' && m.text.includes('时间到啦，快去喝口温水')), 'Persona due message must be delivered on reconcile');
 });
 
-test('F integration: companion_quiet intercept and finishTurn guarded no-action fallback both recover once via Replyer; sample: true stays silent', async t => {
+test('F integration: companion_quiet intercept and finishTurn guarded no-action fallback both recover once via Replyer; unauthorized sample stays silent', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'droy-v9-f-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
@@ -179,21 +187,21 @@ test('F integration: companion_quiet intercept and finishTurn guarded no-action 
   t.after(() => life.close());
   const today = fx.todayUtc();
 
-  // 1. sample: true plan must NOT wake companion
+  // 1. An active sample plan without an authorized recipient remains silent.
   life.import({
     schema_version: 1, plan_id: 'life', revision: 1, requirements_revision: 1, sample: true,
     title: 'Sample Plan', zone: 'UTC', start_date: '2026-12-01', end_date: '2027-02-28',
     goals: [{ id: 'g1', title: 'Sample', description: 'Sample' }],
     tasks: [{ id: 'ts1', goal_id: 'g1', title: 'Sample Task', description: 'Sample', completion: 'manual', repeat: 'daily', points: 2 }],
   });
-  await life.settings({ companion_ids: [kakaId], enabled: true });
   life.action({ type: 'complete', instance_id: `ts1@${today}`, revision: 1, event_id: 'ev-sample-1' });
   fx.advanceMs(60_000);
   const kakaAgent = await runtime.agent(kakaId);
   runtime.state(kakaId).chatObservedIdle.add(kakaAgent);
   await life.dispatch();
-  assert.equal(kakaAgent.followups.length, 0, 'sample: true check-in must never wake companion');
+  assert.equal(kakaAgent.followups.length, 0, 'Unauthorized check-in must never wake companion');
 
+  await life.settings({ companion_ids: [kakaId], enabled: true });
   // 2. Real plan (sample: false) with check-in + reward redemption -> Planner calls companion_quiet -> intercepted into single Replyer fallback!
   life.import({
     schema_version: 1, plan_id: 'life', revision: 2, requirements_revision: 1, sample: false,

@@ -1,3 +1,4 @@
+import { fitPlannerSnapshot, pressureThreshold, jsonEstimate } from './context-budget.mjs';
 import { createContextTrace, installPlannerAdmission, createFinalAdmissionGuard, historyBudget, smallWindowControls, summaryReasoningEffort, requestStats, hardPressure, chatReplyReceipt, replyImageIds, requiredReplyImageIds, unifiedInputBudget, textEstimate, plannerContextText, compactionErrorCode, replyVisualCapability } from './context-pressure.mjs';
 import { companionReplyText, parseReplyBubbles } from './reply-text.mjs';
 import { inputBatchDelay } from './input-timing.mjs';
@@ -77,15 +78,26 @@ function plannerEmittedSilentText(agent, turn) {
   const hasText=content.some(b=>b?.type==='text'&&typeof b.text==='string'&&b.text.trim().length>0);
   return hasText&&!hasToolCall;
 }
-function replyParameters(parameters,locale) {
-  const descriptions=replyToolDescriptions(locale),result=structuredClone(parameters);
+// Describe objects to the model only. Tool execution keeps permissive JSON
+// so a bad optional proposal cannot invalidate a valid delivery.
+export function replyParameters(parameters,locale) {
+  const descriptions=replyToolDescriptions(locale),schema=structuredClone(parameters);
+  const result=schema.properties??schema;
+  const string={type:'string'},sourceIds={type:'array',items:string};
+  const scores=names=>({type:'object',properties:Object.fromEntries(names.split(' ').map(k=>[k,{type:'number'}]))});
+  if(result.appraisal)result.appraisal={type:'object',properties:{sourceIds,
+    addressedToPersona:{type:'boolean'},quotedOrFictional:{type:'boolean'},
+    cues:scores('praise warmth blameSelf unfairness loss worry bashful'),relation:scores('affection intimacy trust')}};
+  if(result.publicExpression)result.publicExpression={type:'object',properties:{
+    type:{type:'string',enum:['signature','dynamic','focus']},action:{type:'string',enum:['publish','withdraw']},
+    visibility:{type:'string',enum:['persona-home']},body:string,sourceIds,kind:string,targetId:string,ttlMs:{type:'integer'}}};
   for(const [key,schema] of Object.entries(result))if(descriptions[key])schema.description=descriptions[key];
   for(const [key,schema] of Object.entries(result.expression_intent?.properties??{}))schema.description=descriptions[key];
   if(result.attach_pic) {
     result.attach_pic.items.properties.msg_id.description=descriptions.picture_msg_id;
     result.attach_pic.items.properties.index.description=descriptions.picture_index;
   }
-  return result;
+  return schema;
 }
 const fail = code => { throw Object.assign(new Error(code), {code}); };
 const textBlocks = value => (value ?? []).filter(block => block.type === 'text').map(block => block.text).join('\n');
@@ -113,7 +125,7 @@ export class CompanionRuntime {
     this.workspaceStarts=new Map();this.instanceStarts=new Map();
     this.contextSources=new Map();this.learningSignals=new Map();this.learningRoutes=new Map();this.learningPending=new Set();this.turnMemories=new Map();this.turnProfiles=new Map();this.plannerRevisions=new WeakMap();
     this.reminderTimer=null;
-    this.scheduledPersonaGenerating=false;
+    this.scheduledPersonaGenerating=0;
     this.epochNeeded=new Map();this.epochRotating=new Set();
     this.scheduler=new CognitionScheduler({now:()=>Date.now()});
     this.affectStore=null;
@@ -501,7 +513,6 @@ export class CompanionRuntime {
     });
   }
   preemptBackgroundLearning(targetModel) {
-    const waiting=[];
     for(const [otherId,controller] of [...this.learningSignals]) {
       const route=this.learningRoutes.get(otherId);
       const sameBackend=!targetModel?.provider||!route?.provider||route.provider===targetModel.provider;
@@ -511,10 +522,7 @@ export class CompanionRuntime {
         controller.abort('foreground_chat');
         this.contextTrace.emit('learning-yield',otherId,{kind:'memory-learning',finish:'yielded'});
       }
-      const pending=this.states.get(otherId)?.learningPromise;
-      if(pending)waiting.push(pending.catch(()=>{}));
     }
-    return waiting.length?Promise.allSettled(waiting):Promise.resolve();
   }
   affectConfig(profile) {
     const enabled=profile?.settings?.affectEnabled!==false;
@@ -620,17 +628,23 @@ export class CompanionRuntime {
         try {
           if(scheduler) {
             lease=await scheduler.acquirePhysicalStream({backendKey,kind,companionId,signal,deadline});
+            request.signal=AbortSignal.any([signal,lease.controller.signal]);
+            request.signal.throwIfAborted();
+            if(lease.waitMs>0)trace.emit('lease-wait',sessionId,{kind,leaseWaitMs:lease.waitMs});
+            lease.markDispatched();
           }
           const inner=scheduler?scheduler.runWithLease(lease,()=>prepared.stream(request)):prepared.stream(request);
           const iterator=inner[Symbol.asyncIterator]();
           try {
             while(true) {
               const next=await (scheduler?scheduler.runWithLease(lease,()=>iterator.next()):iterator.next());
+              request.signal.throwIfAborted();
               if(next.done)break;
+              if(next.value.type==='usage')lease?.recordUsage(next.value.usage);
               yield next.value;
             }
           } catch(err) {
-            if(lease&&signal?.aborted) {
+            if(lease&&request.signal?.aborted) {
               const drainPromise=Promise.resolve().then(()=>iterator.return?.()).catch(()=>{});
               lease.detachDrain(drainPromise);
               lease=null;
@@ -643,7 +657,7 @@ export class CompanionRuntime {
         }
       });
       for await (const chunk of stream) {
-        signal?.throwIfAborted();
+        request.signal.throwIfAborted();
         if (chunk.type === 'text-delta') { text += chunk.text; await onDelta?.(chunk.text); }
         if (chunk.type === 'finish') {
           if(chunk.reason?.kind==='max-tokens'&&onTruncated&&text.trim()){onTruncated();completed=true;continue;}
@@ -865,6 +879,18 @@ export class CompanionRuntime {
       assembly.tools = assembly.tools.filter(tool=>availableTools.includes(tool.name)).map(tool=>({...tool,
         ...(descriptions[tool.name]?{description:dialoguePrompts[locale][descriptions[tool.name]]}:{}),
         ...(['companion_reply','companion_emoji','companion_quiet'].includes(tool.name)?{parameters:replyParameters(tool.parameters,locale)}:{})}));
+      if(owner.kind==='chat'&&this.ctx.llm.resolveModelInfo){
+        const model=profile.model;
+        const info=await this.ctx.llm.resolveModelInfo(model.provider,model.model,context.signal);
+        const window=info?.context?.contextWindow,cap=model.maxTokens??info?.defaultMaxTokens??2048;
+        const threshold=pressureThreshold(window,cap);
+        if(threshold){
+          const fixed=jsonEstimate(assembly.tools)+assembly.sections.reduce((n,s)=>n+textEstimate(s.text),0);
+          const limit=Math.max(1024,Math.min(historyBudget(window,cap),threshold-fixed-512));
+          sharedText=fitPlannerSnapshot(ctxView,limit,this.state(owner.companionId).inFlightIds,locale);
+          assembly.contexts.at(-1).text=sharedText;
+        }
+      }
       return assembly;
     },{prepend:true});
     this.plannerAdmission?.attach(agent,async({signal,maxContextTokens,hard})=>{
@@ -873,7 +899,8 @@ export class CompanionRuntime {
       const previousSources=this.contextSources.get(owner.sessionId);
       let accepted=false;
       try{
-        const rebuilt=plannerContextText(await this.context(id,owner,signal,maxContextTokens,{hard:!!hard,forPlanner:true}));
+        const view=await this.context(id,owner,signal,maxContextTokens,{hard:!!hard,forPlanner:true});
+        const rebuilt=fitPlannerSnapshot(view,maxContextTokens,this.state(id).inFlightIds,this.locale());
         signal?.throwIfAborted();
         if(inputRevision!==this.state(id).revision||textEstimate(rebuilt)>=textEstimate(sharedText)-64)return false;
         sharedText=rebuilt;accepted=true;return true;
@@ -1285,7 +1312,7 @@ export class CompanionRuntime {
     if(cancelRevision!==state.chatCancelRevision)return;
     if (!pending.length || this.closed) {if(!this.closed){state.phase='idle';this.emit(id,'status');}return;}
     const targetProfile=await this.profileForUse(id,{requireModel:false}).catch(()=>null);
-    if(this.learningSignals.size)await this.preemptBackgroundLearning(targetProfile?.model);
+    if(this.learningSignals.size)this.preemptBackgroundLearning(targetProfile?.model);
     if(this.closed||cancelRevision!==state.chatCancelRevision)return;
     let agent;
     // Pending inputs are already durable. Do not leave an unscheduled
@@ -1347,7 +1374,7 @@ export class CompanionRuntime {
     ]):new Set();
     const savedStateForTurn=owner.kind==='chat'&&this.affectStore?await this.store.getState(id).catch(()=>({})):null;
     const configEpochForTurn=owner.kind==='chat'&&this.affectStore?(this.affectStore.getConfigEpoch?.(id)??0):0;
-    if(owner.kind==='chat'&&affectEnabled&&this.affectStore&&args.appraisal!==undefined&&!state.proactiveIntent?.lifeBatchId) {
+    if(owner.kind==='chat'&&allowedSources.size&&affectEnabled&&this.affectStore&&args.appraisal!==undefined&&!state.proactiveIntent?.lifeBatchId) {
       try {
         const savedState=savedStateForTurn??await this.store.getState(id);
         const narrowed=narrowAppraisal(args.appraisal,{allowedSources,mode:affectMode});
@@ -1758,8 +1785,7 @@ export class CompanionRuntime {
           await this.checkpointLifeForTurn(id,{now:settledAt,mood:publicMeta?.mood,arousal:publicMeta?.arousal,emitEvent:emitLifeEvent});
           if(draft.proactive?.lifeBatchId) {
             const lifeSnapshot=this.lifeCheckIn?.store?.read?.();
-            const isSample=lifeSnapshot?.plan?.sample===true||capturedCompletions?.some?.(c=>c?.sample===true);
-            if(!isSample) {
+            if(capturedCompletions?.length) {
               const batch=lifeSnapshot?.batches?.find?.(b=>b.id===draft.proactive.lifeBatchId);
               const isReward=Boolean(capturedCompletions?.some?.(c=>c?.kind==='reward_redeemed')
                 ||batch?.event_ids?.some?.(e=>String(e).includes('reward')));
@@ -2101,7 +2127,7 @@ export class CompanionRuntime {
     const controller=new AbortController(),startedAt=Date.now();
     this.learningSignals.set(id,controller);
     const task=(async()=>{
-      let result,finish='completed';
+      let result,finish='completed',failure;
       try {
         const profile=await this.profileForUse(id,{requireModel:false}).catch(()=>null);
         this.learningRoutes.set(id,profile?.model??null);
@@ -2111,6 +2137,9 @@ export class CompanionRuntime {
         const failures=Object.values(result?.learningFailures??{}).filter(item=>Number.isFinite(item?.retryAt));
         const nextRetryAt=failures.length?Math.min(...failures.map(item=>item.retryAt)):null;
         if(nextRetryAt&&!this.closed&&!controller.signal.aborted) {
+          finish='blocked';
+          const [learningScope,blocked]=Object.entries(result.learningFailures).find(([,value])=>value.retryAt===nextRetryAt);
+          failure={code:blocked.code,learningScope};
           this.learningPending.delete(id);
           this.maintenance.recovery('learning:'+id,nextRetryAt,()=>{
             this.learningPending.add(id);
@@ -2148,11 +2177,20 @@ export class CompanionRuntime {
         }
         return result;
       } catch(error) {
+        failure=error;
+        if(!this.closed&&!controller.signal.aborted&&error?.learningScope==='facts'&&Number.isFinite(error.retryAt)){
+          this.learningPending.delete(id);
+          this.maintenance.recovery('learning:'+id,error.retryAt,()=>{
+            this.learningPending.add(id);
+            this.scheduleIdleEdges(id);
+          });
+        }
         finish=controller.signal.aborted?(controller.signal.reason==='foreground_chat'?'yielded':'aborted'):'failed';
         if(controller.signal.aborted&&controller.signal.reason==='foreground_chat')return {yielded:true,hasMore:true};
         throw error;
       } finally {
-        this.contextTrace.emit('learning-end',id,{kind:'memory-learning',finish,hasMore:!!result?.hasMore,elapsedMs:Date.now()-startedAt});
+        this.contextTrace.emit('learning-end',id,{kind:'memory-learning',finish,
+          error:failure?.code??failure?.cause?.code??failure?.name,learningScope:failure?.learningScope,hasMore:!!result?.hasMore,elapsedMs:Date.now()-startedAt});
         if(this.learningSignals.get(id)===controller)this.learningSignals.delete(id);
         this.learningRoutes.delete(id);
         state.learningPromise=null;
@@ -2716,7 +2754,7 @@ export class CompanionRuntime {
   async lifeContext(id,{profile,savedState}={}) {
     const prof=profile??await this.store.getProfile(id).catch(()=>null);
     const saved=savedState??await this.store.getState(id).catch(()=>({}));
-    const space=await this.memorySpaces?.current?.(id).catch(()=>null);
+    const space=await this.memorySpaces?.current?.(id,{inspectBinding:true}).catch(()=>null);
     const {enabled:affectEnabled}=this.affectConfig(prof);
     const configEpoch=this.affectStore?.getConfigEpoch?.(id)??0;
     const fence=buildLifeFence({
@@ -2763,7 +2801,7 @@ export class CompanionRuntime {
         moodArousal=moodArousal??read?.state?.mood?.arousal??0.25;
       }
       const res=this.affectStore.checkpointPersonaLife(id,{
-        fence:ctxInfo.fence,
+        fence:ctxInfo.fence,space:ctxInfo.space,
         now:effectiveNow,
         zone:ctxInfo.zone,
         profile:ctxInfo.profile,

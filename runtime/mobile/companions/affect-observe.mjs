@@ -13,6 +13,7 @@ import {
   emojiFor,
 } from './persona-life/index.mjs';
 import {
+  bindInitialLife,
   opaqueLifeId,
   buildIncarnation,
   buildLifeFence,
@@ -120,6 +121,7 @@ const PUBLIC_KIND_LABELS = Object.freeze({
 
 const REAL_RECEIPT_LABELS = Object.freeze({
   zh: {
+    mood: '心情有了明显变化',
     chat: '完成了一次对话回复',
     maintenance: '完成了后台记忆维护',
     work: '完成了一次后台任务',
@@ -129,6 +131,7 @@ const REAL_RECEIPT_LABELS = Object.freeze({
     reward: '发送了生活完成反馈',
   },
   en: {
+    mood: 'A noticeable shift in mood',
     chat: 'Completed a chat reply',
     maintenance: 'Completed background memory maintenance',
     work: 'Completed a background task',
@@ -567,7 +570,7 @@ export async function buildPersonaObservation({
   }
 
   const savedState = await store.getState(companionId).catch(() => ({}));
-  const space = await runtime?.memorySpaces?.current?.(companionId).catch(() => null);
+  const space = await runtime?.memorySpaces?.current?.(companionId,{inspectBinding:true}).catch(() => null);
   const affectEnabled = profile.settings?.affectEnabled !== false;
   const affectMode = !affectEnabled ? 'off' : (profile.settings?.affectMode ?? runtime?.options?.affectMode ?? 'appraisal');
   const lifeSnap = affectStore?.readPersonaLife?.(companionId) ?? null;
@@ -581,6 +584,7 @@ export async function buildPersonaObservation({
     affectEnabled,
   });
   const incarnation = fence.incarnation;
+  const virtualState=bindInitialLife(lifeSnap?.lifeState,fence,space);
 
   // Check model availability purely from saved profile/default selection — never triggers resolveCallConfig/LLM.
   const configuredModel = profile.model ?? runtime?.ctx?.agentDefaultModel?.currentSelection?.() ?? null;
@@ -737,9 +741,9 @@ export async function buildPersonaObservation({
     + (lifeSnap?.publicRevision ?? 0)
     + (lifeSnap?.maxReceiptSeq ?? 0);
 
-  const lv = lifeSnap?.lifeState ? lifeView(lifeSnap.lifeState, { fence, now }) : null;
+  const lv = virtualState ? lifeView(virtualState, { fence, now }) : null;
   const clockUncertain = Boolean(state.clockUncertain) || Boolean(lv && !lv.valid && lv.reason === 'clockUncertain');
-  const receipts = !clockUncertain ? (affectStore.listLifeReceipts?.(companionId, { upToAt: now, limit: 512 }) ?? []) : [];
+  const receipts = !clockUncertain ? (affectStore.listLifeReceipts?.(companionId, { upToAt: now, limit: 512, curated: true }) ?? []) : [];
   const candidateIds = collectLifeSourceIds(lifeSnap, receipts);
   const sourceUsable = await buildSourceUsable(store, companionId, savedState, candidateIds);
   const pv = !clockUncertain && lifeSnap?.publicState
@@ -832,6 +836,7 @@ export async function buildPersonaObservation({
       now,
       virtual: collectVirtualEvents(lv),
       publicEvents: pv.events ?? [],
+      moods: affectStore.moodTimeline?.(companionId)??[],
       receipts: hydrateReceipts(receipts, fence),
       sourceUsable,
       filter: 'all',
@@ -940,7 +945,7 @@ export async function queryPersonaTimeline({
   }
 
   const savedState = await store.getState(companionId).catch(() => ({}));
-  const space = await runtime?.memorySpaces?.current?.(companionId).catch(() => null);
+  const space = await runtime?.memorySpaces?.current?.(companionId,{inspectBinding:true}).catch(() => null);
   const affectEnabled = profile.settings?.affectEnabled !== false;
   const affectMode = !affectEnabled ? 'off' : (profile.settings?.affectMode ?? runtime?.options?.affectMode ?? 'appraisal');
   const lifeSnap = affectStore?.readPersonaLife?.(companionId) ?? null;
@@ -954,6 +959,7 @@ export async function queryPersonaTimeline({
     affectEnabled,
   });
   const incarnation = fence.incarnation;
+  const virtualState=bindInitialLife(lifeSnap?.lifeState,fence,space);
 
   if (space?.cloudRestore || space?.state === 'purging' || space?.state === 'purged' || runtime?.memoryManagement?.has?.(companionId)) {
     return {
@@ -1034,7 +1040,7 @@ export async function queryPersonaTimeline({
     + (lifeSnap?.maxReceiptSeq ?? 0);
   const pageRevision = Math.max(1, unifiedRevision);
 
-  const lvLive = lifeSnap?.lifeState ? lifeView(lifeSnap.lifeState, { fence, now }) : null;
+  const lvLive = virtualState ? lifeView(virtualState, { fence, now }) : null;
   const clockUncertain = Boolean(state.clockUncertain) || Boolean(lvLive && !lvLive.valid && lvLive.reason === 'clockUncertain');
   if (clockUncertain) {
     return {
@@ -1053,7 +1059,7 @@ export async function queryPersonaTimeline({
     };
   }
 
-  const allReceipts = affectStore.listLifeReceipts?.(companionId, { upToAt: now, limit: 512 }) ?? [];
+  const allReceipts = affectStore.listLifeReceipts?.(companionId, { upToAt: now, limit: 512, curated: normalizedKind==='all' }) ?? [];
   const sourceUsable = await buildSourceUsable(store, companionId, savedState, collectLifeSourceIds(lifeSnap, allReceipts));
   const pvLive = lifeSnap?.publicState
     ? publicView(lifeSnap.publicState, { fence, now, enabled: true, sourceUsable })
@@ -1085,13 +1091,14 @@ export async function queryPersonaTimeline({
   }
 
   const pageReceipts = pageNow === now ? allReceipts : allReceipts.filter(r => r.at <= pageNow);
-  const lvPage = pageNow === now ? lvLive : (lifeSnap?.lifeState ? lifeView(lifeSnap.lifeState, { fence, now: pageNow }) : null);
+  const lvPage = pageNow === now ? lvLive : (virtualState ? lifeView(virtualState, { fence, now: pageNow }) : null);
   let res = timelinePage({
     fence,
     revision: pageRevision,
     now: pageNow,
     virtual: collectVirtualEvents(lvPage),
     publicEvents: pvLive.events ?? [],
+    moods: affectStore.moodTimeline?.(companionId)??[],
     receipts: hydrateReceipts(pageReceipts, fence),
     sourceUsable,
     filter: normalizedKind,
@@ -1108,6 +1115,7 @@ export async function queryPersonaTimeline({
       now: pageNow,
       virtual: collectVirtualEvents(lvLive),
       publicEvents: pvLive.events ?? [],
+      moods: affectStore.moodTimeline?.(companionId)??[],
       receipts: hydrateReceipts(allReceipts, fence),
       sourceUsable,
       filter: normalizedKind,

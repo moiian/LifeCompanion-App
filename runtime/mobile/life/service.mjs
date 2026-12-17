@@ -26,7 +26,13 @@ export class LifeService {
   }
   preview(input){return normalizePlan(input);}
   import(input){this.store.mutate(s=>applyPlan(s,input));this.arm();}
-  action(input){const r=this.store.mutate(s=>applyAction(s,input,this.now(),this.uuid()));if(r.changed)this.trace(input.type==='complete'?'eligible':'undo');this.arm();return r;}
+  traceAction(result,positive){
+    if(!result.changed)return;
+    if(!positive){this.trace('undo');return;}
+    const key=result.receipt?'reward:'+result.receipt.id:result.event?.event_id;
+    if(key&&this.store.read().batches.some(b=>b.status==='pending'&&b.event_ids.includes(key)))this.trace('eligible');
+  }
+  action(input){const r=this.store.mutate(s=>applyAction(s,input,this.now(),this.uuid()));this.traceAction(r,input.type==='complete');this.arm();return r;}
   checkedImport(state,input){
     fields(input,['expectedRevision','plan']);
     if(input.expectedRevision!==(state.plan?.revision??0))fail('LIFE_PLAN_CONFLICT');
@@ -40,7 +46,7 @@ export class LifeService {
   }
   editPlan(input){const r=this.store.mutate(s=>editPlan(s,input));this.arm();return r;}
   editTask(input){const r=this.store.mutate(s=>editTask(s,input));this.arm();return r;}
-  checkIn(input){const r=this.store.mutate(s=>applyCheckIn(s,input,this.now(),this.uuid()));if(r.changed)this.trace(input.type==='complete'?'eligible':'undo');this.arm();return r;}
+  checkIn(input){const r=this.store.mutate(s=>applyCheckIn(s,input,this.now(),this.uuid()));this.traceAction(r,input.type==='complete');this.arm();return r;}
   preferences(input){return this.store.mutate(s=>savePreferences(s,input));}
   history(input){return historyPage(this.store.read(),input,this.now());}
   statistics(input){return taskStatistics(this.store.read(),input,this.now());}
@@ -145,7 +151,7 @@ export class LifeService {
   reward(input){
     const r=this.store.mutate(s=>applyReward(s,input,this.now(),this.uuid()));
     if(r.changed&&(input.type==='redeem'||input.type==='refund')){
-      this.trace(input.type==='redeem'?'eligible':'undo');this.arm();
+      this.traceAction(r,input.type==='redeem');this.arm();
     }
     return r;
   }

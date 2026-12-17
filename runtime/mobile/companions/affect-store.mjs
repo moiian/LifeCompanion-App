@@ -86,6 +86,26 @@ export function buildLifeFence({
   };
 }
 
+// Only virtual activity may follow the initial local -> active binding.
+// Never migrate public text, receipts or memory evidence through this path.
+export function bindInitialLife(state,fence,space) {
+  const old=state?.fence;
+  if(!validFence(old)||old.memorySpaceId!=='local'||!validFence(fence)||
+    !space?.initialBinding||space.state!=='active'||space.epoch!==1||space.migration!=='complete'||
+    space.cloudRestore||space.restoreOperation||space.sourceCaptureBoundary||
+    space.companionId!==fence.personaId||space.memorySpaceId!==fence.memorySpaceId||
+    old.personaId!==fence.personaId||old.memoryRevision!==0||fence.memoryRevision!==0||
+    old.configEpoch!==fence.configEpoch||old.personaRevision!==fence.personaRevision||
+    old.incarnation.replace(/^local:/,fence.memorySpaceId+':')!==fence.incarnation)return state;
+  return {...state,fence:{...fence}};
+}
+
+function significantMood(audit){
+  return Math.abs(audit.moodAfter?.valence-audit.moodBefore?.valence)>=0.05 ||
+    Math.abs(audit.moodAfter?.arousal-audit.moodBefore?.arousal)>=0.1 ||
+    Object.values(audit.pulses??{}).some(v=>Math.abs(v)>=0.3);
+}
+
 function personaLifeBaselinePrefs(profile = null) {
   const tid = profile?.templateId ?? profile?.id ?? '';
   if (tid === 'kaka') {
@@ -894,6 +914,15 @@ export class CompanionAffectStore {
    * Read-only reverse-chronological sanitized change feed for D5 pagination (0 writes).
    * Never returns raw appraisal JSON, chat text, or source message content.
    */
+  moodTimeline(companionId) {
+    this.#ready();
+    const rows=this.#db.prepare(`SELECT seq,observed_at,audit FROM affect_event
+      WHERE companion_id=? AND status='active' ORDER BY seq DESC LIMIT 500`).all(companionId);
+    return rows.filter(r=>significantMood(JSON.parse(r.audit))).map(r=>({
+      eventId:'mood:'+r.seq,occurredAt:r.observed_at
+    }));
+  }
+
   listChanges(companionId, { kind = 'all', beforeSeq = null, limit = 10 } = {}) {
     this.#ready();
     if (!validId(companionId)) fail('COMPANION_INVALID_ID');
@@ -931,9 +960,9 @@ export class CompanionAffectStore {
       let audit = {};
       try { audit = JSON.parse(r.audit || '{}'); } catch { audit = {}; }
       const itemKind = kind === 'relation'
-        ? (audit.relationChanged ? 'relation' : null)
+        ? (Object.values(audit.appliedRelationDelta??{}).some(Boolean) ? 'relation' : null)
         : kind === 'mood'
-          ? (audit.moodChanged ? 'mood' : null)
+          ? (significantMood(audit) ? 'mood' : null)
           : r.kind;
       if (!itemKind) continue;
       mapped.push({
@@ -988,17 +1017,16 @@ export class CompanionAffectStore {
   /**
    * 100% read-only query of valid real settled receipts up to frozen timestamp `upToAt`.
    */
-  listLifeReceipts(companionId, { upToAt = null, limit = 512 } = {}) {
+  listLifeReceipts(companionId, { upToAt = null, limit = 512, curated = false } = {}) {
     this.#ready();
     if (!validId(companionId)) fail('COMPANION_INVALID_ID');
     const max = Math.max(1, Math.min(512, Number.isSafeInteger(limit) ? limit : 512));
     const hasCap = Number.isSafeInteger(upToAt);
-    const sql = hasCap
-      ? 'SELECT seq, root, phase, receipt_id, kind, occurred_at, status, source_ids FROM persona_life_receipts WHERE companion_id=? AND valid=1 AND occurred_at<=? ORDER BY occurred_at DESC, seq DESC LIMIT ?'
-      : 'SELECT seq, root, phase, receipt_id, kind, occurred_at, status, source_ids FROM persona_life_receipts WHERE companion_id=? AND valid=1 ORDER BY occurred_at DESC, seq DESC LIMIT ?';
-    const rows = hasCap
-      ? this.#db.prepare(sql).all(companionId, upToAt, max)
-      : this.#db.prepare(sql).all(companionId, max);
+    const statement=this.#db.prepare(`SELECT seq, root, phase, receipt_id, kind, occurred_at, status, source_ids
+      FROM persona_life_receipts WHERE companion_id=? AND valid=1
+      ${curated?"AND kind IN ('reminder','checkin','reward')":''}
+      ${hasCap?'AND occurred_at<=?':''} ORDER BY occurred_at DESC, seq DESC LIMIT ?`);
+    const rows=hasCap?statement.all(companionId,upToAt,max):statement.all(companionId,max);
     return rows.map(r => {
       let sourceIds = [];
       try { sourceIds = JSON.parse(r.source_ids || '[]'); } catch { sourceIds = []; }
@@ -1020,7 +1048,7 @@ export class CompanionAffectStore {
    * Never invoked by read-only GET endpoints.
    */
   checkpointPersonaLife(companionId, {
-    fence,
+    fence, space=null,
     now = Date.now(),
     zone = 'UTC',
     profile = null,
@@ -1040,6 +1068,9 @@ export class CompanionAffectStore {
       const publicRev = row?.public_revision ?? 0;
       const lastOrder = row?.last_public_order ?? 0;
 
+      const bound=row?.dirty?lifeState:bindInitialLife(lifeState,fence,space);
+      if(bound!==lifeState){lifeState=bound;lifeRev++;}
+      if(lifeState&&lifeState.fence?.memorySpaceId!==fence.memorySpaceId)return {ok:false,reason:'stale'};
       if (!lifeState) {
         const seed = 'life-' + createHash('sha256').update(`${companionId}|${fence.memorySpaceId}|${now}`).digest('hex').slice(0, 16);
         lifeState = createLifeState({ fence, now, zone, seed, enabled, preferences: prefs });

@@ -480,7 +480,7 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace(),
         const refresh=refreshers.get(agent);
         const tryShared=async gap=>{
           if(payload.signal?.aborted||!refresh||plan.shared<65)return;
-          const maxContextTokens=Math.max(1024,plan.snapshotTokens-Math.max(256,gap+128));
+          const maxContextTokens=Math.max(1024,plan.snapshotTokens-Math.max(512,gap+256,plan.estimate-plan.threshold+128));
           try{sharedProgress=await refresh({signal:payload.signal,maxContextTokens,hard:plan.hard});}
           catch(cause){sharedError=cause?.code??'unknown';}
         };
