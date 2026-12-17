@@ -211,13 +211,14 @@ test('refund cancels only pending reward fact, invalidates claimed mixed draft, 
  assert.deepEqual(f.calls[1].intent.completions.map(e=>e.event_id),['reward:z']);
  assert.equal(rewardBalance(f.store.read(),false),0);
 });
-test('sample, disabled selection and restored reward history never dispatch new feedback',async()=>{
+test('authorized manual sample actions dispatch together while disabled and restored history stay silent',async()=>{
  for(const sample of [true,false]){
   const f=fixture({sample});
   if(sample)await f.s.settings({companion_id:f.profile.id,enabled:true});
   f.complete('a');f.s.reward({type:'add',reward_id:'r',title:'Reward',cost:1});
   f.s.reward({type:'redeem',reward_id:'r',redemption_id:'x'});
-  await f.s.dispatch();assert.equal(f.calls.length,0);assert.equal(f.store.read().batches.length,0);
+  await f.s.dispatch();assert.equal(f.calls.length,sample?1:0);assert.equal(f.store.read().batches.length,sample?1:0);
+  if(sample)assert.deepEqual(f.store.read().batches[0].event_ids,['a','reward:x']);
   if(!sample){
    const fresh=fixture();await fresh.s.settings({companion_id:fresh.profile.id,enabled:true});
    const remote=f.s.ledgerPreview({mode:'upload',remote:null,feedback:null}).document;

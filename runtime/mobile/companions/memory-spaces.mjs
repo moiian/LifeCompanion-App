@@ -159,7 +159,13 @@ export class CompanionMemorySpaces {
       return snapshotProfile(profile, value.companionId);
     });
   }
-  current(companionId) { return serial(this.vault, () => this.#binding(this.#db(db => this.#current(db, companionId)))); }
+  current(companionId,{inspectBinding=false}={}) {
+    return serial(this.vault,()=>this.#db(db=>{
+      const binding=this.#binding(this.#current(db,companionId));
+      if(binding&&inspectBinding)binding.initialBinding=!db.prepare('SELECT 1 FROM spaces WHERE companion_id=? AND id<>? LIMIT 1').get(companionId,binding.memorySpaceId);
+      return binding;
+    }));
+  }
   list({ state } = {}) {
     if (state !== undefined && !states.has(state)) return Promise.reject(Object.assign(new Error('COMPANION_MEMORY_STATE_INVALID'), { code: 'COMPANION_MEMORY_STATE_INVALID' }));
     return serial(this.vault, () => this.#db(db => db.prepare('SELECT * FROM spaces' + (state ? ' WHERE state=?' : '') + ' ORDER BY id')

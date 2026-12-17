@@ -3,7 +3,7 @@ import { isAgentLoopRequest, CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/d
 import { toolPairingBalancedBefore, toolPairingBalancedAfter } from '@deepseek-ai/dsh-compaction';
 import { retirePlannerSnapshots, retireFailedPlannerInputs } from './planner-snapshots.mjs';
 
-import {createContextTrace,smallWindow,requestStats,hardPressure,pressureThreshold,summaryReasoningEffort,compactionErrorCode,piEffectiveMaxTokens} from './context-budget.mjs';
+import {createContextTrace,deferChatArchive,smallWindow,requestStats,hardPressure,pressureThreshold,summaryReasoningEffort,compactionErrorCode,piEffectiveMaxTokens} from './context-budget.mjs';
 export * from './context-budget.mjs';
 const failure=code=>({type:'finish',reason:{kind:'error',failure:{code,message:code}}});
 const DETERMINISTIC_ARCHIVE_TEXT = Object.freeze({
@@ -326,13 +326,16 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace(),
         const range=step&&engine?priorTurnCompactionRange(agent.session,step.turn):null;
         const nodes=meter?.nodes??[],first=range?nodes.findIndex(n=>n.seq===range.start):-1;
         const history=first<0?0:nodes.slice(first,nodes.findIndex(n=>n.seq===range.end)+1).reduce((n,item)=>n+item.tokens,0);
-        const shared=refreshers.has(agent)?Math.max(0,stats.snapshotTokens-2048):0;
+        const shared=refreshers.has(agent)?Math.max(0,stats.snapshotTokens-(hard?1024:2048)):0;
         const gap=Math.max(1,estimate-(hard?window-cap-256:threshold)+1);
         const key=createHash('sha256').update(JSON.stringify([request.provider,request.model,window,cap,
           range,history,request.messages.filter(m=>m.role==='user'||m.source?.kind==='runtime-context')
             .map(m=>m.content)])).digest('hex');
         const last=stalled.get(agent),nativeSuppressed=!hard&&isNativeNoGain(agent,range,true);
         if(!step)decision='no-step';
+        else if(!hard&&chatDeterministicAgents.has(agent)&&deferChatArchive({
+          window,cap,estimate,history,snapshotTokens:stats.snapshotTokens
+        }))decision='defer-archive';
         else if(!hard&&last?.key===key&&Date.now()<last.until)decision='no-progress';
         else if(!hard&&(history<256||nativeSuppressed)&&shared<65)decision='no-progress';
         else if(step.attempts>=2||(!hard&&step.attempts>0))decision='retry-limit';
@@ -480,7 +483,7 @@ export function installPlannerAdmission(ctx,getAgent,trace=createContextTrace(),
         const refresh=refreshers.get(agent);
         const tryShared=async gap=>{
           if(payload.signal?.aborted||!refresh||plan.shared<65)return;
-          const maxContextTokens=Math.max(1024,plan.snapshotTokens-Math.max(256,gap+128));
+          const maxContextTokens=Math.max(1024,plan.snapshotTokens-Math.max(512,gap+256,plan.estimate-plan.threshold+128));
           try{sharedProgress=await refresh({signal:payload.signal,maxContextTokens,hard:plan.hard});}
           catch(cause){sharedError=cause?.code??'unknown';}
         };

@@ -254,13 +254,17 @@ function safeEvent(e,now){
 }
 // The host owns bounded queries, authorization and revision. Cursor is an
 // opaque-to-UI anchor (not an authorization credential); bind to exact view.
-export function timelinePage({fence,revision,now,virtual=[],publicEvents=[],receipts=[],sourceUsable,filter='all',cursor=null,limit=10,moreBefore=false}){
+export function timelinePage({fence,revision,now,moods=[],virtual=[],publicEvents=[],receipts=[],sourceUsable,filter='all',cursor=null,limit=10,moreBefore=false}){
   const invalid=reason=>({items:[],nextCursor:null,hasMore:false,cursorInvalid:reason==='cursor',reason});
-  if(!validFence(fence)||!rev(revision)||!time(now)||!FILTERS.includes(filter)||![virtual,publicEvents,receipts].every(x=>Array.isArray(x)&&x.length<=P.maxTimelineInput)||typeof sourceUsable!=='function')return invalid('invalid');
+  if(!validFence(fence)||!rev(revision)||!time(now)||!FILTERS.includes(filter)||![moods,virtual,publicEvents,receipts].every(x=>Array.isArray(x)&&x.length<=P.maxTimelineInput)||typeof sourceUsable!=='function')return invalid('invalid');
   const m=new Map(), add=e=>{if(!e)return;const old=m.get(e.eventId);if(!old||e.occurredAt<old.occurredAt||(e.occurredAt===old.occurredAt&&cmp(JSON.stringify(e),JSON.stringify(old))<0))m.set(e.eventId,e);};
+  if(filter==='all')for(const e of moods){
+    if(/^mood:[0-9]+$/.test(e?.eventId)&&time(e.occurredAt)&&e.occurredAt<=now)
+      add({eventId:e.eventId,occurredAt:e.occurredAt,sourceType:'affect',kind:'mood',status:'completed',emoji:'💭'});
+  }
   for(const e of virtual){const v=asVirtual(e,now);if(v)add(v);}
   for(const e of publicEvents){if(e?.sourceType==='public')add(safeEvent(e,now));}
-  for(const r of receipts)add(normalizeReceipt(r,{fence,now,sourceUsable}));
+  for(const r of receipts)if(filter!=='all'||['checkin','reward','reminder'].includes(r?.kind))add(normalizeReceipt(r,{fence,now,sourceUsable}));
   const rows=[...m.values()].filter(e=>matches(e,filter)).sort(byLatest);
   let start=0;
   if(cursor!==null){

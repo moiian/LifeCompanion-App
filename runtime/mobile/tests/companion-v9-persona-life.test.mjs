@@ -90,6 +90,9 @@ test('only real settled receipts, multiple bubbles and stable pagination',()=>{
  const v=advanceLife(make(),context()).current;
  const p=reducePublic(createPublicState(F),proposal(),trusted(createPublicState(F)));
  const args={...context(),revision:1,virtual:[v],publicEvents:pv(p.state).events,receipts:[r,receipt({receiptId:'bubble-2'}),receipt({root:'learn-root',kind:'maintenance',phase:'completed',status:'completed'})],sourceUsable:check,limit:2};
+ const curated=timelinePage({...args,filter:'all',limit:25});
+ eq(curated.items.length,2);eq(curated.items.some(e=>['chat','maintenance'].includes(e.kind)),false);
+ args.moods=[{eventId:'mood:1',occurredAt:T},{eventId:'mood:2',occurredAt:T}];
  const a=timelinePage(args),b=timelinePage({...args,cursor:a.nextCursor});eq(a.items.length,2);eq(b.items.length,2);eq(new Set([...a.items,...b.items].map(e=>e.eventId)).size,4);eq(b.hasMore,false);
  eq(timelinePage({...args,cursor:a.nextCursor,revision:2}).cursorInvalid,true);eq(timelinePage({...args,cursor:a.nextCursor,now:T+1}).cursorInvalid,true);
  eq(timelinePage({...args,filter:'actual',limit:25}).items.length,2);eq(timelinePage({...args,filter:'life'}).items.length,1);

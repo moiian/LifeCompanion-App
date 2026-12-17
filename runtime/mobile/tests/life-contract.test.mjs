@@ -27,6 +27,9 @@ test('complete/undo and duplicate event receipt',()=>{
  const s=fixture();assert.equal(act(s,'one').changed,true);assert.equal(act(s,'one').changed,false);
  assert.equal(act(s,'two').changed,false);assert.equal(lifeView(s,epoch).points,2);
  assert.throws(()=>act(s,'one','b'));assert.equal(act(s,'three','a','undo').changed,true);assert.equal(lifeView(s,epoch).points,0);
+ const history=lifeQuery(s,{section:'history'},epoch).events;
+ assert.deepEqual(history.map(e=>e.net_status),['reversal','undone']);
+ assert.ok(history.every(e=>!e.currently_completed));
  assert.equal(act(s,'four').changed,true);assert.equal(lifeView(s,epoch).points,2);
 });
 test('plan update retains earned values and rejects stale or conflicting docs',()=>{
@@ -46,7 +49,7 @@ test('pending facts never delay first eligibility; undo and authorization',()=>{
  setSettings(s,{companion_id:'fixture',enabled:false});assert.equal(batchFacts(s,b,epoch).length,0);
 });
 test('no feedback from different sample domain, expiry and stale day',()=>{
- const s=fixture();act(s,'one');assert.equal(s.batches.length,0);assert.equal(batchFacts(s,s.batches[0],epoch+300000).length,0);
+ const s=fixture();act(s,'one');assert.equal(s.batches.length,1);assert.equal(batchFacts(s,s.batches[0],epoch)[0].sample,true);assert.equal(batchFacts(s,s.batches[0],epoch+300000).length,0);
  assert.throws(()=>act(s,'two','b','complete',epoch+86400000));
  assert.equal(feedbackDocument(s,2).events.length,1);
  applyPlan(s,{...plan,sample:false,revision:2,goals:[{id:'g',title:'Real',description:''}],tasks:[{...plan.tasks[0],id:'r',goal_id:'g'}]});

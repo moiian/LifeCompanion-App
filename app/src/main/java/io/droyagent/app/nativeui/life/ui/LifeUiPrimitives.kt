@@ -1,10 +1,8 @@
 package io.droyagent.app.nativeui.life.ui
 
 import io.droyagent.app.R
-import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
@@ -189,11 +187,18 @@ internal val LocalLifePalette = staticCompositionLocalOf {
     }
 }
 internal fun checkInFeedback(view:View,enabled:Boolean,reward:Boolean) {
-    if(enabled) view.performHapticFeedback(if(reward && android.os.Build.VERSION.SDK_INT>=30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK)
+    if(!enabled)return
+    val played=runCatching {
+        val vibrator=view.context.getSystemService(android.os.Vibrator::class.java)
+        if(vibrator?.hasVibrator()!=true)return@runCatching false
+        vibrator.vibrate(android.os.VibrationEffect.createOneShot(if(reward) 45L else 24L,android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+        true
+    }.getOrDefault(false)
+    if(!played)view.performHapticFeedback(if(reward) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK)
 }
 
 /** Kenney Interface Sounds (1.0), CC0. See res/raw/life_tabler_notice.txt.
- * Play only for a real successful action; respect silent/vibrate/DND and system volume. */
+ * Play only for a real successful action; Android controls media routing and volume. */
 internal fun playLifeChime(context:Context,enabled:Boolean,reward:Boolean) {
     // A committed receipt owns this short-lived playback, not the Composable's
     // coroutine scope. The main looper receives MediaPlayer completion/error.
@@ -201,17 +206,7 @@ internal fun playLifeChime(context:Context,enabled:Boolean,reward:Boolean) {
     val handler=Handler(Looper.getMainLooper())
     val kind=if(reward) "reward" else "check_in"
     fun trace(reason:String) { Log.d("LifeChime","kind=$kind reason=$reason") }
-    fun gate():String? {
-        if(!enabled)return "app_disabled"
-        val am=app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val nm=app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        return LifeUiPolicy.soundBlock(enabled,
-            am.ringerMode==AudioManager.RINGER_MODE_NORMAL,
-            am.getStreamVolume(AudioManager.STREAM_SYSTEM)>0,
-            nm.currentInterruptionFilter==NotificationManager.INTERRUPTION_FILTER_ALL,
-            android.provider.Settings.System.getInt(app.contentResolver,
-                android.provider.Settings.System.SOUND_EFFECTS_ENABLED,1)!=0)
-    }
+    fun gate()=LifeUiPolicy.soundBlock(enabled)
     val play=Runnable {
         var player:MediaPlayer?=null
         var released=false
@@ -231,7 +226,7 @@ internal fun playLifeChime(context:Context,enabled:Boolean,reward:Boolean) {
             val audio=MediaPlayer()
             player=audio
             audio.setAudioAttributes(AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             val sound=if(reward) R.raw.life_reward_success else R.raw.life_checkin_success
             app.resources.openRawResourceFd(sound).use { fd ->

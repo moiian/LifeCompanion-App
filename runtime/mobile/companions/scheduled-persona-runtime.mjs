@@ -85,29 +85,27 @@ export const scheduledAppointmentMethods = {
   async completeScheduledAppointment(id,profile,record,source,signal,{contextual=false}={}) {
     if(record.confirmationCommittedAtUtc)return true;
     const state=this.state(id),controller=new AbortController();
-    const busy=[...this.states.entries()].some(([other,live])=>other===id?
-      (live.pending.length||live.dispatching||live.chatOperations.size>1||this.live.get(other)?.status==='running'):
-      (live.pending.length||live.dispatching||live.chatOperations.size||this.live.get(other)?.status==='running'));
-    const canGenerate=record.contentState==='pending'&&!this.scheduledPersonaGenerating&&
-      (contextual||!busy)&&!state.stopPending&&!!profile.model;
+    // The scheduler serializes physical streams. A running Planner may be
+    // finishing its last tool receipt and is not a reason to skip the queue.
+    const canGenerate=record.contentState==='pending'&&!state.stopPending&&!state.chatCancelRequested&&!!profile.model;
     let pair={kind:'fallback'};
     if(canGenerate){
-      this.scheduledPersonaGenerating=true;
-      if(!contextual)state.replyAbort=controller;
+      this.scheduledPersonaGenerating=(this.scheduledPersonaGenerating||0)+1;
+      if(!contextual&&!state.replyAbort)state.replyAbort=controller;
       const finishScheduled=this.maintenance?.begin?.('scheduled-persona',id);
       try {
         const dueDeadline=Math.min(Date.now()+20000,Math.max(Date.now()+2000,record.dueAtUtc-2000));
         pair=await generateScheduledPersona({record,persona:localizedProfile(profile,this.locale()),sourceText:source.text??source.transcript,
           locale:this.locale(),signal:AbortSignal.any([signal??this.lifetime.signal,this.lifetime.signal,controller.signal]),
           generate:async({system,input},modelSignal)=>{
-            if(!contextual)await this.preemptBackgroundLearning(profile.model);
+            this.preemptBackgroundLearning(profile.model);
             modelSignal.throwIfAborted();
             return this.generate(profile,system,input,{signal:modelSignal,kind:'scheduled-persona',deadline:dueDeadline});
           }});
       } finally {
         finishScheduled?.();
         if(state.replyAbort===controller)state.replyAbort=null;
-        this.scheduledPersonaGenerating=false;
+        this.scheduledPersonaGenerating=Math.max(0,this.scheduledPersonaGenerating-1);
       }
     }
     return this.reminderMutation(async()=>{

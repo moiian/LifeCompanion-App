@@ -132,7 +132,7 @@ export function setSettings(state,input) {
 }
 function batchAdd(state,key,sample,epoch,batchId) {
   const settings=normalizeSettings(state.settings);
-  if(sample!==false||!settings.enabled)return;
+  if(typeof sample!=='boolean'||state.plan?.sample!==sample||!settings.enabled)return;
   for(const [index,target] of settings.companion_ids.entries()){
     let b=state.batches.find(x=>x.status==='pending'&&x.companion_id===target&&x.expires>epoch&&x.event_ids.length<64);
     if(!b){b={id:batchId+':'+index,companion_id:target,status:'pending',first:epoch,due:epoch,expires:epoch+EXPIRY_MS,event_ids:[]};state.batches.push(b);}
@@ -158,14 +158,15 @@ export function batchFacts(state,b,epoch) {
   const settings=normalizeSettings(state.settings);
   if(!b||!['pending','claimed','sent'].includes(b.status)||epoch>=b.expires
     ||!settings.enabled||!settings.companion_ids.includes(b.companion_id))return [];
-  if(state.plan?.sample!==false)return [];
-  const active=activeCompletions(state.events),events=new Map([...active.values()].filter(e=>e.sample===false).map(e=>[e.event_id,e]));
+  const sample=state.plan?.sample;
+  if(typeof sample!=='boolean')return [];
+  const active=activeCompletions(state.events),events=new Map([...active.values()].filter(e=>e.sample===sample).map(e=>[e.event_id,e]));
   const refunded=new Set((state.refunds??[]).map(r=>r.redemption_id));
-  const rewards=new Map((state.redemptions??[]).filter(r=>r.sample===false&&!refunded.has(r.id)).map(r=>[rewardKey(r.id),r]));
+  const rewards=new Map((state.redemptions??[]).filter(r=>r.sample===sample&&!refunded.has(r.id)).map(r=>[rewardKey(r.id),r]));
   return b.event_ids.flatMap(key=>{
     const e=events.get(key),r=rewards.get(key);
-    if(e&&epoch<Date.parse(e.at)+EXPIRY_MS)return [{kind:'check_in',event_id:key,title:e.title,completed_at:e.at,sample:false}];
-    if(r&&epoch<Date.parse(r.at)+EXPIRY_MS)return [{kind:'reward_redeemed',event_id:key,title:r.title,redeemed_at:r.at,cost:r.cost,sample:false}];
+    if(e&&epoch<Date.parse(e.at)+EXPIRY_MS)return [{kind:'check_in',event_id:key,title:e.title,completed_at:e.at,sample}];
+    if(r&&epoch<Date.parse(r.at)+EXPIRY_MS)return [{kind:'reward_redeemed',event_id:key,title:r.title,redeemed_at:r.at,cost:r.cost,sample}];
     return [];
   });
 }
@@ -361,7 +362,14 @@ export function lifeQuery(state,input,epoch) {
     const rows=lifeView(state,epoch).rows.filter(r=>!r.archived);
     return {sample,day,total:rows.length,done:rows.filter(r=>r.done).length,rows:page(rows).map(({id,title,done,completion,count,target})=>({id,title,done,completion,count,target}))};
   }
-  if(input.section==='history')return {sample,events:page(state.events.filter(e=>e.sample===sample).reverse()).map(({title,day,type,at})=>({title,day,type,at}))};
+  if(input.section==='history'){
+    const events=state.events.filter(e=>e.sample===sample),active=activeCompletions(events);
+    return {sample,events:page(events.reverse()).map(({title,day,type,at,event_id,instance_id,undo_of})=>({
+      title,day,type,at,event_id,instance_id,...(undo_of?{undo_of}:{}),
+      net_status:type==='undo'?'reversal':active.get(instance_id)?.event_id===event_id?'completed':'undone',
+      currently_completed:active.has(instance_id)
+    }))};
+  }
   invalid();
 }
 function rewardView(state,r){

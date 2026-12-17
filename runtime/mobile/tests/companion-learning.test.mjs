@@ -1119,3 +1119,22 @@ test('V8 E2 short answer after prior assistant question is not deferred or suppl
   assert.ok(observed.priorContext.some(message=>message.text==='明天继续合成任务，可以吗？'&&message.contextOnly&&!Object.hasOwn(message,'id')));
   assert.equal((await f.store.getState('kaka')).factsThroughMessageId,'short-answer');
 });
+
+test('facts after stop require evidence, cool down invalid output and commit a corrected page',async t=>{
+  const f=await fixture(t);
+  await f.append('u1','I enjoy reading.');
+  let calls=0;
+  f.learning.generate=async(_profile,system)=>{
+    assert.match(system,/claimType/);
+    const item={kind:'preference',text:'Enjoys reading',sourceIds:['u1']};
+    if(++calls>1)Object.assign(item,{claimType:'statement',evidence:[{sourceId:'u1',quote:'I enjoy reading.'}]});
+    return JSON.stringify({...emptyLearning(),memories:[item]});
+  };
+  const opts={maxLanguageBatches:0,compact:false};
+  await assert.rejects(f.learning.maintain('kaka',opts),code('COMPANION_LEARNING_EVIDENCE_REQUIRED'));
+  await f.learning.maintain('kaka',opts);
+  assert.equal(calls,1);
+  assert.equal((await f.store.getState('kaka')).factLearningCursor,undefined);
+  await f.learning.maintain('kaka',{...opts,force:true});
+  assert.equal((await f.store.getState('kaka')).factLearningCursor,'seq:1');
+});

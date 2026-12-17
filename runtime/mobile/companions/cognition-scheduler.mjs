@@ -249,7 +249,7 @@ export class CognitionScheduler {
     if (job && job.attemptBudget != null && job.attempts >= job.attemptBudget) fail('COGNITION_ATTEMPT_BUDGET_EXCEEDED');
     const slot = this.#backend(backendKey);
 
-    if (priority >= COGNITION_PRIORITIES.proactive) {
+    if (priority >= COGNITION_PRIORITIES['scheduled-persona']) {
       this.preemptCancelable(backendKey, 'higher_priority');
     }
 
