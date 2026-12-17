@@ -1,4 +1,4 @@
-import { fitPlannerSnapshot, pressureThreshold, jsonEstimate } from './context-budget.mjs';
+import { traceFailureCode, fitPlannerSnapshot, pressureThreshold, jsonEstimate } from './context-budget.mjs';
 import { createContextTrace, installPlannerAdmission, createFinalAdmissionGuard, historyBudget, smallWindowControls, summaryReasoningEffort, requestStats, hardPressure, chatReplyReceipt, replyImageIds, requiredReplyImageIds, unifiedInputBudget, textEstimate, plannerContextText, compactionErrorCode, replyVisualCapability } from './context-pressure.mjs';
 import { companionReplyText, parseReplyBubbles } from './reply-text.mjs';
 import { inputBatchDelay } from './input-timing.mjs';
@@ -2185,12 +2185,13 @@ export class CompanionRuntime {
             this.scheduleIdleEdges(id);
           });
         }
-        finish=controller.signal.aborted?(controller.signal.reason==='foreground_chat'?'yielded':'aborted'):'failed';
+        finish=controller.signal.aborted?(controller.signal.reason==='foreground_chat'?'yielded':'aborted')
+          :this.lifetime.signal.aborted&&traceFailureCode(error)==='AbortError'?'aborted':'failed';
         if(controller.signal.aborted&&controller.signal.reason==='foreground_chat')return {yielded:true,hasMore:true};
         throw error;
       } finally {
         this.contextTrace.emit('learning-end',id,{kind:'memory-learning',finish,
-          error:failure?.code??failure?.cause?.code??failure?.name,learningScope:failure?.learningScope,hasMore:!!result?.hasMore,elapsedMs:Date.now()-startedAt});
+          error:traceFailureCode(failure),learningScope:failure?.learningScope,hasMore:!!result?.hasMore,elapsedMs:Date.now()-startedAt});
         if(this.learningSignals.get(id)===controller)this.learningSignals.delete(id);
         this.learningRoutes.delete(id);
         state.learningPromise=null;

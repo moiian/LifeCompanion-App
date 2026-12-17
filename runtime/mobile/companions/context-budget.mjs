@@ -218,6 +218,11 @@ const alarmModes=new Set(['exact','inexact','process','none']);
 const noticeOutcomes=new Set(['delivered','published','suppressed','quiet_suppressed','disabled','failed','unknown','none']);
 const learningScopes=new Set(['facts','language','summary','affect_growth']);
 const learningStages=new Set(['facts','learn_style','learn_jargon','expression_evaluation','expression_review','jargon_inference','memory_query','summary','affect_growth']);
+// AbortSignal.throwIfAborted() can throw a DOMException with numeric code 20.
+export function traceFailureCode(error) {
+  if(error?.name==='AbortError'||error?.cause?.name==='AbortError')return 'AbortError';
+  return error?.code??error?.cause?.code??error?.name;
+}
 const safeError=value=>errorCodes.has(value)?value:'unknown';
 const MAX_TRACE_BYTES = 512 * 1024;
 const KEEP_TRACE_BYTES = 256 * 1024;
@@ -289,7 +294,7 @@ export function createContextTrace(home=process.env.DSH_HOME) {
         if(chunk.type==='finish'){finish=chunk.reason?.kind;error=chunk.reason?.failure?.code;}
         yield chunk;
       }
-    }catch(cause){error=cause?.code??cause?.cause?.code??cause?.name??'unknown';finish='error';throw cause;}
+    }catch(cause){error=traceFailureCode(cause)??'unknown';finish='error';throw cause;}
     finally {emit('request-end',session,{...shared,finish,error,...Object.fromEntries(numericFields.filter(key=>usage&&Object.hasOwn(usage,key)).map(key=>[key,usage[key]])),hasUsage:!!usage,reasoningChars,textChars,elapsedMs:Date.now()-started,...(ttftMs!==undefined?{ttftMs}:{})});}
   }
   return {enabled,emit,stream};

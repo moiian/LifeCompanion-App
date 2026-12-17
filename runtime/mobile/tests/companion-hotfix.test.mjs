@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {deferChatArchive,fitPlannerSnapshot,textEstimate,pressureThreshold,smallWindowControls,createContextTrace} from '../companions/context-budget.mjs';
+import {traceFailureCode,deferChatArchive,fitPlannerSnapshot,textEstimate,pressureThreshold,smallWindowControls,createContextTrace} from '../companions/context-budget.mjs';
 import {bindInitialLife,buildLifeFence,CompanionAffectStore} from '../companions/affect-store.mjs';
 import {CognitionScheduler} from '../companions/cognition-scheduler.mjs';
 import {lifeView} from '../companions/persona-life/index.mjs';
@@ -80,8 +80,12 @@ test('diagnostics retain only sanitized learning and pressure outcomes',async t=
   const trace=createContextTrace(dir);
   for(const event of ['tail-projection','epoch-needed','affect-appraisal','learning-end'])
     trace.emit(event,'private',{affectOutcome:'applied',error:'COMPANION_LEARNING_EVIDENCE_REQUIRED',text:'private'});
+  const signal=AbortSignal.abort();
+  assert.equal(traceFailureCode(signal.reason),'AbortError');
+  trace.emit('learning-end','private',{finish:'aborted',error:traceFailureCode(signal.reason)});
   const log=await readFile(join(dir,'logs/context-trace.jsonl'),'utf8');
-  assert.equal(log.trim().split('\n').length,4);
+  assert.equal(log.trim().split('\n').length,5);
+  assert.match(log,/AbortError/);
   assert.doesNotMatch(log,/private|unknown/);
   assert.match(log,/applied/);
 });
