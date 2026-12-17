@@ -5,6 +5,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -136,7 +140,9 @@ fun CompanionChatScreen(
         onDispose { NativeRuntimeHost.presentCompanion(notificationOwner, companion.id, false) }
     }
     val active = state.status.processing
-    val status = companionStatusLabel(state.status, state.stopRequested)
+    val friendly = rememberSaveable(companion.id) { kotlin.random.Random.nextBoolean() }
+    val presence = chatPresence(state.status, state.stopRequested, friendly)
+    val needsModel = companionNeedsModel(state.status.error)
 
     // Newest-first items with reverse layout start at the bottom before their first
     // frame. Images decoded above the viewport cannot push the reader off the tail.
@@ -182,15 +188,21 @@ fun CompanionChatScreen(
                 Row(Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 72.dp).padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     DroyIconAction(R.drawable.native_companion_arrow_back, stringResource(R.string.native_companion_back), onBack)
-                    Row(Modifier.weight(1f).clickable(role = Role.Button,
-                        onClickLabel = stringResource(R.string.stage_profile_of, companion.name)) { onOpenPersonaStage(companion.id) }
-                        .heightIn(min = 56.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CompanionAvatar(companion.name, companion.avatarUrl, imageLoader, size = 40.dp)
-                        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                            Text(companion.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (status != null) Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    CompanionAvatar(companion.name, companion.avatarUrl, imageLoader, size = 40.dp,
+                        onClick = { onOpenPersonaStage(companion.id) },
+                        label = stringResource(R.string.stage_profile_of, companion.name))
+                    Column(Modifier.weight(1f).padding(start = 8.dp, top = 8.dp, bottom = 8.dp)) {
+                        Text(companion.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (presence != ChatPresence.Typing) PresenceBadge(presence)
+                            Text(stringResource(presence.label), style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite })
+                            if (presence == ChatPresence.Away && !needsModel) {
+                                DroyIconAction(R.drawable.native_ui_refresh, stringResource(R.string.native_companion_regenerate),
+                                    model::retryTurn, Modifier.testTag("native-companion-regenerate"),
+                                    enabled = state.runtime.ready && state.status.canRetryChat && !state.stopRequested)
+                            }
                         }
                     }
                     DroyIconAction(R.drawable.native_companion_more_vert, stringResource(R.string.native_companion_profile),
@@ -207,19 +219,10 @@ fun CompanionChatScreen(
                 stringResource(R.string.native_companion_configure_model), model::dismissError, onConfigureModels,
                 Modifier.padding(horizontal = 16.dp, vertical = 4.dp), actionIcon = R.drawable.native_ui_model, actionLabel = stringResource(R.string.native_companion_model))
             else CompanionError(state.error, model::dismissError, model::refresh, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-            if (!replyNoticeDismissed && (state.status.phase == "error" || state.status.error != null)) {
-                val needsModel = companionNeedsModel(state.status.error)
-                val retry: (() -> Unit)? = if (needsModel) onConfigureModels
-                    else if (state.runtime.ready && state.status.canRetryChat && !state.stopRequested) model::retryTurn else null
-                io.droyagent.app.nativeui.ui.DroyErrorNotice(
-                    stringResource(when {
-                        needsModel -> R.string.native_companion_configure_model
-                        retry == null -> R.string.native_companion_retry_busy
-                        else -> R.string.native_companion_reply_failed
-                    }),
-                    { replyNoticeDismissed = true }, retry, Modifier.testTag("native-companion-regenerate"),
-                    actionIcon = if (needsModel) R.drawable.native_ui_model else R.drawable.native_ui_refresh,
-                    actionLabel = stringResource(if (needsModel) R.string.native_companion_model else R.string.native_companion_regenerate))
+            if (!replyNoticeDismissed && needsModel && !companionNeedsModel(state.error)) {
+                io.droyagent.app.nativeui.ui.DroyErrorNotice(stringResource(R.string.native_companion_configure_model),
+                    { replyNoticeDismissed = true }, onConfigureModels, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    actionIcon = R.drawable.native_ui_model, actionLabel = stringResource(R.string.native_companion_model))
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 LazyColumn(state = list, reverseLayout = true, modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { focus.clearFocus(); keyboard?.hide() }) }.testTag("native-companion-history"),
@@ -425,4 +428,53 @@ private fun BoxScope.CompanionChatBackground(raw: String?, loader: CompanionImag
     }
     if (background != null) CompanionBackgroundImage(background.first, loader,
         Modifier.matchParentSize().testTag("native-companion-chat-background"), alignment = background.second, decodeSize = LocalWindowInfo.current.containerSize)
+}
+
+internal enum class ChatPresence(val label: Int) {
+    Online(R.string.chat_presence_online), Friendly(R.string.chat_presence_friendly),
+    Busy(R.string.chat_presence_busy), Away(R.string.chat_presence_away),
+    Dnd(R.string.chat_presence_dnd), Typing(R.string.chat_presence_typing)
+}
+
+internal fun chatPresence(status: NativeCompanionStatus, stopping: Boolean, friendly: Boolean) = when {
+    stopping || status.phase == "stopping" || status.phase == "stop_pending" -> ChatPresence.Dnd
+    status.phase == "error" || status.error != null -> ChatPresence.Away
+    status.phase == "waiting" -> ChatPresence.Busy
+    status.phase in setOf("thinking", "typing", "working") || status.chatExecution?.quiescent == false -> ChatPresence.Typing
+    friendly -> ChatPresence.Friendly
+    else -> ChatPresence.Online
+}
+
+@Composable
+private fun PresenceBadge(presence: ChatPresence) {
+    Canvas(Modifier.padding(end = 4.dp).size(12.dp)) {
+        val unit = size.width / 12f
+        fun point(x: Float, y: Float) = Offset(x * unit, y * unit)
+        val ink = Color.White
+        when (presence) {
+            ChatPresence.Online -> drawCircle(Color(0xFF28BF73))
+            ChatPresence.Friendly -> {
+                drawCircle(Color(0xFFFFCF45))
+                val face = Color(0xFF65440B)
+                drawCircle(face, unit * .7f, point(4f, 4.5f))
+                drawCircle(face, unit * .7f, point(8f, 4.5f))
+                drawArc(face, 15f, 150f, false, point(3f, 4f), Size(6 * unit, 5 * unit), style = Stroke(unit))
+            }
+            ChatPresence.Away -> {
+                drawCircle(Color(0xFF8993A1))
+                drawLine(ink, center, point(6f, 2f), unit)
+                drawLine(ink, center, point(9f, 7.5f), unit)
+            }
+            ChatPresence.Busy -> {
+                drawCircle(Color(0xFFF05C80))
+                drawLine(ink, point(2.5f, 6f), point(9.5f, 6f), 2 * unit)
+            }
+            ChatPresence.Dnd -> {
+                val pink = Color(0xFFF05C80)
+                drawCircle(pink, 5 * unit, style = Stroke(2 * unit))
+                drawLine(pink, point(2.5f, 2.5f), point(9.5f, 9.5f), 2 * unit)
+            }
+            ChatPresence.Typing -> Unit
+        }
+    }
 }

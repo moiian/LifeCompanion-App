@@ -81,6 +81,8 @@ async function publish(input) {
       const allowed=await beforeSend?.({message:structuredClone(message),index,draft:structuredClone(stored)});
       if(allowed===false)continue;
       await checkedDraft(input);
+      // No await between the final claim check and the synchronous SQLite write.
+      input.beforeAppend?.(stored);
       saved=await store.appendMessage(companionId,{...message,createdAt:new Date().toISOString()},{notification:true});
       newMessageIds.push(saved.id);
       checkSignal(signal);

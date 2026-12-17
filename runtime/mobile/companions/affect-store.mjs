@@ -1130,6 +1130,19 @@ export class CompanionAffectStore {
    * Soft-validates and atomically persists 1-2 explicit public expression proposals
    * (publish or withdraw) bound to a settled host root and source allowlist.
    */
+  // Receipts survive individual source invalidations, so deleting a post cannot reset the daily cap.
+  dynamicReceipts(companionId, day) {
+    const rows=this.#db.prepare("SELECT operation_id,created_at FROM persona_public_ops WHERE companion_id=? AND status='applied'").all(companionId);
+    const prefix='dynamic:'+day+':';
+    return rows.flatMap(row=>{
+      let operation;
+      try { operation=JSON.parse(row.operation_id); } catch { return []; }
+      const root=operation?.[2];
+      if(operation?.[3]!=='dynamic'||typeof root!=='string'||!root.startsWith(prefix))return [];
+      return [{trigger:root.slice(prefix.length).split(':')[0],at:row.created_at}];
+    });
+  }
+
   applyPublicExpressions(companionId, {
     proposals,
     fence,

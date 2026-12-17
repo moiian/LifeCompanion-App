@@ -36,16 +36,16 @@ const restartPhase=process.env.DROY_TEST_RESTART_PHASE;
 if(!restartPhase)test('packaged companion reopens the persisted chat across process restarts', {timeout:180000},async t=>{
   const home=await mkdtemp(join(tmpdir(),'droy-restart-'));
   t.after(()=>rm(home,{recursive:true,force:true}));
-  for(const phase of ['seed','interrupt','resume','legacy','overlap']){
-    const env={...process.env,DROY_TEST_RESTART_PHASE:phase,DROY_TEST_RESTART_HOME:phase==='overlap'?join(home,'overlap'):home};
+  for(const phase of ['seed','interrupt','resume','legacy','overlap','recall']){
+    const env={...process.env,DROY_TEST_RESTART_PHASE:phase,DROY_TEST_RESTART_HOME:['overlap','recall'].includes(phase)?join(home,phase):home};
     delete env.NODE_TEST_CONTEXT;
     const {stdout}=await promisify(execFile)(process.execPath,['--expose-internals',fileURLToPath(import.meta.url)],{env,timeout:42000}).catch(e=>assert.fail(phase+" "+e.stdout+" "+e.stderr));
-    assert.match(stdout,/RESTART_OK/);
+    assert.match(stdout,/RESTART_OK/,phase+' did not settle');
   }
 });
 test('packaged companions run isolated Planner and Replyer conversations without Root', {timeout:60000},async t=>{
   const home=restartPhase?process.env.DROY_TEST_RESTART_HOME:await mkdtemp(join(tmpdir(),'droy-companions-integration-'));
-  if(!restartPhase||restartPhase==='seed'||restartPhase==='overlap')await seedLegacyCompanionDb(join(home,'droy-companions'));
+  if(!restartPhase||restartPhase==='seed'||['overlap','recall'].includes(restartPhase))await seedLegacyCompanionDb(join(home,'droy-companions'));
   const reservation=createServer();await new Promise(r=>reservation.listen(0,'127.0.0.1',r));
   const port=reservation.address().port;await new Promise(r=>reservation.close(r));
   const native=createServer(async(req,res)=>{
@@ -91,7 +91,7 @@ test('packaged companions run isolated Planner and Replyer conversations without
   const {LlmAdapter}=await import(new URL('../../generated/dsh/node_modules/@deepseek-ai/dsh-llm/lib/index.js',import.meta.url));
   const calls=[],errors=[],scripts=new Map(),actions=[];ctx.on('agent/error',event=>errors.push(String(event.error)));
   class LocalModel extends LlmAdapter {
-    async resolveModel(provider,id){return {provider,id,name:'Local companion fixture',inputModalities:['text','image'],context:{contextWindow:restartPhase==='overlap'?16384:65536},defaultMaxTokens:2048};}
+    async resolveModel(provider,id){return {provider,id,name:'Local companion fixture',inputModalities:['text','image'],context:{contextWindow:['overlap','recall'].includes(restartPhase)?16384:65536},defaultMaxTokens:2048};}
     async listModels(provider){return [await this.resolveModel(provider,'kaka-model'),await this.resolveModel(provider,'maimai-model')];}
     async *stream(options){
       calls.push(options);
@@ -103,7 +103,7 @@ test('packaged companions run isolated Planner and Replyer conversations without
         assert.ok(schema.required.includes('reply_reference'));assert.ok(schema.required.includes('msg_id'));
         assert.equal(schema.properties.quoteReply.type,'boolean');
         assert.equal(schema.properties.appraisal.properties.cues.properties.praise.type,'number');
-        assert.equal(schema.properties.publicExpression.properties.sourceIds.items.type,'string');
+        assert.equal(schema.properties.publicExpression,undefined);
         assert.equal(schema.properties.intent,undefined);
         const owner=companions.owners.get(options.sessionId),script=scripts.get(options.sessionId);
         let step=script?.shift();
@@ -169,6 +169,31 @@ test('packaged companions run isolated Planner and Replyer conversations without
       assert.equal(agent.session.snapshotEvents().filter(e=>e.type==='user/message'&&e.data.source.kind==='user'&&contentText(e.data).includes(second)).length,1);
     }
     assert.equal((await companions.store.listMessages(id)).messages.filter(m=>m.role==='assistant').length,4);
+    console.log('RESTART_OK');
+    return;
+  }
+  if(restartPhase==='recall'){
+    const id='kaka',agent=await companions.agent(id),notices=[];
+    companions.subscribe(()=>{if(companions.status(id).error)notices.push('error');});
+    companions.learner.maintain=async()=>({});
+    const reply=msg_id=>({name:'companion_reply',args:{msg_id,reply_reference:'FIXTURE_GREETING'}});
+    // Exercise a real DSH open turn with a synthetic 16K provider. The
+    // retrieval adapter alone supplies a deliberately oversized evidence set.
+    for(let i=0;i<131;i++)await companions.store.appendMessage(id,{
+      id:'history-'+i,role:'user',status:'sent',type:'text',text:'Synthetic history '+i+' hello'.repeat(20),
+    });
+    const items=Array.from({length:12},(_,i)=>({
+      recordId:'record-'+i,revisionId:'rev-'+i,payload:{text:'synthetic memory '.repeat(120)},
+    }));
+    companions.learner.recall=async()=>({items});
+    const before=actions.length;
+    scripts.set(agent.id,[{name:'companion_recall',args:{query:'synthetic'}},reply('recall-input'),{name:'companion_quiet'}]);
+    companions.options.debounceMs=5;
+    await companions.submit(id,{clientId:'recall-input',text:'What do you remember?'});
+    await eventually(async()=>(await companions.store.getMessage(id,'recall-input'))?.status==='sent','16K recall continuation');
+    await agent.whenIdle();
+    assert.deepEqual(actions.slice(before).map(a=>a.name),['companion_recall','companion_reply','companion_quiet']);
+    assert.deepEqual(notices,[]);
     console.log('RESTART_OK');
     return;
   }

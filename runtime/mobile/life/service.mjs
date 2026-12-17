@@ -17,6 +17,8 @@ export class LifeService {
   constructor(runtime,{store,now=()=>Date.now(),uuid=randomUUID}={}) {
     this.runtime=runtime;this.now=now;this.uuid=uuid;
     this.store=store??new LifeStore(join(dirname(runtime.directory),'droy-life'));this.closed=false;
+    // Only claims made in this process can be proven unpublished.
+    this.unpublished=new Map();
     runtime.lifeCheckIn=this;
   }
   get hookReady(){return this.runtime.lifeCheckInSupported===true;}
@@ -32,7 +34,40 @@ export class LifeService {
     const key=result.receipt?'reward:'+result.receipt.id:result.event?.event_id;
     if(key&&this.store.read().batches.some(b=>b.status==='pending'&&b.event_ids.includes(key)))this.trace('eligible');
   }
-  action(input){const r=this.store.mutate(s=>applyAction(s,input,this.now(),this.uuid()));this.traceAction(r,input.type==='complete');this.arm();return r;}
+  mutateEvent(apply,input) {
+    const now=this.now(),superseded=[];
+    const result=this.store.mutate(state=>{
+      const result=apply(state,input,now,this.uuid());
+      if(!result.changed||!['complete','redeem'].includes(input.type))return result;
+      const key=result.receipt?'reward:'+result.receipt.id:result.event?.event_id;
+      for(const next of state.batches) {
+        if(next.status!=='pending'||!next.event_ids.includes(key))continue;
+        const id=next.companion_id,previous=this.unpublished.get(id);
+        const old=state.batches.find(b=>b.id===previous&&b.companion_id===id);
+        if(old?.status!=='claimed'||old.message_ids?.length)continue;
+        const facts=batchFacts(state,old,now);
+        if(!facts.length||facts.length+next.event_ids.length>64)continue;
+        // Rotate the claim identity atomically with the event. Stale drafts and
+        // late finish callbacks can only ever target the suppressed identity.
+        old.status='suppressed';
+        next.event_ids.unshift(...facts.map(f=>f.event_id));
+        delete next.retry_at;
+        superseded.push([id,previous]);
+      }
+      return result;
+    });
+    for(const [id,previous] of superseded) {
+      this.unpublished.delete(id);
+      this.runtime.interruptLifeFeedback?.(id,previous);
+    }
+    return result;
+  }
+  beginDelivery(id,batchId) {
+    if(!this.validBatch(id,batchId))return false;
+    if(this.unpublished.get(id)===batchId)this.unpublished.delete(id);
+    return true;
+  }
+  action(input){const r=this.mutateEvent(applyAction,input);this.traceAction(r,input.type==='complete');this.arm();return r;}
   checkedImport(state,input){
     fields(input,['expectedRevision','plan']);
     if(input.expectedRevision!==(state.plan?.revision??0))fail('LIFE_PLAN_CONFLICT');
@@ -46,7 +81,7 @@ export class LifeService {
   }
   editPlan(input){const r=this.store.mutate(s=>editPlan(s,input));this.arm();return r;}
   editTask(input){const r=this.store.mutate(s=>editTask(s,input));this.arm();return r;}
-  checkIn(input){const r=this.store.mutate(s=>applyCheckIn(s,input,this.now(),this.uuid()));this.traceAction(r,input.type==='complete');this.arm();return r;}
+  checkIn(input){const r=this.mutateEvent(applyCheckIn,input);this.traceAction(r,input.type==='complete');this.arm();return r;}
   preferences(input){return this.store.mutate(s=>savePreferences(s,input));}
   history(input){return historyPage(this.store.read(),input,this.now());}
   statistics(input){return taskStatistics(this.store.read(),input,this.now());}
@@ -149,7 +184,7 @@ export class LifeService {
     }catch{this.runtime.ctx.logger.warn('LIFE_CHECK_IN_SCHEDULE_FAILED');}
   }
   reward(input){
-    const r=this.store.mutate(s=>applyReward(s,input,this.now(),this.uuid()));
+    const r=this.mutateEvent(applyReward,input);
     if(r.changed&&(input.type==='redeem'||input.type==='refund')){
       this.traceAction(r,input.type==='redeem');this.arm();
     }
@@ -266,6 +301,7 @@ export class LifeService {
         return {id:current.id,facts};
       });
       if(!batch)return;
+      this.unpublished.set(id,batch.id);
       this.trace('claimed','eligible',batch.facts.length);
       // Claim before dispatch. A crash after claim is deliberately NOT replayed:
       // native persisted reply drafts may recover; uncertain new turns never duplicate.
