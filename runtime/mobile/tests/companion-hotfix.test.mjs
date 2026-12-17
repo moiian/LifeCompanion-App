@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fitPlannerSnapshot,textEstimate,pressureThreshold,smallWindowControls,createContextTrace} from '../companions/context-budget.mjs';
+import {deferChatArchive,fitPlannerSnapshot,textEstimate,pressureThreshold,smallWindowControls,createContextTrace} from '../companions/context-budget.mjs';
 import {bindInitialLife,buildLifeFence,CompanionAffectStore} from '../companions/affect-store.mjs';
 import {CognitionScheduler} from '../companions/cognition-scheduler.mjs';
 import {lifeView} from '../companions/persona-life/index.mjs';
@@ -84,4 +84,12 @@ test('diagnostics retain only sanitized learning and pressure outcomes',async t=
   assert.equal(log.trim().split('\n').length,4);
   assert.doesNotMatch(log,/private|unknown/);
   assert.match(log,/applied/);
+});
+
+test('a small settled region can wait only while a whole additional tool step fits',()=>{
+  const base={window:16384,cap:2048,estimate:10868,snapshotTokens:1928,history:416};
+  assert.ok(deferChatArchive(base));
+  for(const delta of [{history:1024},{snapshotTokens:4096},{estimate:12033},{estimate:14368}]){
+    assert.equal(deferChatArchive({...base,...delta}),false);
+  }
 });

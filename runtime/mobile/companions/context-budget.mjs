@@ -114,7 +114,8 @@ export function plannerContextText(context) {
 // being answered, a quoted target or the most recent user message.
 export function fitPlannerSnapshot(context,limit,protectedIds=[],locale='zh') {
   const view={...context};
-  if(textEstimate(plannerContextText(view))<=limit)return plannerContextText(view);
+  const full=plannerContextText(view);
+  if(textEstimate(full)<=limit)return full;
   const keep=new Set([...(protectedIds??[]),view.messages?.findLast(m=>m.role==='user')?.id,
     ...(view.explicitTargets??[]).map(m=>m.id)]);
   for(const m of view.messages??[])if(keep.has(m.id)&&m.replyTo)keep.add(m.replyTo);
@@ -180,6 +181,12 @@ export function requestStats(request,pricing) {
 // Uniform hard admission guard across ALL positive context windows (16K, 32K, 64K+).
 export const hardPressure=(window,cap,estimate,{margin=256,externalReserve=0}={})=>
   Number.isSafeInteger(window)&&window>0&&Number.isSafeInteger(cap)&&cap>0&&estimate+cap+externalReserve+margin>window;
+// Small settled regions cost a full Planner restart for very little gain.
+// Batch them only while a complete tool step still fits below hard admission.
+export function deferChatArchive({window,cap,estimate,history,snapshotTokens}) {
+  return smallWindow(window)&&history<1024&&snapshotTokens<=2048&&
+    estimate+Math.max(2048,cap)<=unifiedInputBudget(window,cap,{margin:256});
+}
 export const pressureThreshold=(window,cap)=>
   Number.isSafeInteger(window)&&window>0&&Number.isSafeInteger(cap)&&cap>0
     ? Math.floor(Math.min(window*0.8,window-cap-Math.min(4096,Math.floor(window*0.25)))) : undefined;
@@ -259,7 +266,7 @@ export function createContextTrace(home=process.env.DSH_HOME) {
       if(typeof fields.recovery==='boolean')entry.recovery=fields.recovery;
       if(typeof fields.hasUsage==='boolean')entry.hasUsage=fields.hasUsage;
       for(const key of ['existing','ready','chatQuiet','globalQuiet','compactorAvailable','autoEnabled','stepAvailable','hard','nativeProgress','sharedProgress','exactAllowed','appForeground','deviceInteractive','deviceIdle','powerSave','nativeRegionSame','hasMore','deterministicArchive','epochRotated','backendIdleConfirmed','tailReadOnly'])if(typeof fields[key]==='boolean')entry[key]=fields[key];
-      if(['no-step','retry-limit','auto-disabled','no-compactor','recover','shared-failed','no-progress','mandatory-too-large'].includes(fields.decision))entry.decision=fields.decision;
+      if(['no-step','retry-limit','auto-disabled','no-compactor','recover','shared-failed','defer-archive','no-progress','mandatory-too-large'].includes(fields.decision))entry.decision=fields.decision;
       if(['reply','quiet','work','wait','none'].includes(fields.action))entry.action=fields.action;
       for(const key of numericFields)if(Number.isFinite(fields[key])&&fields[key]>=0)entry[key]=fields[key];
       mkdirSync(directory,{recursive:true,mode:0o700});
