@@ -130,6 +130,7 @@ test('E integration: simple explicit appointment creates native reminder, genera
     options: { debounceMs: 0, bubbleDelayMs: 0, getClock: () => ({ now: fx.getClock(), timeZone: 'UTC' }) },
   });
   await runtime.initialize();
+  t.mock.method(runtime,"queueDynamic",()=>{}); // Count scheduled persona requests independently of startup posts.
   await runtime.start();
   t.after(async () => { await runtime.close(); await store.close(); });
   const kakaId = (await store.profiles())[0].id;
@@ -261,4 +262,52 @@ test('C3 X8 stale-epoch finishTurn fence: late turn/end from rotated old session
 
   assert.deepEqual(st.inFlightIds, ['new-msg-1'], 'Stale epoch finishTurn must NOT clear active epoch inFlightIds');
   assert.equal(st.proactiveIntent?.lifeBatchId, 'batch-active', 'Stale epoch finishTurn must NOT clear active epoch proactiveIntent');
+});
+
+test('a second check-in during Replyer aborts the unsent draft and commits one combined bubble', async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'life-interrupt-'));
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  const requests=[];
+  const fx=makeRuntimeFixture(dir,{generateFn:async req=>{
+    requests.push(req);
+    if(requests.length===1){started.resolve(req.signal);await release.promise;return 'stale';}
+    return 'Walking and reading!\n<<<BUBBLE>>>\nA good day.';
+  }});
+  const store=await CompanionStore.open({directory:dir});
+  const runtime=new CompanionRuntime({ctx:fx.ctx,store,directory:dir,options:{
+    getClock:async()=>({now:fx.getClock(),timeZone:'UTC'}),bubbleDelayMs:0,
+  }});
+  await runtime.initialize();
+  t.mock.method(runtime,'queueDynamic',()=>{});
+  await runtime.start();
+  const life=new LifeService(runtime,{store:new LifeStore(join(dir,'life')),now:fx.getClock});
+  t.after(async()=>{release.resolve();life.close();await runtime.close();await store.close();await rm(dir,{recursive:true,force:true});});
+  const {id}=(await store.profiles())[0],today=fx.todayUtc();
+  await store.updateProfile(id,{model:{provider:'fixture',model:'synthetic-model'},settings:{
+    proactiveEnabled:true,quietHours:{enabled:false,start:'22:00',end:'09:00'},
+  }});
+  const agent=await runtime.agent(id);
+  runtime.state(id).chatObservedIdle.add(agent);
+  await life.settings({companion_ids:[id],enabled:true});
+  life.import({schema_version:1,plan_id:'life',revision:1,requirements_revision:1,sample:false,
+    title:'Activities',zone:'UTC',start_date:today,end_date:today,goals:[{id:'g',title:'Day',description:''}],
+    tasks:['Walking','Reading'].map(title=>({id:title,goal_id:'g',title,description:'',completion:'manual',repeat:'daily',points:1}))});
+  const complete=key=>life.action({type:'complete',instance_id:key+'@'+today,revision:1,event_id:'ev-'+key});
+  const reply=()=>agent.registeredTools.get('companion_reply').execute({msg_id:'',reply_reference:'Encourage'},
+    {signal:new AbortController().signal,concludeTurn(){}});
+  complete('Walking');await life.dispatch();
+  const pending=reply(),signal=await started.promise;
+  fx.advanceMs(570);complete('Reading');
+  assert.equal(signal.aborted,true);
+  release.resolve();
+  assert.equal((await pending).superseded,true);
+  await runtime.finishTurn(await store.sessionOwner(agent.id),{data:{reason:{kind:'completed'}}});
+  await life.dispatch();
+  assert.equal(runtime.state(id).proactiveIntent.completions.length,2);
+  assert.equal((await reply()).delivered,true);
+  assert.match(JSON.stringify(requests.at(-1).messages),/Walking/);
+  assert.match(JSON.stringify(requests.at(-1).messages),/Reading/);
+  const messages=(await store.listMessages(id)).messages;
+  assert.equal(messages.length,1);
+  assert.doesNotMatch(messages[0].text,/stale|BUBBLE/);
 });

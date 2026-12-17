@@ -86,6 +86,10 @@ export function smallWindowControls(controls,info,kind='planner',summaryAttempt=
     const maxTokens=Number.isSafeInteger(window)&&window>0?Math.max(256,Math.min(1024,Math.floor(window/8))):1024;
     return {...controls,maxTokens};
   }
+  if(kind==='persona-dynamic') {
+    const effort=summaryReasoningEffort(info);
+    return {...controls,...(effort?{reasoningEffort:effort}:{})};
+  }
   if(!smallWindow(window)||!['planner','replyer'].includes(kind))return controls;
   return {...controls,maxTokens:controls.maxTokens??info.defaultMaxTokens??2048};
 }
@@ -203,7 +207,7 @@ export function chatReplyReceipt(value) {
 // No text, raw model/provider IDs, paths, external addresses, source IDs,
 // or error messages are written. Local opt-in marker; bounded ring log, no upload.
 const events=new Set(['tail-projection','epoch-needed','affect-appraisal','startup','receive','enqueue','flush','dispatch','delivery','learning-start','learning-queued','learning-end','learning-yield','request-start','request-end','admission','final-admission','pressure-compaction','request-retry','compaction/start','compaction/end','restore','turn-end','image-offload','pressure-decision','retry-input-dedup','memory-sync','life-check-in','reminder','epoch-rotate','affect-update','lease-wait']);
-const kinds=new Set(['planner','replyer','conversation-summary','compaction','memory-learning','memory-recall','expression-selection','sticker-selection','proactive','scheduled-persona','affect-appraisal','affect-growth','life-feedback','title','unknown']);
+const kinds=new Set(['planner','replyer','conversation-summary','compaction','memory-learning','memory-recall','expression-selection','sticker-selection','proactive','scheduled-persona','affect-appraisal','affect-growth','persona-dynamic','life-feedback','title','unknown']);
 const finishKinds=new Set(['stop','tool-calls','max-tokens','error','aborted','completed','blocked','cancelled','yielded','stale','failed','noop','waiting','partial','unknown']);
 const errorCodes=new Set([
   'PI_AI_ERROR','ABORTED','AUTH','QUOTA','RATE_LIMIT','SERVER','TRANSPORT','STREAM_CLOSED','LLM_STREAM_IDLE_TIMEOUT',

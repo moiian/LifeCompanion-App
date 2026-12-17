@@ -10,7 +10,7 @@ import { lifeFeedbackInstruction, lifeFeedbackReplyRequirements } from '../life/
 import { CognitionScheduler } from './cognition-scheduler.mjs';
 import { CompanionAffectStore, buildLifeFence } from './affect-store.mjs';
 import { narrowAppraisal, formatAffectPrompt, ALLOWED_TRAIT_KEYS, GROWTH_LIMITS } from './affect-engine.mjs';
-import { buildPersonaObservation, queryPersonaChanges, queryPersonaTimeline } from './affect-observe.mjs';
+import { buildPersonaObservation, queryPersonaChanges, queryPersonaTimeline, moodSemanticKey } from './affect-observe.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -28,7 +28,7 @@ import { stickerCatalog,stickerContext,readSharedAttachment,replyAttachment } fr
 import { prepareReply,publishReply } from './delivery.mjs';
 import { localizedProfile, profileName } from './profiles.mjs';
 import { dialoguePrompts } from './dialogue-prompts.mjs';
-import { buildPlannerPrompt,buildReplyerRequest,buildWaitReminder,renderMaiBotPrompt,replyToolDescriptions } from './maibot-prompts.mjs';
+import { buildDynamicPrompt,buildPlannerPrompt,buildReplyerRequest,buildWaitReminder,renderMaiBotPrompt,replyToolDescriptions } from './maibot-prompts.mjs';
 import { selectExpressions } from './maibot-expression.mjs';
 import { isQuietTime, localTimeContext, withoutSources, sharedContext } from './dialogue.mjs';
 import { resolveMobileLocale } from '../locale.mjs';
@@ -88,9 +88,6 @@ export function replyParameters(parameters,locale) {
   if(result.appraisal)result.appraisal={type:'object',properties:{sourceIds,
     addressedToPersona:{type:'boolean'},quotedOrFictional:{type:'boolean'},
     cues:scores('praise warmth blameSelf unfairness loss worry bashful'),relation:scores('affection intimacy trust')}};
-  if(result.publicExpression)result.publicExpression={type:'object',properties:{
-    type:{type:'string',enum:['signature','dynamic','focus']},action:{type:'string',enum:['publish','withdraw']},
-    visibility:{type:'string',enum:['persona-home']},body:string,sourceIds,kind:string,targetId:string,ttlMs:{type:'integer'}}};
   for(const [key,schema] of Object.entries(result))if(descriptions[key])schema.description=descriptions[key];
   for(const [key,schema] of Object.entries(result.expression_intent?.properties??{}))schema.description=descriptions[key];
   if(result.attach_pic) {
@@ -197,6 +194,9 @@ export class CompanionRuntime {
     queueMicrotask(()=>{
       if(this.closed)return;
       this.lifeCheckIn?.onRuntimeIdle?.();
+      if(!this.hasBusyForegroundChat())for(const [target,live] of this.states) {
+        if(live.dynamicPending)this.flushDynamic(target);
+      }
       if(!this.learningPending?.size||this.hasBusyForegroundChat())return;
       const targetId=id&&this.learningPending.has(id)?id:this.learningPending.values().next().value;
       if(!targetId)return;
@@ -352,6 +352,7 @@ export class CompanionRuntime {
     await this.reconcileReminders(this.lifetime.signal,true).catch(error=>{if(!this.closed)this.ctx.logger.warn('COMPANION_REMINDER_RECONCILE_FAILED: '+(error.code||error.name));});
     for(const profile of await this.store.profiles())if(!this.memoryManagement.has(profile.id))await this.startInstance(profile.id);
     this.armReminderTimer();
+    for(const {id} of await this.store.profiles())this.queueDynamic(id,'startup');
   }
   prepareWorkspace(id) {
     if(this.workspaceStarts.has(id))return this.workspaceStarts.get(id);
@@ -498,7 +499,7 @@ export class CompanionRuntime {
   prepareCompanionCall(model,signal,kind,summaryAttempt=0,learningMaxTokens) {
     return this.ctx.llm.prepareCall(model,signal,(controls,info)=>{
       const adjusted=smallWindowControls(controls,info,kind,summaryAttempt);
-      if(kind==='memory-learning') {
+      if(kind==='memory-learning'||kind==='persona-dynamic') {
         const window=info?.context?.contextWindow;
         const cap=Number.isSafeInteger(learningMaxTokens)&&learningMaxTokens>0
           ?(Number.isSafeInteger(window)&&window>0?Math.min(learningMaxTokens,Math.floor(window/4)):learningMaxTokens)
@@ -564,6 +565,13 @@ export class CompanionRuntime {
       affect,
       coverage:page.coverage,
     });
+    // Keep identifiers available for forget, but never send raw evidence or
+    // unbounded payloads to the planner. Replyer reads the original records.
+    if(forPlanner)shared.memories=shared.memories.map(record=>({
+      recordId:record.recordId,revisionId:record.revisionId,
+      assertion:record.assertion??record.payload?.assertion,
+      text:String(record.payload?.text??record.text??'').slice(0,64),
+    }));
     const result={...shared,...clock,
       explicitTargets,
       ...(page.coverage?{coverage:page.coverage}:{}),
@@ -924,6 +932,8 @@ export class CompanionRuntime {
     const register = (name,descriptionKey,parameters,execute) => agent.ctx.tools.register(defineTool({
       name,description:this.copy()[descriptionKey],parameters,output:name==='companion_reply'&&owner.kind==='chat'?{
         ...jsonOutput,render:(_args,value)=>[{type:'text',text:JSON.stringify(chatReplyReceipt(value))}]
+      }:name==='companion_remember'?{
+        ...jsonOutput,render:(_args,{recordId,revisionId})=>[{type:'text',text:JSON.stringify({recordId,revisionId})}]
       }:jsonOutput,
       execute:async (args,exec) => this.maintenance.run('tool:'+name,()=>{
         exec.signal?.throwIfAborted();
@@ -950,19 +960,23 @@ export class CompanionRuntime {
       expression_intent:{type:'object',additionalProperties:false,properties:{focus:{type:'string'},reply_act:{type:'string'},
         scene:{type:'string'},tone:{type:'string'},prefer:{type:'array',items:{type:'string'}},avoid:{type:'array',items:{type:'string'}}}},
       appraisal:{type:'json'},
-      publicExpression:{type:'json'},
       attach_pic:{type:'array',items:{type:'object',additionalProperties:false,properties:{msg_id:{type:'string',required:true},index:{type:'integer'}}}},
       ...(this.options.maibot?.useNewSendLogic?{attach_emoji:{type:'integer'}}:{}),
     },async(args,exec)=>{
-      const proactive=!!this.state(owner.companionId).proactiveIntent;
-      const result = await this.reply(owner,args,exec.signal);
+      const intent=this.state(owner.companionId).proactiveIntent;
+      const proactive=!!intent;
+      let result;
+      try {result=await this.reply(owner,args,exec.signal);}
+      catch(error) {
+        if(!intent?.lifeBatchId||this.lifeCheckIn?.validBatch(owner.companionId,intent.lifeBatchId))throw error;
+        exec.concludeTurn();
+        return {superseded:true,reason:'life_check_in_invalid'};
+      }
       if(owner.kind==='work'||proactive||result.truncated)exec.concludeTurn();
       return result;
     });
     register('companion_wait','waitDescription',{seconds:{type:'number',required:true}},(args,exec)=>this.wait(owner,args,exec.signal));
-    register('companion_quiet','stopDescription',{
-      publicExpression:{type:'json'},
-    },async(args,exec)=>{
+    register('companion_quiet','stopDescription',{},async(_args,exec)=>{
       const state=this.state(owner.companionId);
       const lifeBatchId=owner.kind==='chat'?state.proactiveIntent?.lifeBatchId:null;
       if(lifeBatchId) {
@@ -973,48 +987,11 @@ export class CompanionRuntime {
       state.quietSources??=new Set();
       for(const source of state.inFlightIds??[])state.quietSources.add(source);
       state.phase='idle';state.turnAction='quiet';this.emit(owner.companionId,'status'); exec.concludeTurn();
-      if(owner.kind==='chat'&&!lifeBatchId&&args?.publicExpression!==undefined) {
-        try {
-          const id=owner.companionId;
-          const profile=await this.store.getProfile(id);
-          const saved=await this.store.getState(id);
-          const tail=await this.store.listTailMessagesWithSeq(id,{limit:13}).catch(()=>null);
-          const tailMsgs=(tail?.rows??[]).map(r=>r?.message).filter(Boolean);
-          const forgottenSet=new Set(saved?.forgottenMessageIds??[]);
-          const sessionCtx=this.contextSources.get(owner.sessionId);
-          const sessionMeta=saved?.sessionSources?.[owner.sessionId];
-          const trackableTail=tailMsgs.filter(m=>m?.id&&!m.contextExcluded&&m.role!=='system'&&m.type!=='task'&&!forgottenSet.has(m.id)).map(m=>m.id);
-          const rawHostDeps=[...(state.inFlightIds??[]),...(sessionCtx?.contextSourceIds??[]),...trackableTail].filter(v=>typeof v==='string'&&v.trim()&&!forgottenSet.has(v));
-          const uniqueHostSources=[...new Set(rawHostDeps)];
-          const hasUntrackable=(
-            !tail
-            ||Boolean(saved?.summary)
-            ||Boolean(sessionCtx?.contextRange)
-            ||Boolean(sessionMeta?.hasSummary)
-            ||Boolean(sessionMeta?.broadDependency)
-            ||Boolean(tail.hasMore)
-            ||tailMsgs.some(m=>m?.type==='task'&&!m.contextExcluded)
-            ||uniqueHostSources.some(s=>s.startsWith('memory:'))
-            ||uniqueHostSources.length>12
-          );
-          await this.checkpointLifeForTurn(id,{profile,savedState:saved});
-          await this.applyTurnPublicExpressions(id,{
-            proposals:args.publicExpression,
-            root:'quiet:'+owner.sessionId+':'+state.revision,
-            expectedMemoryRevision:saved.memoryRevision??0,
-            expectedPersonaRevision:profile.personaRevision??1,
-            expectedConfigEpoch:this.affectStore?.getConfigEpoch?.(id)??0,
-            allowedSourceIds:uniqueHostSources,
-            requiredSourceIds:uniqueHostSources,
-            uncertainSources:hasUntrackable,
-          });
-        } catch {}
-      }
       return {quiet:true};
     });
     register('companion_recall','recallDescription',{query:{type:'string',required:true}},async(args,exec)=>{
       const profile = await this.store.getProfile(owner.companionId);
-      if (!profile.settings.memoryEnabled) return {enabled:false,items:[]};
+      if (!profile.settings.memoryEnabled) return {enabled:false,matched:0};
       const before=await this.store.getState(owner.companionId),turnRevision=this.state(owner.companionId).revision;
       const page=await this.learner.projectTailContext(owner.companionId,{signal:exec.signal,maxRawPages:2});
       let result;
@@ -1039,7 +1016,7 @@ export class CompanionRuntime {
       if(this.state(owner.companionId).revision!==turnRevision)fail('COMPANION_REPLY_SUPERSEDED');
       this.turnMemories.set(owner.sessionId,{revision,items:[...new Map([...items,...result.items].map(item=>[item.recordId,item])).values()].slice(0,12)});
       this.contextSources.set(owner.sessionId,{...previous,contextSourceIds:[...new Set([...(previous.contextSourceIds??[]),...sources])]});
-      return result;
+      return {enabled:true,matched:result.items.length};
     });
     register('companion_remember','rememberDescription',{text:{type:'string',required:true},sourceIds:{type:'array',items:{type:'string'},required:true},kind:{type:'string',enum:['fact','preference','decision','task_summary']}},async args=>{
       const profile = await this.store.getProfile(owner.companionId);
@@ -1152,7 +1129,7 @@ export class CompanionRuntime {
       const items=this.reminders.list(owner.companionId,{activeOnly:true}).map(item=>({
         reminderId:item.reminderId,topic:item.topic,appointmentKind:item.appointmentKind??'reminder',dueAtIso:new Date(item.dueAtUtc).toISOString(),state:item.state,
       }));
-      return {items};
+      return {items:items.slice(0,8).map(item=>({...item,topic:item.topic?.slice(0,64)})),total:items.length};
     });
     register('companion_work','workDescription',{title:{type:'string',required:true},goal:{type:'string',required:true},taskId:{type:'string'}},args=>{
       if (owner.kind === 'work') fail('COMPANION_NESTED_WORK');
@@ -1179,7 +1156,7 @@ export class CompanionRuntime {
         {type:'text',text:JSON.stringify({...value,attachment:undefined})},
         ...(value.kind==='image'?[{type:'image',attachment:value.attachment}]:[]),
       ]},execute:(args,exec)=>readSharedAttachment({ctx:this.ctx,store:this.store,companionId:owner.companionId,
-        attachmentId:args.attachmentId,signal:exec.signal,locale:this.locale()})}));
+        attachmentId:args.attachmentId,maxBytes:2048,signal:exec.signal,locale:this.locale()})}));
     this.decorated.add(agent);this.restrictedAgents.set(agent.id,agent);
     agent.ctx.effect(()=>()=>{this.restrictedAgents.delete(agent.id);this.contextSources.delete(agent.id);this.turnMemories.delete(agent.id);this.turnProfiles.delete(agent.id);this.decorated.delete(agent);});
   }
@@ -1348,13 +1325,22 @@ export class CompanionRuntime {
     }
     } finally {this.state(id).dispatching--;finish();}
   }
+  interruptLifeFeedback(id,batchId) {
+    const state=this.state(id);
+    if(state.proactiveIntent?.lifeBatchId!==batchId||state.pending.length||state.publishingDraftId)return;
+    // A Replyer abort is enough once inside the tool. Cancelling its parent
+    // during prepareReply could strand a durable draft before policy cleanup.
+    if(state.replyAbort){state.replyAbort.abort();return;}
+    const agent=this.live.get(id);
+    if(agent?.status==='running')agent.cancel({kind:'user'});
+  }
   async reply(owner,args,signal) {
     const finish=owner.kind==='chat'?this.beginChat(owner.companionId):()=>{};
     try {
     const id=owner.companionId,state=this.state(id),revision=state.revision;
-    const profile=this.turnProfiles.get(owner.sessionId)??await this.profileForUse(id),locale=this.locale();
     const abort=new AbortController(); if(owner.kind==='chat')state.replyAbort=abort;
     else state.workReplyAborts.set(owner.sessionId,abort);
+    const profile=this.turnProfiles.get(owner.sessionId)??await this.profileForUse(id),locale=this.locale();
     const combined=signal ? AbortSignal.any([signal,abort.signal]):abort.signal;
     if(owner.kind==='chat')state.phase='typing'; this.emit(id,'status');
     const replyTo=args.msg_id||args.replyTo;
@@ -1373,7 +1359,7 @@ export class CompanionRuntime {
       ...(context.explicitTargets??[]).filter(m=>m.role==='user'&&!m.contextExcluded&&m.type!=='task').map(m=>m.id),
     ]):new Set();
     const savedStateForTurn=owner.kind==='chat'&&this.affectStore?await this.store.getState(id).catch(()=>({})):null;
-    const configEpochForTurn=owner.kind==='chat'&&this.affectStore?(this.affectStore.getConfigEpoch?.(id)??0):0;
+
     if(owner.kind==='chat'&&allowedSources.size&&affectEnabled&&this.affectStore&&args.appraisal!==undefined&&!state.proactiveIntent?.lifeBatchId) {
       try {
         const savedState=savedStateForTurn??await this.store.getState(id);
@@ -1394,7 +1380,14 @@ export class CompanionRuntime {
               profile,
               now:Number.isFinite(clockNow)?clockNow:Date.now(),
             });
+            const beforeAffect=context.affect;
             if(applied?.state)context.affect=applied.state;
+            if(applied?.status==='applied'&&beforeAffect?.mood&&!state.proactiveIntent) {
+              const moodShifted=moodSemanticKey(beforeAffect.mood,beforeAffect.emotions)!==moodSemanticKey(context.affect.mood,context.affect.emotions)
+                ||Math.abs(context.affect.mood.valence-beforeAffect.mood.valence)>=0.035
+                ||Math.abs(context.affect.mood.arousal-beforeAffect.mood.arousal)>=0.07;
+              if(moodShifted)this.queueDynamic(id,'mood');
+            }
             if(applied?.status==='applied')this.emit(id,'affect',{affectRevision:applied.state.affectRevision});
             this.contextTrace.emit('affect-appraisal',owner.sessionId,{affectOutcome:applied?.status??'noop'});
           }
@@ -1434,7 +1427,15 @@ export class CompanionRuntime {
     const pricing=preparedCall?.config?this.ctx.llm.imageRequestPricing?.(preparedCall.config.provider,preparedCall.config.model):undefined;
     const checkFits=req=>!hardPressure(replyWindow,replyCap,requestStats({system:req.system,messages:req.messages},pricing).estimatedInput);
     if(Number.isSafeInteger(replyWindow)&&replyWindow>0&&!checkFits(request)) {
-      // Deterministic shrink pass 1: drop optional context (memories/impressions/jargon/affect), keep target & user tail.
+      // Retain a bounded excerpt before discarding recall under severe pressure.
+      const excerpts=context.memories.map(record=>({
+        text:String(record.payload?.text??record.text??'').slice(0,128),
+        assertion:record.assertion??record.payload?.assertion,
+      }));
+      workingContext={...context,memories:excerpts,impressions:[],jargon:[]};
+      request=buildReplyerRequest({profile,locale,context:workingContext,args,expressions:'',kind:owner.kind,replyRequirements,options:buildOptions});
+    }
+    if(Number.isSafeInteger(replyWindow)&&replyWindow>0&&!checkFits(request)) {
       workingContext={...workingContext,memories:[],impressions:[],jargon:[],affect:null};
       request=buildReplyerRequest({profile,locale,context:workingContext,args,expressions:'',kind:owner.kind,replyRequirements,options:buildOptions});
       if(!checkFits(request)) {
@@ -1476,7 +1477,7 @@ export class CompanionRuntime {
     }
     const images=await Promise.all(imageIds.map(attachmentId=>replyAttachment({ctx:this.ctx,store:this.store,
       companionId:id,attachmentId,signal:combined})));
-    const allowMultiple=owner.kind==='chat'&&!truncated&&args.reply_style!=='长回复';
+    const allowMultiple=owner.kind==='chat'&&!lifeCompletions&&!truncated&&args.reply_style!=='长回复';
     const textBubbles=parseReplyBubbles(text,{allowMultiple});
     const visibleText=textBubbles.length?textBubbles.join('\n\n'):text.trim();
     const baseSources=this.contextSources.get(owner.sessionId);
@@ -1485,50 +1486,20 @@ export class CompanionRuntime {
       ...baseSources,...(index===0&&replyTo?{replyTo}:{}),
     }));
     const stickerId=args.stickerId??(options.useNewSendLogic&&args.attach_emoji?this.stickers(profile,{all:true}).find(item=>item.emoji_id===args.attach_emoji)?.id:undefined);
-    if(stickerId&&this.stickers(await this.store.getProfile(id),{all:true}).some(item=>item.id===stickerId)) {
+    if(!lifeCompletions&&stickerId&&this.stickers(await this.store.getProfile(id),{all:true}).some(item=>item.id===stickerId)) {
       parts.push({type:'sticker',text:'',stickerId,...baseSources});
     }
-    if(images.length) {
+    if(!lifeCompletions&&images.length) {
       parts.push({type:'image',text:'',attachments:images,...baseSources});
     }
+    combined.throwIfAborted();
     const draft=await prepareReply({store:this.store,companionId:id,sourceMessageIds:state.inFlightIds??[],parts,proactive:state.proactiveIntent});
     if(state.replyAbort===abort)state.replyAbort=null;
-    const forgottenTurn=new Set(savedStateForTurn?.forgottenMessageIds??[]);
-    const trackableMsg=m=>Boolean(m?.id&&!m.contextExcluded&&m.role!=='system'&&m.type!=='task'&&!forgottenTurn.has(m.id));
-    const replyTargetOk=replyTo&&trackableMsg(target);
-    const sessionMetaTurn=savedStateForTurn?.sessionSources?.[owner.sessionId];
-    const rawHostTurnDeps=[
-      ...(draft.sourceMessageIds??[]),
-      ...(replyTargetOk?[replyTo]:[]),
-      ...context.messages.filter(trackableMsg).map(m=>m.id),
-      ...(context.explicitTargets??[]).filter(trackableMsg).map(m=>m.id),
-      ...(state.proactiveIntent?.sourceIds??[]),
-      ...(baseSources?.contextSourceIds??[]),
-    ].filter(v=>typeof v==='string'&&v.trim()&&!forgottenTurn.has(v));
-    const uniqueHostSources=[...new Set(rawHostTurnDeps)];
-    const hasUntrackableTurn=(
-      Boolean(context.summary)
-      ||Boolean(baseSources?.contextRange)
-      ||Boolean(sessionMetaTurn?.hasSummary)
-      ||Boolean(sessionMetaTurn?.broadDependency)
-      ||(context.coverage?.omittedCount??0)>0
-      ||(context.memories?.length??0)>0
-      ||context.messages.some(m=>m?.type==='task'&&!m.contextExcluded)
-      ||uniqueHostSources.some(s=>s.startsWith('memory:'))
-      ||uniqueHostSources.length>12
-    );
-    const publicMeta={
-      publicExpression:args.publicExpression,
-      allowedSourceIds:uniqueHostSources,
-      requiredSourceIds:uniqueHostSources,
-      uncertainSources:hasUntrackableTurn,
-      expectedMemoryRevision:savedStateForTurn?.memoryRevision??0,
-      expectedPersonaRevision:profile?.personaRevision??1,
-      expectedConfigEpoch:configEpochForTurn,
+    const moodAtReply={
       mood:context.affect?.mood?.valence,
       arousal:context.affect?.mood?.arousal,
     };
-    const delivered=await this.publish(id,draft,signal,{publicMeta,onCommitted:()=>{
+    const delivered=await this.publish(id,draft,signal,{moodAtReply,onCommitted:()=>{
       state.delivered++;state.turnAction='reply';state.replyAbort=null;state.phase=state.pending.length?'thinking':'idle';delete state.error;this.emit(id,'status');
     }}),ids=delivered.messageIds;
     if(delivered.suppressed){state.phase='idle';this.emit(id,'status');return {delivered:false,reason:delivered.reason??'proactive_no_longer_appropriate'};}
@@ -1716,7 +1687,7 @@ export class CompanionRuntime {
     const jitter=Math.round((max-min)*0.25*Math.max(0,Math.min(1,Number(random())||0)));
     return Math.max(min,Math.min(max,min+Math.round(lengthFactor*0.75)+jitter));
   }
-  async publish(id,draft,signal,{alert=true,onCommitted,publicMeta=null}={}) {
+  async publish(id,draft,signal,{alert=true,onCommitted,moodAtReply=null}={}) {
     const finish=this.beginChat(id);
     const state=this.state(id);
     const publishAbort=new AbortController();
@@ -1743,6 +1714,10 @@ export class CompanionRuntime {
     try {
       let result;
       try {result=await publishReply({store:this.store,companionId:id,draft,signal:publishSignal,
+        beforeAppend:stored=>{
+          const batch=stored.proactive?.lifeBatchId;
+          if(batch&&this.lifeCheckIn?.beginDelivery?.(id,batch)===false)fail('COMPANION_PROACTIVE_SUPERSEDED');
+        },
         onSent:()=>{sentInThisPublish++;this.emit(id,'message');},
         beforeSend:async({message,draft:currentDraft})=>{
           const allowed=await checkPolicy({message,draft:currentDraft});
@@ -1782,7 +1757,7 @@ export class CompanionRuntime {
       if(result.newMessageIds?.length&&this.affectStore) {
         try {
           const settledAt=(await this.rawClock().catch(()=>null))?.now??Date.now();
-          await this.checkpointLifeForTurn(id,{now:settledAt,mood:publicMeta?.mood,arousal:publicMeta?.arousal,emitEvent:emitLifeEvent});
+          await this.checkpointLifeForTurn(id,{now:settledAt,mood:moodAtReply?.mood,arousal:moodAtReply?.arousal,emitEvent:emitLifeEvent});
           if(draft.proactive?.lifeBatchId) {
             const lifeSnapshot=this.lifeCheckIn?.store?.read?.();
             if(capturedCompletions?.length) {
@@ -1807,20 +1782,6 @@ export class CompanionRuntime {
               sourceIds:draft.sourceMessageIds??[],
               emitEvent:emitLifeEvent,
             });
-            if(publicMeta?.publicExpression!==undefined) {
-              await this.applyTurnPublicExpressions(id,{
-                proposals:publicMeta.publicExpression,
-                root:draft.id,
-                at:settledAt,
-                expectedMemoryRevision:publicMeta.expectedMemoryRevision,
-                expectedPersonaRevision:publicMeta.expectedPersonaRevision,
-                expectedConfigEpoch:publicMeta.expectedConfigEpoch,
-                allowedSourceIds:publicMeta.allowedSourceIds??[],
-                requiredSourceIds:publicMeta.requiredSourceIds,
-                uncertainSources:Boolean(publicMeta.uncertainSources),
-                emitEvent:emitLifeEvent,
-              });
-            }
           }
         } catch(error) {
           this.ctx.logger.warn('COMPANION_LIFE_SETTLE_FAILED: '+(error?.code||error?.name||'unknown'));
@@ -2562,6 +2523,7 @@ export class CompanionRuntime {
       :(continuingWait?this.copy().waitResumed:this.copy().proactive);
     const input=message(JSON.stringify({internalIntent:publicIntent,consideration}));
     live.chatCancelRequested=false;
+    if(lifeBatchId)live.replyAbort=null;
     if(agent.status==='running')agent.steer(input);else{live.turnAction=null;live.receipt=null;live.steeredIds?.clear();live.quietSources?.clear();live.handledSources?.clear();agent.followup(input);}
     if(lifeBatchId)return true;
     } finally {finish();}
@@ -2581,7 +2543,7 @@ export class CompanionRuntime {
     return this.options.reminders({operation,...payload},signal);
   }
   async invalidate(id,sourceIds,{reset=true,all=false,preserveMemorySources=false}={}) {
-    const live=this.state(id);live.revision++;live.replyAbort?.abort();live.publishAbort?.abort();live.waitAbort?.abort();live.proactiveAbort?.abort();live.proactiveIntent=null;this.learningSignals.get(id)?.abort();
+    const live=this.state(id);delete live.dynamicPending;live.revision++;live.replyAbort?.abort();live.publishAbort?.abort();live.waitAbort?.abort();live.proactiveAbort?.abort();live.proactiveIntent=null;this.learningSignals.get(id)?.abort();
     const {excludedIds,newlyExcluded}=await this.store.excludeDerivedMessages(id,sourceIds);
     const affected=[...new Set([...sourceIds,...excludedIds])];
     this.learner.invalidate(id);
@@ -2767,7 +2729,7 @@ export class CompanionRuntime {
       affectEnabled,
     });
     const clock=this.options.getClock
-      ?await this.options.getClock(this.lifetime.signal).catch(()=>null)
+      ?await Promise.resolve(this.options.getClock(this.lifetime.signal)).catch(()=>null)
       :await this.clock?.(this.lifetime.signal).catch(()=>null);
     const zone=typeof clock?.timeZone==='string'&&clock.timeZone.trim()
       ?clock.timeZone.trim()
@@ -2854,6 +2816,72 @@ export class CompanionRuntime {
       this.ctx.logger.warn('COMPANION_LIFE_RECEIPT_FAILED: '+(error?.code||error?.name||'unknown'));
       return {recorded:false};
     }
+  }
+  queueDynamic(id,trigger) {
+    if(this.closed||!this.affectStore||this.memoryManagement.has(id))return;
+    const live=this.state(id);
+    live.dynamicPending??=trigger;
+    this.scheduleIdleEdges(id);
+  }
+  flushDynamic(id) {
+    const live=this.state(id);
+    if(live.dynamicJob||!live.dynamicPending||!this.chatExecution(id).quiescent)return;
+    const trigger=live.dynamicPending;
+    delete live.dynamicPending;
+    const job=this.writeDynamic(id,trigger).catch(error=>{
+      if(this.hasBusyForegroundChat()&&!this.closed&&(error?.name==='AbortError'||error==='higher_priority')) {
+        this.queueDynamic(id,trigger);
+        return;
+      }
+      if(!this.closed)this.ctx.logger.warn('COMPANION_DYNAMIC_FAILED: '+(error?.code??error?.name));
+    }).finally(()=>{
+      this.background.delete(job);
+      delete live.dynamicJob;
+      if(live.dynamicPending)this.scheduleIdleEdges(id);
+    });
+    live.dynamicJob=job;
+    this.background.add(job);
+  }
+  async writeDynamic(id,trigger) {
+    const ctx=await this.lifeContext(id);
+    const {profile,savedState,now,zone,configEpoch}=ctx;
+    const eligible=c=>c.affectEnabled&&c.profile&&!this.closed&&!this.memoryManagement.has(id)
+      &&!c.space?.cloudRestore&&!['purging','purged'].includes(c.space?.state)
+      &&!this.state(id).stopPending&&!this.state(id).chatCancelRequested
+      &&!isQuietTime(c.profile.settings.quietHours,new Date(c.now),c.zone);
+    if(!eligible(ctx))return;
+    if(this.hasBusyForegroundChat()){this.queueDynamic(id,trigger);return;}
+    const route=await this.profileForUse(id,{requireModel:false});
+    if(!route.model)return;
+    const date=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'});
+    const day=date.format(now);
+    // The durable key accounts for both triggers across process restarts.
+    const today=this.affectStore.dynamicReceipts(id,day);
+    if(today.length>=3||trigger==='startup'&&today.some(r=>r.trigger==='startup')
+      ||trigger==='mood'&&today.some(r=>now-r.at<3600000))return;
+    const memoryRevision=savedState.memoryRevision??0,personaRevision=profile.personaRevision??1;
+    const read=this.affectStore.readState(id,{now,profile,memoryRevision,personaRevision});
+    if(read.dirty)return;
+    const tail=await this.store.listTailMessagesWithSeq(id,{limit:8});
+    const recent=tail.rows.map(r=>r.message).filter(m=>m.type==='text'&&m.role==='user'&&m.text&&m.status!=='failed'
+      &&!m.contextExcluded&&!savedState.forgottenMessageIds?.includes(m.id)).slice(-3);
+    const sources=recent.map(m=>m.id);
+    const system=buildDynamicPrompt(route,this.locale());
+    const input={name:route.name,time:new Date(now).toLocaleString(this.locale(),{timeZone:zone}),
+      mood:read.state?.mood,emotions:read.state?.emotions,recent:recent.map(m=>m.text.slice(0,120))};
+    if(!eligible(ctx))return;
+    if(this.hasBusyForegroundChat()){this.queueDynamic(id,trigger);return;}
+    const rawBody=companionReplyText(await this.generate(route,system,input,{kind:'persona-dynamic',learningMaxTokens:1024}));
+    const body=[...rawBody.replace(/[\r\n\t]+/g,' ').replace(/\s+/g,' ').trim()].slice(0,280).join('').trim();
+    const current=await this.lifeContext(id);
+    if(!eligible(current)||current.zone!==zone||date.format(current.now)!==day||
+      current.fence.memorySpaceId!==ctx.fence.memorySpaceId||!body)return;
+    return this.applyTurnPublicExpressions(id,{
+      root:'dynamic:'+day+':'+trigger+':'+today.length,at:current.now,
+      proposals:{type:'dynamic',action:'publish',visibility:'persona-home',body,sourceIds:sources},
+      expectedMemoryRevision:memoryRevision,expectedPersonaRevision:personaRevision,expectedConfigEpoch:configEpoch,
+      allowedSourceIds:sources,requiredSourceIds:sources,allowEmptySources:true,
+    });
   }
   async applyTurnPublicExpressions(id,{proposals,root,at,expectedMemoryRevision,expectedPersonaRevision,expectedConfigEpoch,allowedSourceIds=[],requiredSourceIds,uncertainSources=false,allowEmptySources=false,emitEvent=true}={}) {
     if(!this.affectStore||this.closed||this.memoryManagement.has(id)||proposals===undefined||proposals===null)return null;

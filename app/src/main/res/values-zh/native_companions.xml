@@ -140,4 +140,10 @@
     <string name="native_companion_export_done">聊天记录已保存</string>
     <string name="native_companion_export_failed">聊天记录导出失败，请重试</string>
     <string name="native_companion_retry_busy">回复未完成，聊天就绪后可重试。</string>
+    <string name="chat_presence_online">在线</string>
+    <string name="chat_presence_friendly">Q我吧</string>
+    <string name="chat_presence_busy">忙碌</string>
+    <string name="chat_presence_away">离开</string>
+    <string name="chat_presence_dnd">请勿打扰</string>
+    <string name="chat_presence_typing">对方正在输入…</string>
 </resources>

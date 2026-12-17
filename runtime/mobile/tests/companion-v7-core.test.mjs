@@ -540,10 +540,10 @@ test('L+C integration: multi-persona check-in encouragement, points idempotency,
   assert.ok(f.runtime.state('kaka').proactiveIntent?.lifeBatchId);
   const kakaBatchId = f.runtime.state('kaka').proactiveIntent.lifeBatchId;
   assert.equal(life.validBatch('kaka', kakaBatchId), true);
-  // kaka replies with 2 bubbles, recording delivery receipt
+  // kaka combines feedback in a single bubble, recording delivery receipt
   const kakaReply = await f.runtime.reply(kakaOwner, { reply_reference: 'Encourage check-ins' });
   assert.equal(kakaReply.delivered, true);
-  assert.equal(kakaReply.messageIds.length, 2);
+  assert.equal(kakaReply.messageIds.length, 1);
   assert.equal(f.runtime.state('kaka').proactiveIntent, null);
   assert.equal((await f.store.listMessages('kaka')).messages.filter(m => m.role === 'user').length, 0, 'No fake user message for kaka');
 

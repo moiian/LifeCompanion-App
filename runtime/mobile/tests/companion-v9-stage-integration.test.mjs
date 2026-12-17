@@ -189,6 +189,7 @@ test('I2 maybeRunAffectGrowthReview enforces semantic excerpts, 6h cooldown wate
     options: { getClock: fixture.getClock, growthCooldownMs: 6 * 3600_000, bubbleDelayMs: 0 },
   });
   await runtime.initialize();
+  t.mock.method(runtime,"queueDynamic",()=>{}); // Isolate growth call counts from independent background posts.
   await runtime.start();
   t.after(async () => { await runtime.close(); await store.close(); });
 
@@ -258,7 +259,7 @@ test('I2 maybeRunAffectGrowthReview enforces semantic excerpts, 6h cooldown wate
   assert.equal(runtime.affectStore.listActiveGrowth(kakaId).length, 1);
 });
 
-test('I2 settled receipts, optional publicExpression on reply & quiet, opaque IDs, ordinary vs all invalidation, and 0-write HTTP timeline', async t => {
+test('I2 settled receipts, independent profile updates after reply & quiet, opaque IDs, ordinary vs all invalidation, and 0-write HTTP timeline', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'droy-v9-i2-live-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'default-ws'), { recursive: true });
@@ -281,6 +282,7 @@ test('I2 settled receipts, optional publicExpression on reply & quiet, opaque ID
     options: { getClock: fixture.getClock, bubbleDelayMs: 0 },
   });
   await runtime.initialize();
+  t.mock.method(runtime,"queueDynamic",()=>{}); // Exercise explicit publication and withdrawal below.
   await runtime.start();
   const handler = createCompanionHandler({ ctx: fixture.ctx, runtime, store });
   const server = http.createServer(handler);
@@ -307,7 +309,10 @@ test('I2 settled receipts, optional publicExpression on reply & quiet, opaque ID
     msg_id: u1.id,
     reply_reference: 'Encourage briefly',
     appraisal: {sourceIds:[u1.id],cues:{warmth:3,praise:2},relation:{trust:1}},
-    publicExpression: [
+  });
+  await runtime.applyTurnPublicExpressions(kakaId, {
+    root:'signature-test', allowedSourceIds:[u1.id], requiredSourceIds:[u1.id],
+    proposals: [
       { type: 'signature', action: 'publish', visibility: 'persona-home', body: 'Keeping company late tonight', sourceIds: [u1.id], ttlMs: 3600_000 },
       { type: 'invalid-kind', action: 'publish', visibility: 'persona-home', body: 'bad' },
     ],
@@ -327,19 +332,21 @@ test('I2 settled receipts, optional publicExpression on reply & quiet, opaque ID
   assert.ok(obs1.timeline.items.some(x=>x.kind==='mood'));
   const actual=await queryPersonaTimeline({runtime,store,affectStore:runtime.affectStore,companionId:kakaId,kind:'actual',now:t0+15000});
   assert.equal(actual.items.filter(x=>x.kind==='chat').length,1);
-  // 2. companion_quiet with focus + dynamic publish -> 0 extra LLM calls!
+  // 2. companion_quiet followed by focus + dynamic publish -> 0 extra LLM calls!
   fixture.setClock(t0 + 20_000);
   const agent = await runtime.agent(kakaId);
   liveState.inFlightIds = [u2.id];
   const quietTool = agent.ctx.tools.get('companion_quiet');
-  const quietRes = await quietTool.execute({
-    publicExpression: [
+  const quietRes = await quietTool.execute({}, { signal: new AbortController().signal, concludeTurn: () => {} });
+  await runtime.applyTurnPublicExpressions(kakaId, {
+    root:'focus-test',allowedSourceIds:[u2.id],requiredSourceIds:[u2.id],
+    proposals: [
       { type: 'focus', action: 'publish', visibility: 'persona-home', kind: 'work', body: 'Tidying desk', sourceIds: [u2.id], ttlMs: 3600_000 },
       { type: 'dynamic', action: 'publish', visibility: 'persona-home', body: 'Wrapped up the task cleanly.', sourceIds: [u2.id], ttlMs: 3600_000 },
     ],
-  }, { signal: new AbortController().signal, concludeTurn: () => {} });
+  });
   assert.equal(quietRes.quiet, true);
-  assert.equal(fixture.llmCalls, llmCallsAfterReply, 'Public expression on companion_quiet must invoke 0 extra LLM calls');
+  assert.equal(fixture.llmCalls, llmCallsAfterReply, 'Public expression after companion_quiet must invoke 0 extra LLM calls');
 
   const obs2 = await runtime.getAffectObservation(kakaId, { now: t0 + 25_000 });
   assert.equal(obs2.publicFocus?.body, 'Tidying desk');
@@ -552,7 +559,10 @@ test('I2 Fix 1: publicExpression enforces host context provenance, fails on >12/
   await runtime.reply(owner, {
     msg_id: 'ctx-a',
     reply_reference: 'Short reassuring reply',
-    publicExpression: [
+  });
+  await runtime.applyTurnPublicExpressions(kakaId, {
+    root:'sources-test', allowedSourceIds:['ctx-a','ctx-b'], requiredSourceIds:['ctx-a','ctx-b'],
+    proposals: [
       { type: 'signature', action: 'publish', visibility: 'persona-home', body: 'Empty-source attempt', sourceIds: [], ttlMs: 3600_000 },
       { type: 'dynamic', action: 'publish', visibility: 'persona-home', body: 'Partial-source attempt', sourceIds: ['ctx-a'], ttlMs: 3600_000 },
     ],
@@ -754,13 +764,109 @@ test('I2 Fix 2: maybeRunAffectGrowthReview & applyGrowthReview reject unprovided
 });
 
 test('DSH object schema is enriched on the wire only, without requiring affect proposals',()=>{
-  const original={type:'object',properties:{appraisal:{},publicExpression:{}},required:['msg_id']};
+  const original={type:'object',properties:{appraisal:{}},required:['msg_id']};
   for(const locale of ['zh','en']){
     const wire=replyParameters(original,locale);
     assert.equal(wire.properties.appraisal.properties.cues.properties.warmth.type,'number');
-    assert.equal(wire.properties.publicExpression.properties.sourceIds.items.type,'string');
+    assert.equal(wire.properties.publicExpression,undefined);
     assert.ok(wire.properties.appraisal.description);
     assert.deepEqual(wire.required,['msg_id']);
     assert.deepEqual(original.properties.appraisal,{});
   }
+});
+
+test('long recall has a constant receipt and bounded planner projection, preserving full Replyer evidence',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'recall-bounds-'));
+  await mkdir(join(dir,'default-ws'));
+  const fx=makeIntegratedFixture(dir),store=await CompanionStore.open({directory:dir});
+  const runtime=new CompanionRuntime({ctx:fx.ctx,store,directory:dir,options:{getClock:fx.getClock}});
+  t.after(async()=>{await runtime.close();await store.close();await rm(dir,{recursive:true,force:true});});
+  await runtime.initialize();
+  const {id}=(await store.profiles())[0];
+  await store.updateProfile(id,{model:{provider:'fixture',model:'synthetic-model'}});
+  const agent=await runtime.agent(id),owner={companionId:id,kind:'chat',sessionId:agent.id};
+  const items=Array.from({length:12},(_,i)=>({recordId:'record-'+i,revisionId:'rev-'+i,payload:{text:'记忆'.repeat(500)}}));
+  runtime.learner.recall=async()=>({items});
+  const receipt=await agent.ctx.tools.get('companion_recall').execute({query:'test'},{signal:new AbortController().signal});
+  assert.deepEqual(receipt,{enabled:true,matched:12});
+  assert.ok(JSON.stringify((await runtime.context(id,owner,undefined,undefined,{forPlanner:true})).memories).length<2000);
+  assert.deepEqual((await runtime.context(id,owner)).memories,items);
+});
+
+test('profile posts use only recent sources in a long thread, dedupe startup and cap mood posts',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'dynamic-'));
+  await mkdir(join(dir,'default-ws'));
+  const now=Date.parse('2026-12-16T04:00:00Z');
+  const fx=makeIntegratedFixture(dir,{initialClockMs:now,replyText:'我今天有点想念一起散步的时光。'});
+  const store=await CompanionStore.open({directory:dir});
+  const runtime=new CompanionRuntime({ctx:fx.ctx,store,directory:dir,options:{getClock:fx.getClock}});
+  t.after(async()=>{await runtime.close();await store.close();await rm(dir,{recursive:true,force:true});});
+  await runtime.initialize();
+  const {id}=(await store.profiles())[0];
+  await store.updateProfile(id,{model:{provider:'fixture',model:'synthetic-model'},settings:{quietHours:{enabled:false,start:'22:00',end:'09:00'}}});
+  for(let i=0;i<131;i++)await store.appendMessage(id,{id:'user-'+i,role:'user',type:'text',text:'散步',status:'sent'});
+  await store.updateState(id,{summary:'older history'});
+  await runtime.writeDynamic(id,'startup');
+  await runtime.writeDynamic(id,'startup');
+  await runtime.writeDynamic(id,'mood');
+  assert.equal(fx.llmCalls,1);
+  for(let i=1;i<=3;i++){
+    fx.setClock(now+3600000*i);
+    await runtime.writeDynamic(id,'mood');
+  }
+  assert.equal(fx.llmCalls,3);
+  const posts=runtime.affectStore.readPersonaLife(id).publicState.dynamics;
+  assert.equal(posts.length,3);
+  assert.deepEqual(posts[0].sourceIds,['user-128','user-129','user-130']);
+  assert.match(posts[0].body,/我今天/);
+});
+
+test('startup and a strong user appraisal actually enqueue posts, while quiet hours suppress calls',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'profile-triggers-'));
+  await mkdir(join(dir,'default-ws'));
+  const now=Date.parse('2026-12-16T04:00:00Z');
+  const fx=makeIntegratedFixture(dir,{initialClockMs:now,replyText:'我心里暖洋洋的。'});
+  const store=await CompanionStore.open({directory:dir});
+  const runtime=new CompanionRuntime({ctx:fx.ctx,store,directory:dir,options:{getClock:fx.getClock,bubbleDelayMs:0}});
+  t.after(async()=>{await runtime.close();await store.close();await rm(dir,{recursive:true,force:true});});
+  await runtime.initialize();
+  const {id}=(await store.profiles())[0];
+  await store.updateProfile(id,{model:{provider:'fixture',model:'synthetic-model'},
+    settings:{quietHours:{enabled:true,start:'22:00',end:'09:00'}}});
+  await runtime.start();
+  const live=runtime.state(id);
+  await live.dynamicJob;
+  const posts=()=>runtime.affectStore.readPersonaLife(id).publicState?.dynamics??[];
+  assert.equal(posts().length,1);
+  fx.setClock(now+7200000);
+  await store.appendMessage(id,{id:'praise',role:'user',type:'text',text:'你真棒',status:'received'});
+  live.inFlightIds=['praise'];
+  await runtime.reply({companionId:id,kind:'chat',sessionId:'synthetic-session'},{
+    msg_id:'praise',reply_reference:'Respond warmly',appraisal:{sourceIds:['praise'],cues:{praise:2}},
+  });
+  await live.dynamicJob;
+  assert.equal(posts().length,2);
+  assert.deepEqual(posts()[0].sourceIds,['praise']);
+  const count=fx.llmCalls;
+  fx.setClock(now+11*3600000);
+  await runtime.writeDynamic(id,'mood');
+  assert.equal(fx.llmCalls,count);
+});
+
+test('profile post sanitizes multiline and overly long model text instead of silently dropping it',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'dynamic-sanitize-'));
+  await mkdir(join(dir,'default-ws'));
+  const now=Date.parse('2026-12-16T04:00:00Z');
+  const fx=makeIntegratedFixture(dir,{initialClockMs:now,replyText:'第一行感受\n第二行补充：'+'开心'.repeat(180)});
+  const store=await CompanionStore.open({directory:dir});
+  const runtime=new CompanionRuntime({ctx:fx.ctx,store,directory:dir,options:{getClock:fx.getClock}});
+  t.after(async()=>{await runtime.close();await store.close();await rm(dir,{recursive:true,force:true});});
+  await runtime.initialize();
+  const {id}=(await store.profiles())[0];
+  await store.updateProfile(id,{model:{provider:'fixture',model:'synthetic-model'},settings:{quietHours:{enabled:false,start:'22:00',end:'09:00'}}});
+  await runtime.writeDynamic(id,'startup');
+  const posts=runtime.affectStore.readPersonaLife(id).publicState?.dynamics??[];
+  assert.equal(posts.length,1);
+  assert.doesNotMatch(posts[0].body,/[\r\n\t]/);
+  assert.ok([...posts[0].body].length<=280);
 });

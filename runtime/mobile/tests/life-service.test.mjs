@@ -265,3 +265,24 @@ test('known empty output recovery can be reserved once; no reservation after del
  f.complete('b','b');await f.s.dispatch();const c=f.calls.at(-1);
  f.s.cancel(c.id);assert.equal(f.s.reserveFeedbackFallback(c.id,c.intent.lifeBatchId),false);
 });
+
+test('a second completion supersedes only a live unpublished claim, never a committed one',async()=>{
+ const f=fixture(),interrupts=[];
+ f.rt.interruptLifeFeedback=(...args)=>interrupts.push(args);
+ await f.s.settings({companion_id:f.profile.id,enabled:true});
+ f.complete('a');await f.s.dispatch();
+ const {id,intent}=f.calls[0];
+ f.advance(570);f.complete('b','b');
+ assert.deepEqual(interrupts,[[id,intent.lifeBatchId]]);
+ assert.equal(f.s.beginDelivery(id,intent.lifeBatchId),false);
+ f.s.finishBatch(id,intent.lifeBatchId,'failed');
+ await f.s.dispatch();
+ const merged=f.calls[1].intent;
+ assert.deepEqual(merged.completions.map(x=>x.event_id),['a','b']);
+ assert.equal(f.s.beginDelivery(id,merged.lifeBatchId),true);
+ f.complete('c','c');
+ f.s.recordDelivery(id,merged.lifeBatchId,['sent']);
+ await f.s.dispatch();
+ assert.deepEqual(f.calls[2].intent.completions.map(x=>x.event_id),['c']);
+ assert.equal(interrupts.length,1);
+});

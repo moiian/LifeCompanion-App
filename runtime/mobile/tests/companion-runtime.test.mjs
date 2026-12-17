@@ -1707,6 +1707,7 @@ test('restart recovers proactive drafts without reply targets and rechecks opt-o
     const resumed = new CompanionRuntime({ ctx: f.ctx, store: f.store, directory: f.directory,
       options: { debounceMs: 0, getClock: async () => ({ now: '2026-10-30T23:30:00+08:00', timeZone: 'Asia/Shanghai' }) } });
     f.ownRuntime(resumed);
+    child.mock.method(resumed,"queueDynamic",()=>{}); // Measure only persisted draft recovery, without cold-start posts.
     await resumed.initialize(); await resumed.start();
     await eventually(async () => !(await f.store.getState('kaka')).replyDraft, 'proactive draft recovery or suppression');
     const replies = (await f.store.listMessages('kaka')).messages.filter(message => message.role === 'assistant');
