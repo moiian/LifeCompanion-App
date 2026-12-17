@@ -5,6 +5,7 @@ import {smallWindowControls,compactionErrorCode,plannerContextText,replyVisualCa
 test('summary-specific cap and declared reasoning controls preserve ordinary output',()=>{
   const model={context:{contextWindow:16384},defaultMaxTokens:2048,reasoning:{efforts:[{id:'off'},{id:'high'}]}};
   assert.deepEqual(smallWindowControls({maxTokens:2048,reasoningEffort:'high'},model,'conversation-summary'),{maxTokens:3072,reasoningEffort:'off'});
+  assert.deepEqual(smallWindowControls({maxTokens:1024,reasoningEffort:'high'},model,'persona-dynamic'),{maxTokens:1024,reasoningEffort:'off'});
   assert.equal(smallWindowControls({},model,'conversation-summary',1).maxTokens,4096);
   assert.deepEqual(smallWindowControls({maxTokens:4096,reasoningEffort:'high'},model,'replyer'),{maxTokens:4096,reasoningEffort:'high'});
   assert.deepEqual(smallWindowControls({}, {context:{contextWindow:8192}},'conversation-summary'),{maxTokens:2048});

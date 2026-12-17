@@ -842,7 +842,7 @@ test('startup and a strong user appraisal actually enqueue posts, while quiet ho
   await store.appendMessage(id,{id:'praise',role:'user',type:'text',text:'你真棒',status:'received'});
   live.inFlightIds=['praise'];
   await runtime.reply({companionId:id,kind:'chat',sessionId:'synthetic-session'},{
-    msg_id:'praise',reply_reference:'Respond warmly',appraisal:{sourceIds:['praise'],cues:{praise:3,warmth:3}},
+    msg_id:'praise',reply_reference:'Respond warmly',appraisal:{sourceIds:['praise'],cues:{praise:2}},
   });
   await live.dynamicJob;
   assert.equal(posts().length,2);
@@ -851,4 +851,22 @@ test('startup and a strong user appraisal actually enqueue posts, while quiet ho
   fx.setClock(now+11*3600000);
   await runtime.writeDynamic(id,'mood');
   assert.equal(fx.llmCalls,count);
+});
+
+test('profile post sanitizes multiline and overly long model text instead of silently dropping it',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'dynamic-sanitize-'));
+  await mkdir(join(dir,'default-ws'));
+  const now=Date.parse('2026-12-16T04:00:00Z');
+  const fx=makeIntegratedFixture(dir,{initialClockMs:now,replyText:'第一行感受\n第二行补充：'+'开心'.repeat(180)});
+  const store=await CompanionStore.open({directory:dir});
+  const runtime=new CompanionRuntime({ctx:fx.ctx,store,directory:dir,options:{getClock:fx.getClock}});
+  t.after(async()=>{await runtime.close();await store.close();await rm(dir,{recursive:true,force:true});});
+  await runtime.initialize();
+  const {id}=(await store.profiles())[0];
+  await store.updateProfile(id,{model:{provider:'fixture',model:'synthetic-model'},settings:{quietHours:{enabled:false,start:'22:00',end:'09:00'}}});
+  await runtime.writeDynamic(id,'startup');
+  const posts=runtime.affectStore.readPersonaLife(id).publicState?.dynamics??[];
+  assert.equal(posts.length,1);
+  assert.doesNotMatch(posts[0].body,/[\r\n\t]/);
+  assert.ok([...posts[0].body].length<=280);
 });

@@ -10,7 +10,7 @@ import { lifeFeedbackInstruction, lifeFeedbackReplyRequirements } from '../life/
 import { CognitionScheduler } from './cognition-scheduler.mjs';
 import { CompanionAffectStore, buildLifeFence } from './affect-store.mjs';
 import { narrowAppraisal, formatAffectPrompt, ALLOWED_TRAIT_KEYS, GROWTH_LIMITS } from './affect-engine.mjs';
-import { buildPersonaObservation, queryPersonaChanges, queryPersonaTimeline } from './affect-observe.mjs';
+import { buildPersonaObservation, queryPersonaChanges, queryPersonaTimeline, moodSemanticKey } from './affect-observe.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -1380,10 +1380,14 @@ export class CompanionRuntime {
               profile,
               now:Number.isFinite(clockNow)?clockNow:Date.now(),
             });
-            const before=context.affect?.mood;
+            const beforeAffect=context.affect;
             if(applied?.state)context.affect=applied.state;
-            if(applied?.status==='applied'&&before&&!state.proactiveIntent&&
-              (Math.abs(context.affect.mood.valence-before.valence)>=0.08||Math.abs(context.affect.mood.arousal-before.arousal)>=0.16))this.queueDynamic(id,'mood');
+            if(applied?.status==='applied'&&beforeAffect?.mood&&!state.proactiveIntent) {
+              const moodShifted=moodSemanticKey(beforeAffect.mood,beforeAffect.emotions)!==moodSemanticKey(context.affect.mood,context.affect.emotions)
+                ||Math.abs(context.affect.mood.valence-beforeAffect.mood.valence)>=0.035
+                ||Math.abs(context.affect.mood.arousal-beforeAffect.mood.arousal)>=0.07;
+              if(moodShifted)this.queueDynamic(id,'mood');
+            }
             if(applied?.status==='applied')this.emit(id,'affect',{affectRevision:applied.state.affectRevision});
             this.contextTrace.emit('affect-appraisal',owner.sessionId,{affectOutcome:applied?.status??'noop'});
           }
@@ -2867,7 +2871,8 @@ export class CompanionRuntime {
       mood:read.state?.mood,emotions:read.state?.emotions,recent:recent.map(m=>m.text.slice(0,120))};
     if(!eligible(ctx))return;
     if(this.hasBusyForegroundChat()){this.queueDynamic(id,trigger);return;}
-    const body=companionReplyText(await this.generate(route,system,input,{kind:'persona-dynamic',learningMaxTokens:384})).trim();
+    const rawBody=companionReplyText(await this.generate(route,system,input,{kind:'persona-dynamic',learningMaxTokens:1024}));
+    const body=[...rawBody.replace(/[\r\n\t]+/g,' ').replace(/\s+/g,' ').trim()].slice(0,280).join('').trim();
     const current=await this.lifeContext(id);
     if(!eligible(current)||current.zone!==zone||date.format(current.now)!==day||
       current.fence.memorySpaceId!==ctx.fence.memorySpaceId||!body)return;

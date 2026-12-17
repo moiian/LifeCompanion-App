@@ -86,6 +86,10 @@ export function smallWindowControls(controls,info,kind='planner',summaryAttempt=
     const maxTokens=Number.isSafeInteger(window)&&window>0?Math.max(256,Math.min(1024,Math.floor(window/8))):1024;
     return {...controls,maxTokens};
   }
+  if(kind==='persona-dynamic') {
+    const effort=summaryReasoningEffort(info);
+    return {...controls,...(effort?{reasoningEffort:effort}:{})};
+  }
   if(!smallWindow(window)||!['planner','replyer'].includes(kind))return controls;
   return {...controls,maxTokens:controls.maxTokens??info.defaultMaxTokens??2048};
 }

@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -23,12 +24,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -199,9 +202,21 @@ fun CompanionChatScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite })
                             if (presence == ChatPresence.Away && !needsModel) {
-                                DroyIconAction(R.drawable.native_ui_refresh, stringResource(R.string.native_companion_regenerate),
-                                    model::retryTurn, Modifier.testTag("native-companion-regenerate"),
-                                    enabled = state.runtime.ready && state.status.canRetryChat && !state.stopRequested)
+                                val retryEnabled = state.runtime.ready && state.status.canRetryChat && !state.stopRequested
+                                val retryLabel = stringResource(R.string.native_companion_regenerate)
+                                Box(
+                                    Modifier.padding(start = 4.dp).size(24.dp).clip(CircleShape)
+                                        .clickable(enabled = retryEnabled, role = Role.Button, onClickLabel = retryLabel, onClick = model::retryTurn)
+                                        .testTag("native-companion-regenerate"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painterResource(R.drawable.native_ui_refresh),
+                                        contentDescription = retryLabel,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (retryEnabled) 1f else .38f),
+                                    )
+                                }
                             }
                         }
                     }
