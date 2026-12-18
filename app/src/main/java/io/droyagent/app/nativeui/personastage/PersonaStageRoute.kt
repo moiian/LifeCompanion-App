@@ -70,11 +70,12 @@ import java.time.ZoneId
     LaunchedEffect(selected,ready){
         if(!ready){connected=false;invalidate();loading=false;return@LaunchedEffect}
         // Follow the existing authenticated companion SSE; no independent heartbeat.
+        var reconnect = false
         while(ready){
         try{
             api.events().collect{event->
                 when(event){
-                    NativeTransportEvent.Opened->{connected=true}
+                    NativeTransportEvent.Opened->{connected=true;if(reconnect){reconnect=false;invalidate()}}
                     is NativeTransportEvent.Frame->{
                         val frame=event.value
                         val id=frame.optString("companionId")
@@ -89,11 +90,11 @@ import java.time.ZoneId
             }
         }catch(e:CancellationException){throw e}
         catch(_:Exception){ /* reconnect only; no model wake */ }
-        finally {connected=false;if(kotlinx.coroutines.currentCoroutineContext().isActive)invalidate()}
+        finally {connected=false;reconnect=true;if(kotlinx.coroutines.currentCoroutineContext().isActive)invalidate()}
         delay(1000)
         }
     }
-    LaunchedEffect(selected,ready,connected,generation){
+    LaunchedEffect(selected,ready,generation){
         if(!ready){loading=false;return@LaunchedEffect}
         loading=true
         val request=StageRequest(selected,generation)

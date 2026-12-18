@@ -126,7 +126,7 @@ fun CompanionMessagesScreen(
                 val draft = if (preview) null else state.draftsByCompanion[companion.id]?.takeIf { it.canSend || it.replyTo != null }
                 Row(Modifier.fillMaxWidth().combinedClickable(
                     role = Role.Button,
-                    enabled = !opening,
+                    enabled = !opening && !preview && state.runtime.ready && !access.frozen,
                     onClick = {
                         opening = true
                         scope.launch {
