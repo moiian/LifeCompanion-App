@@ -821,11 +821,14 @@ test('profile posts use only recent sources in a long thread, dedupe startup and
   assert.match(posts[0].body,/我今天/);
 });
 
-test('startup and a strong user appraisal actually enqueue posts, while quiet hours suppress calls',async t=>{
+for(const [kind,cues,replyText] of [
+  ['praise',{praise:2},'我心里暖洋洋的。'],
+  ['criticism',{loss:3,selfFault:3},'这些话让我心里很不好受。'],
+])test('startup and one strong '+kind+' appraisal actually publish posts; quiet hours suppress calls',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'profile-triggers-'));
   await mkdir(join(dir,'default-ws'));
   const now=Date.parse('2026-12-16T04:00:00Z');
-  const fx=makeIntegratedFixture(dir,{initialClockMs:now,replyText:'我心里暖洋洋的。'});
+  const fx=makeIntegratedFixture(dir,{initialClockMs:now,replyText});
   const store=await CompanionStore.open({directory:dir});
   const runtime=new CompanionRuntime({ctx:fx.ctx,store,directory:dir,options:{getClock:fx.getClock,bubbleDelayMs:0}});
   t.after(async()=>{await runtime.close();await store.close();await rm(dir,{recursive:true,force:true});});
@@ -839,14 +842,18 @@ test('startup and a strong user appraisal actually enqueue posts, while quiet ho
   const posts=()=>runtime.affectStore.readPersonaLife(id).publicState?.dynamics??[];
   assert.equal(posts().length,1);
   fx.setClock(now+7200000);
-  await store.appendMessage(id,{id:'praise',role:'user',type:'text',text:'你真棒',status:'received'});
-  live.inFlightIds=['praise'];
+  await store.appendMessage(id,{id:kind,role:'user',type:'text',text:kind==='praise'?'你真棒':'你这么做真让人失望',status:'received'});
+  live.inFlightIds=[kind];
   await runtime.reply({companionId:id,kind:'chat',sessionId:'synthetic-session'},{
-    msg_id:'praise',reply_reference:'Respond warmly',appraisal:{sourceIds:['praise'],cues:{praise:2}},
+    msg_id:kind,reply_reference:'Respond naturally',appraisal:{sourceIds:[kind],cues},
   });
   await live.dynamicJob;
   assert.equal(posts().length,2);
-  assert.deepEqual(posts()[0].sourceIds,['praise']);
+  assert.deepEqual(posts()[0].sourceIds,[kind]);assert.equal(posts()[0].body,replyText);
+  if(kind==='criticism'){
+    const {state}=runtime.affectStore.readState(id,{now:now+7200000});
+    assert.ok(state.mood.valence<=-0.15);assert.ok(state.emotions.sadness>0 && state.emotions.selfBlame>0);
+  }
   const count=fx.llmCalls;
   fx.setClock(now+11*3600000);
   await runtime.writeDynamic(id,'mood');
@@ -869,4 +876,68 @@ test('profile post sanitizes multiline and overly long model text instead of sil
   assert.equal(posts.length,1);
   assert.doesNotMatch(posts[0].body,/[\r\n\t]/);
   assert.ok([...posts[0].body].length<=280);
+});
+
+test('Circle actual runtime: foreground/private context and sealed public inference share only intended data', async t => {
+  const {createCircleHandler}=await import('../circle/http.mjs');
+  const {fitPlannerSnapshot}=await import('../companions/context-budget.mjs');
+  const {buildReplyerRequest}=await import('../companions/maibot-prompts.mjs');
+  const dir=await mkdtemp(join(tmpdir(),'circle-host-test-'));
+  const old=process.env.DROY_WEB_TOKEN;
+  const token='local-test-only-circle-host-session-value';
+  process.env.DROY_WEB_TOKEN=token;
+  let instant=Date.parse('2026-05-01T03:00:00Z'), outputs=[];
+  const f=makeIntegratedFixture(dir,{initialClockMs:instant,generateFn:async req=>{
+    outputs.push({system:req.system,messages:req.messages,sessionId:req.sessionId});
+    const input=JSON.parse(req.messages[0].content[0].text);
+    return JSON.stringify({actions:[{type:'comment',postId:input.posts[0].id,text:'a public synthetic reply'}]});
+  }});
+  const store=await CompanionStore.open({directory:join(dir,'droy-companions')});
+  const [first]=store.circleDirectory('en');
+  const other=(await store.createProfile({requestId:'circle-e2e-add',templateId:'maimai',name:'Fixture Two'})).profile;
+  const runtime=new CompanionRuntime({ctx:f.ctx,store,directory:join(dir,'droy-companions'),options:{
+    circleHome:dir,circleNow:()=>instant,getClock:f.getClock,bubbleDelayMs:0,
+  }});
+  await runtime.initialize();
+  const circle=createCircleHandler(runtime);
+  const server=http.createServer(circle);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await runtime.close();await store.close();await rm(dir,{recursive:true,force:true});
+    if(old===undefined)delete process.env.DROY_WEB_TOKEN;else process.env.DROY_WEB_TOKEN=old;});
+  const url='http://127.0.0.1:'+server.address().port+'/droy/circle';
+  const call=async(path,method='GET',body)=>{const response=await fetch(url+path,{method,headers:{cookie:'droy_session='+token,'content-type':'application/json'},body:body&&JSON.stringify(body)});
+    assert.ok(response.ok,response.status+' '+path);return response.json();};
+  for(const [id,secret] of [[first.id,'ONLY_PRIVATE_ONE'],[other.id,'ONLY_PRIVATE_TWO']])
+    await store.appendMessage(id,{id:'private-fixture-'+id,role:'user',type:'text',status:'sent',text:secret,createdAt:new Date(instant).toISOString()});
+  const {post}=await call('/posts','POST',{text:'PUBLIC_FIXTURE_POST'});
+  const initial=await runtime.circleCognition.tick();
+  assert.equal(initial.status,'empty');assert.equal(f.llmCalls,0);
+  instant+=120_000;f.setClock(instant);
+  const pending=runtime.beginChat(first.id);
+  assert.equal((await runtime.circleCognition.tick()).status,'foreground');pending();
+  for(const m of ['getState','profiles','getMessage','listTailMessagesWithSeq']){
+    const spy=t.mock.method(store,m,()=>{throw Error('private chat reader:'+m);});
+    try{assert.equal((await call('/feed')).posts[0].id,post.id);}finally{spy.mock.restore();}
+  }
+  const guards=['getState','profiles','getMessage','listTailMessagesWithSeq'].map(name=>t.mock.method(store,name,()=>{throw Error('private reader:'+name);}));
+  try {
+    const result=await runtime.circleCognition.tick();
+    assert.equal(result.status,'processed',JSON.stringify(result));assert.equal(result.actions,1);
+  }finally{for(const g of guards)g.mock.restore();}
+  assert.equal(f.llmCalls,1);assert.ok(!JSON.stringify(outputs).includes('ONLY_PRIVATE_'));
+  const feed=await call('/feed'),comment=feed.posts[0].comments[0];
+  assert.equal(comment.text,'a public synthetic reply');assert.equal(feed.unreadNoticeCount,1);
+  assert.equal((await call('/authors/me/posts')).posts[0].id,post.id);
+  const owner={kind:'chat',companionId:comment.authorId,sessionId:'isolated-chat-fixture'};
+  const ctx=await runtime.context(owner.companionId,owner);
+  assert.match(ctx.circleBrief,/PUBLIC_FIXTURE_POST/);assert.match(ctx.circleBrief,/a public synthetic reply/);
+  assert.ok(!ctx.circleBrief.includes('ONLY_PRIVATE_'));
+  const profile=await runtime.profileForUse(owner.companionId);
+  const req=buildReplyerRequest({profile,locale:'en',context:ctx});
+  assert.ok(JSON.stringify(req.messages).includes('PUBLIC_FIXTURE_POST'));
+  assert.equal((await runtime.context(owner.companionId,owner,undefined,512,{hard:true})).circleBrief,undefined);
+  const fitted=JSON.parse(fitPlannerSnapshot({...ctx,circleBrief:ctx.circleBrief+' '.repeat(8000)},128));
+  assert.equal(fitted.circleBrief,undefined);
+  await store.updateConversation(other.id,{action:'hide'});runtime.reconcileCirclePeople();
+  const hidden=await call('/feed');assert.ok(!hidden.profiles.some(p=>p.id===other.id));
+  assert.ok(!hidden.posts[0].comments.some(c=>c.authorId===other.id));
 });

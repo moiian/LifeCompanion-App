@@ -51,7 +51,7 @@ class NativeCompanionVoiceGeometryDeviceTest {
                             val message = if (stage.intValue == 1) base else base.copy(status = "sent",
                                 createdAt = "2026-10-30T01:00:00Z", voice = voice.copy(url = "fixture-audio", transcript = "A transcript"))
                             CompanionMessageRow(message, NativeCompanion("friend", "Friend", "fixture-avatar"), profile,
-                                quoted = null, sticker = null, loader = { byteArrayOf() }, onProfile = {}, onUserProfile = {},
+                                quoted = null, sticker = null, loader = { byteArrayOf() }, onProfile = {}, onUserCircle = {},
                                 onMenu = { menu.set(it) }, onRetry = {}, onImage = { _, _ -> }, onAttachment = null,
                                 onVoice = {}, sending = stage.intValue == 1)
                         }

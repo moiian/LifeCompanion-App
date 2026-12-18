@@ -7,6 +7,7 @@ public final class NativeEndpointPathsTest {
     @Test public void onlyProductRoutesCanReceiveThePrivateRuntimeCookie() {
         for (String path : new String[]{"/droy/native/settings", "/droy/native/speech/operations/fixture",
                 "/droy/companions/companion-123/messages?before=older", "/droy/setup/native/identity-confirm",
+                "/droy/circle/feed?limit=20", "/droy/circle/media/" + "0".repeat(64),
                 "/droy/voice", "/droy/pets/create", "/droy/pets/status?id=12345678-1234-1234-1234-123456789abc",
                 "/droy/pets/asset?id=default&file=pet.json", "/droy/pets/asset?id=default&file=atlas_0.png"})
             assertTrue(path, NativeRuntimeHost.allowsPath(path));
@@ -18,7 +19,9 @@ public final class NativeEndpointPathsTest {
                 "/droy/native/valid\r\nCookie: other", "/droy/native/%0a", "/droy/native/valid#fragment",
                 "/droy/native\\settings", "/droy/pets/asset?id=default&file=../../secret",
                 "/droy/pets/asset?id=default&file=atlas.png&extra=1", "/droy/pets/delete", "/droy/voice/other",
-                "/droy/voice?operation=start", "/droy/setup/complete"})
+                "/droy/voice?operation=start", "/droy/setup/complete",
+                "/droy/circle-not-a-route/feed", "/droy/circle/%2e%2e%2fsetup/status",
+                "//example.com/droy/circle/feed", "/droy/circle/feed#fragment"})
             assertFalse(String.valueOf(path), NativeRuntimeHost.allowsPath(path));
     }
 }

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="circle_feed_just_now">Just now</string>
+    <string name="circle_feed_missing">Local image unavailable</string>
+    <string name="circle_feed_close">Close</string>
+    <string name="circle_feed_previous">Previous image</string>
+    <string name="circle_feed_next">Next image</string>
+    <string name="circle_feed_image_count">%1$d / %2$d</string>
+    <string name="circle_feed_image_action">Open image %1$d</string>
+    <string name="circle_feed_unknown">Unavailable profile</string>
+    <string name="circle_feed_me">Me</string>
+    <string name="circle_feed_empty">No posts yet</string>
+    <string name="circle_feed_end">You’re all caught up</string>
+    <string name="circle_feed_reply_post">Comment on %1$s’s post</string>
+    <string name="circle_feed_reply_person">Reply to %1$s</string>
+    <string name="circle_feed_change_cover">Change cover</string>
+    <string name="circle_feed_local_cover">Choose a photo from your device</string>
+    <string name="circle_feed_preset_lake">Misty lake</string>
+    <string name="circle_feed_preset_sunset">Afterglow</string>
+    <string name="circle_feed_preset_ocean">Quiet sea</string>
+    <string name="circle_feed_current_preset">%1$s · Current</string>
+    <string name="circle_feed_edit_signature">Edit signature</string>
+    <string name="circle_feed_signature_label">Signature</string>
+    <string name="circle_feed_add_signature">Add a signature</string>
+    <string name="circle_feed_save">Save</string>
+    <string name="circle_feed_cancel">Cancel</string>
+    <string name="circle_feed_comment_actions">Comment actions</string>
+    <string name="circle_feed_copy">Copy</string>
+    <string name="circle_feed_delete_comment">Delete my comment</string>
+    <string name="circle_feed_delete_post_question">Delete this post?</string>
+    <string name="circle_feed_delete_comment_question">Delete this comment?</string>
+    <string name="circle_feed_delete_post_note">The post and its interactions will be removed.</string>
+    <string name="circle_feed_delete_comment_note">Replies can still be viewed after you delete this comment.</string>
+    <string name="circle_feed_delete">Delete</string>
+    <string name="circle_feed_cover">Cover</string>
+    <string name="circle_feed_post_actions">Post actions</string>
+    <string name="circle_feed_unlike">Unlike</string>
+    <string name="circle_feed_like">Like</string>
+    <string name="circle_feed_comment">Comment</string>
+    <string name="circle_feed_list_separator">", "</string>
+    <string name="circle_feed_reply_word">" replies to "</string>
+    <string name="circle_feed_deleted_parent">Original comment deleted</string>
+    <string name="circle_feed_comment_colon">": "</string>
+    <string name="circle_feed_comment_placeholder">Write a comment…</string>
+    <string name="circle_feed_send">Send</string>
+    <plurals name="circle_feed_minutes">
+        <item quantity="one">%d minute ago</item>
+        <item quantity="other">%d minutes ago</item>
+    </plurals>
+    <plurals name="circle_feed_hours">
+        <item quantity="one">%d hour ago</item>
+        <item quantity="other">%d hours ago</item>
+    </plurals>
+    <plurals name="circle_feed_days">
+        <item quantity="one">%d day ago</item>
+        <item quantity="other">%d days ago</item>
+    </plurals>
+</resources>

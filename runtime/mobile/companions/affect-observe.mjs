@@ -1,3 +1,6 @@
+import { circlePublicView } from '../circle/dynamics.mjs';
+import { moodSemanticKey, relationSemanticKey, observationTone } from './affect-semantics.mjs';
+export { moodSemanticKey, relationSemanticKey };
 import {
   AFFECT_SCHEMA_VERSION,
   EMOTION_AXES,
@@ -21,46 +24,6 @@ import {
 
 export { buildIncarnation };
 export const OBSERVATION_VERSION = 1;
-
-const MOOD_LABELS = Object.freeze({
-  zh: {
-    calm_positive: '平和愉悦',
-    warm_lively: '明朗轻快',
-    neutral: '平静稳定',
-    reflective_mixed: '思绪交织',
-    low_quiet: '有些低落',
-    tense_uneasy: '略显紧绷',
-  },
-  en: {
-    calm_positive: 'Calm & Positive',
-    warm_lively: 'Warm & Lively',
-    neutral: 'Calm & Steady',
-    reflective_mixed: 'Reflective & Mixed',
-    low_quiet: 'Quiet & Low',
-    tense_uneasy: 'Tense & Uneasy',
-  },
-});
-
-const RELATION_SEMANTIC = Object.freeze({
-  affection: [
-    [25, 'distant'],
-    [55, 'familiar'],
-    [80, 'warm'],
-    [101, 'deep'],
-  ],
-  intimacy: [
-    [20, 'guarded'],
-    [45, 'opening'],
-    [75, 'close'],
-    [101, 'trusted_close'],
-  ],
-  trust: [
-    [30, 'cautious'],
-    [60, 'steady'],
-    [85, 'reliable'],
-    [101, 'firm'],
-  ],
-});
 
 const VIRTUAL_ACT_LABELS = Object.freeze({
   zh: {
@@ -183,28 +146,6 @@ const PUBLIC_CHANGE_KIND = kind => {
   if (kind === 'mood') return 'mood';
   return 'emotion';
 };
-
-export function moodSemanticKey(mood = { valence: 0, arousal: 0.25 }, emotions = {}) {
-  const v = Number(mood?.valence ?? 0);
-  const a = Number(mood?.arousal ?? 0.25);
-  const pos = (emotions.joy ?? 0) + (emotions.warmth ?? 0);
-  const neg = (emotions.sadness ?? 0) + (emotions.selfBlame ?? 0) + (emotions.irritation ?? 0) + (emotions.anxiety ?? 0);
-  if (pos >= 0.22 && neg >= 0.22) return 'reflective_mixed';
-  if (v >= 0.25 && a >= 0.45) return 'warm_lively';
-  if (v >= 0.12) return 'calm_positive';
-  if (v <= -0.18 && a >= 0.48) return 'tense_uneasy';
-  if (v <= -0.15) return 'low_quiet';
-  return 'neutral';
-}
-
-export function relationSemanticKey(axis, value) {
-  const bands = RELATION_SEMANTIC[axis] ?? RELATION_SEMANTIC.trust;
-  const numeric = Number(value ?? 50);
-  for (const [upper, key] of bands) {
-    if (numeric < upper) return key;
-  }
-  return bands.at(-1)[1];
-}
 
 export function resolveModelActivity({ runtime, scheduler, companionId, now = Date.now() } = {}) {
   const observedAt = new Date(now).toISOString();
@@ -445,7 +386,8 @@ function formatPublicItem(record, companionId, lang) {
     type: record.type,
     body: record.body,
     createdAt: new Date(record.createdAt).toISOString(),
-    expiresAt: new Date(record.expiresAt).toISOString(),
+    expiresAt: Number.isFinite(record.expiresAt) ? new Date(record.expiresAt).toISOString() : null,
+    ...(record.circlePostId ? {circlePostId:record.circlePostId,images:record.images,source:record.source} : {}),
     emoji: isFocus ? (emojiFor('focus', record.kind) ?? emojiFor('public', 'focus')) : emojiFor('public', record.type),
     ...(isFocus && record.kind ? {
       focus: record.kind,
@@ -471,17 +413,18 @@ function formatVirtualActivity(v, companionId, lang, now) {
   };
 }
 
-function buildPublicLookup(publicState, visibleEvents = []) {
+function buildPublicLookup(publicState, visibleEvents = [], circleDynamics=[]) {
   const allowedIds = new Set((visibleEvents ?? []).map(e => e.eventId));
   const map = new Map();
-  if (!publicState || !allowedIds.size) return map;
+  if (!allowedIds.size) return map;
   const add = r => {
     if (r && allowedIds.has(r.id) && !map.has(r.id)) map.set(r.id, r);
   };
-  add(publicState.signature);
-  add(publicState.focus);
-  for (const r of publicState.dynamics ?? []) add(r);
-  for (const r of publicState.history ?? []) add(r);
+  for (const r of circleDynamics) add(r);
+  add(publicState?.signature);
+  add(publicState?.focus);
+  for (const r of publicState?.dynamics ?? []) add(r);
+  for (const r of publicState?.history ?? []) add(r);
   return map;
 }
 
@@ -774,7 +717,8 @@ export async function buildPersonaObservation({
     };
   }
 
-  const state = read.state;
+  const state = runtime?.circleRelations?.overlay(companionId,read.state,now)??read.state;
+  const peerRelations = runtime?.circleRelations?.observe(companionId,undefined,{lang,at:now})??[];
   const unifiedRevision = (state.affectRevision ?? 0)
     + (lifeSnap?.lifeRevision ?? 0)
     + (lifeSnap?.publicRevision ?? 0)
@@ -785,9 +729,10 @@ export async function buildPersonaObservation({
   const receipts = !clockUncertain ? (affectStore.listLifeReceipts?.(companionId, { upToAt: now, limit: 512, curated: true }) ?? []) : [];
   const candidateIds = collectLifeSourceIds(lifeSnap, receipts);
   const sourceUsable = await buildSourceUsable(store, companionId, savedState, candidateIds);
-  const pv = !clockUncertain && lifeSnap?.publicState
+  const legacyPv = !clockUncertain && lifeSnap?.publicState
     ? publicView(lifeSnap.publicState, { fence, now, enabled: true, sourceUsable })
     : { signature: null, dynamic: null, dynamics: [], publicFocus: null, events: [] };
+  const pv = circlePublicView(runtime,companionId,legacyPv,now);
 
   const hasLifeRecords = Boolean(
     (lifeSnap?.lifeRevision ?? 0) > 0
@@ -817,13 +762,8 @@ export async function buildPersonaObservation({
       modelAvailable,
       modelActivity,
       simulated: {
-        mood: {
-          key: 'neutral',
-          label: MOOD_LABELS[lang].neutral,
-          valence: state.mood?.valence ?? 0,
-          arousal: state.mood?.arousal ?? 0.25,
-        },
-        emotions: [],
+        ...observationTone(state.mood, state.emotions, lang),
+        ...(runtime?.circleRelations?{peerRelations}:{}),
         relation: RELATION_AXES.map(axis => ({
           key: axis,
           value: state.relation?.[axis] ?? null,
@@ -846,13 +786,6 @@ export async function buildPersonaObservation({
   }
 
   // Pure CPU decay projection (already computed by readState via decayState, 0 DB writes).
-  const emotions = EMOTION_AXES
-    .map(key => ({ key, strength: Number(state.emotions?.[key] ?? 0) }))
-    .filter(item => item.strength >= 0.05)
-    .sort((a, b) => b.strength - a.strength)
-    .slice(0, 3);
-
-  const moodKey = moodSemanticKey(state.mood, state.emotions);
   const growthItems = affectStore.listActiveGrowth?.(companionId, { limit: 8 }) ?? [];
   const changesPage = affectStore.listChanges?.(companionId, { kind: 'all', limit: 10 }) ?? { items: [], hasMore: false };
   const recentChanges = (changesPage.items.length ? changesPage.items : (state.recentChanges ?? []).slice(-10).reverse())
@@ -867,7 +800,7 @@ export async function buildPersonaObservation({
   );
   const lastEventIso = latestMs > 0 ? new Date(latestMs).toISOString() : null;
 
-  const publicById = buildPublicLookup(lifeSnap?.publicState, pv.events);
+  const publicById = buildPublicLookup(lifeSnap?.publicState, pv.events, pv.dynamics);
   const tlPage = !clockUncertain
     ? timelinePage({
       fence,
@@ -902,13 +835,8 @@ export async function buildPersonaObservation({
     modelAvailable,
     modelActivity,
     simulated: {
-      mood: {
-        key: moodKey,
-        label: MOOD_LABELS[lang]?.[moodKey] ?? MOOD_LABELS[lang].neutral,
-        valence: Number(state.mood?.valence ?? 0),
-        arousal: Number(state.mood?.arousal ?? 0.25),
-      },
-      emotions,
+      ...observationTone(state.mood, state.emotions, lang),
+      ...(runtime?.circleRelations?{peerRelations}:{}),
       relation: RELATION_AXES.map(axis => ({
         key: axis,
         value: Number(state.relation?.[axis] ?? 50),
@@ -1100,9 +1028,10 @@ export async function queryPersonaTimeline({
 
   const allReceipts = affectStore.listLifeReceipts?.(companionId, { upToAt: now, limit: 512, curated: normalizedKind==='all' }) ?? [];
   const sourceUsable = await buildSourceUsable(store, companionId, savedState, collectLifeSourceIds(lifeSnap, allReceipts));
-  const pvLive = lifeSnap?.publicState
-    ? publicView(lifeSnap.publicState, { fence, now, enabled: true, sourceUsable })
-    : { signature: null, dynamic: null, dynamics: [], publicFocus: null, events: [] };
+  const projectPublic = stamp => circlePublicView(runtime,companionId,lifeSnap?.publicState
+    ? publicView(lifeSnap.publicState, { fence, now:stamp, enabled: true, sourceUsable })
+    : { signature: null, dynamic: null, dynamics: [], publicFocus: null, events: [] },stamp);
+  const pvLive = projectPublic(now);
 
   const decoded = decodeTimelineCursor(cursor, {
     companionId,
@@ -1116,9 +1045,7 @@ export async function queryPersonaTimeline({
   let activeCursor = decoded.valid ? decoded.rawCursor : null;
 
   if (activeCursor) {
-    const pvFrozen = lifeSnap?.publicState
-      ? publicView(lifeSnap.publicState, { fence, now: pageNow, enabled: true, sourceUsable })
-      : { events: [] };
+    const pvFrozen = projectPublic(pageNow);
     if (
       pvFrozen.events.length !== pvLive.events.length ||
       pvFrozen.events.some((e, idx) => pvLive.events[idx]?.eventId !== e.eventId)
@@ -1164,7 +1091,7 @@ export async function queryPersonaTimeline({
     });
   }
 
-  const publicById = buildPublicLookup(lifeSnap?.publicState, pvLive.events);
+  const publicById = buildPublicLookup(lifeSnap?.publicState, pvLive.events, pvLive.dynamics);
   const nextCursor = encodeTimelineCursor(res.nextCursor);
   return {
     version: OBSERVATION_VERSION,

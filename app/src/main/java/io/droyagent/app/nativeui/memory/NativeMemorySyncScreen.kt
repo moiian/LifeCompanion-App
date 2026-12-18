@@ -14,6 +14,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.droyagent.app.NativeCompanionMemoryPurge
 import io.droyagent.app.R
+import io.droyagent.app.nativeui.companioncircle.CircleCloudSync
+import io.droyagent.app.nativeui.companioncircle.CircleSyncCard
+import io.droyagent.app.nativeui.companioncircle.CircleSyncDialog
 import io.droyagent.app.nativeui.data.NativeApiException
 import io.droyagent.app.nativeui.data.NativeLocalTransport
 import io.droyagent.app.nativeui.settings.DataRepositoryConfig
@@ -73,6 +76,7 @@ internal fun NativeMemorySyncScreen(
     val credentials = remember(context) { DataRepositoryCredentials(context.applicationContext) }
     val transport = remember { NativeLocalTransport() }
     val scope = rememberCoroutineScope()
+    val circleSync = remember(credentials, transport, scope) { CircleCloudSync(credentials, transport, scope) }
     // Credentials are owned solely by Settings -> Data Repository and verified per operation.
     var repoStatus by remember { mutableStateOf<DataRepositoryStatus?>(null) }
     var boundRepositoryId by remember { mutableStateOf<Long?>(null) }
@@ -194,7 +198,7 @@ internal fun NativeMemorySyncScreen(
         connected = true
     }
     fun refresh() {
-        if (busy || pending) return
+        if (busy || circleSync.busy || pending) return
         busy = true
         error = null
         scope.launch {
@@ -234,12 +238,12 @@ internal fun NativeMemorySyncScreen(
         catch (_: Exception) { error = "SYNC_OPERATION_FAILED" }
         finally { busy = false }
     }
-    BackHandler { if (!busy) onBack() }
+    BackHandler { if (!busy && !circleSync.busy) onBack() }
     Scaffold(modifier.fillMaxSize().testTag("native-memory-sync"),
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             TopAppBar(title = { Text(stringResource(R.string.native_memory_sync_title)) }, navigationIcon = {
-                DroyIconAction(R.drawable.native_companion_arrow_back, stringResource(R.string.native_memory_back), onBack, enabled = !busy)
+                DroyIconAction(R.drawable.native_companion_arrow_back, stringResource(R.string.native_memory_back), onBack, enabled = !busy && !circleSync.busy)
             })
         }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).navigationBarsPadding().imePadding(),
@@ -256,11 +260,11 @@ internal fun NativeMemorySyncScreen(
                                 Text(stringResource(R.string.native_memory_sync_connected_repo, status.repository),
                                     style = MaterialTheme.typography.titleSmall)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = ::refresh, enabled = !busy && !pending, modifier = Modifier.testTag("memory-sync-connect")) {
+                                    OutlinedButton(onClick = ::refresh, enabled = !busy && !circleSync.busy && !pending, modifier = Modifier.testTag("memory-sync-connect")) {
                                         Text(stringResource(R.string.native_memory_sync_refresh))
                                     }
                                     if (onOpenDataSettings != null) {
-                                        TextButton(onClick = onOpenDataSettings, enabled = !busy, modifier = Modifier.testTag("memory-sync-open-data-settings")) {
+                                        TextButton(onClick = onOpenDataSettings, enabled = !busy && !circleSync.busy, modifier = Modifier.testTag("memory-sync-open-data-settings")) {
                                             Text(stringResource(R.string.native_memory_sync_open_data_settings))
                                         }
                                     }
@@ -271,11 +275,11 @@ internal fun NativeMemorySyncScreen(
                                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (onOpenDataSettings != null) {
-                                        Button(onClick = onOpenDataSettings, enabled = !busy, modifier = Modifier.testTag("memory-sync-open-data-settings")) {
+                                        Button(onClick = onOpenDataSettings, enabled = !busy && !circleSync.busy, modifier = Modifier.testTag("memory-sync-open-data-settings")) {
                                             Text(stringResource(R.string.native_memory_sync_open_data_settings))
                                         }
                                     }
-                                    TextButton(onClick = ::refresh, enabled = !busy && !pending) {
+                                    TextButton(onClick = ::refresh, enabled = !busy && !circleSync.busy && !pending) {
                                         Text(stringResource(R.string.native_memory_sync_refresh))
                                     }
                                 }
@@ -284,11 +288,11 @@ internal fun NativeMemorySyncScreen(
                                 Text(stringResource(R.string.native_memory_sync_not_configured), style = MaterialTheme.typography.bodyMedium)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (onOpenDataSettings != null) {
-                                        Button(onClick = onOpenDataSettings, enabled = !busy, modifier = Modifier.testTag("memory-sync-open-data-settings")) {
+                                        Button(onClick = onOpenDataSettings, enabled = !busy && !circleSync.busy, modifier = Modifier.testTag("memory-sync-open-data-settings")) {
                                             Text(stringResource(R.string.native_memory_sync_open_data_settings))
                                         }
                                     }
-                                    TextButton(onClick = ::refresh, enabled = !busy && !pending) {
+                                    TextButton(onClick = ::refresh, enabled = !busy && !circleSync.busy && !pending) {
                                         Text(stringResource(R.string.native_memory_sync_refresh))
                                     }
                                 }
@@ -297,7 +301,11 @@ internal fun NativeMemorySyncScreen(
                     }
                 }
             }
-            if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            item(key = "circle-sync") {
+                CircleSyncCard(circleSync, repoStatus?.repositoryId,
+                    enabled = !busy && !pending && repoStatus?.state == DataRepositoryState.CONNECTED)
+            }
+            if (busy || circleSync.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             error?.let { code -> item { Text(syncErrorResource(code)?.let { stringResource(it) } ?: stringResource(R.string.native_memory_sync_error, code), color = MaterialTheme.colorScheme.error) } }
             if (receiptWarning) item { Text(stringResource(R.string.native_memory_sync_receipt_warning), color = MaterialTheme.colorScheme.error) }
             if (pending) item { Text(stringResource(R.string.archive_pending)) }
@@ -307,7 +315,7 @@ internal fun NativeMemorySyncScreen(
             items(archives, key = { "archive:" + it.id }) { archive ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(archive.name, Modifier.weight(1f))
-                    TextButton(enabled = !busy && !pending, onClick = { deleting = archive }) {
+                    TextButton(enabled = !busy && !circleSync.busy && !pending, onClick = { deleting = archive }) {
                         Text(stringResource(R.string.archive_delete), color = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -316,10 +324,10 @@ internal fun NativeMemorySyncScreen(
                 item {
                     Text(stringResource(R.string.native_memory_sync_select), style = MaterialTheme.typography.titleMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { chosen = items.filter { it.selectable }.map { it.id }.toSet() }, enabled = !busy && items.count { it.selectable } <= 100) {
+                        TextButton(onClick = { chosen = items.filter { it.selectable }.map { it.id }.toSet() }, enabled = !busy && !circleSync.busy && items.count { it.selectable } <= 100) {
                             Text(stringResource(R.string.native_memory_sync_all))
                         }
-                        TextButton(onClick = { chosen = emptySet() }, enabled = !busy) {
+                        TextButton(onClick = { chosen = emptySet() }, enabled = !busy && !circleSync.busy) {
                             Text(stringResource(R.string.native_memory_sync_none))
                         }
                     }
@@ -329,7 +337,7 @@ internal fun NativeMemorySyncScreen(
                     Row(Modifier.fillMaxWidth().testTag("memory-sync-identity-${identity.id}"), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(identity.id in chosen, { checked ->
                             chosen = if (checked) chosen + identity.id else chosen - identity.id
-                        }, enabled = !busy && identity.selectable)
+                        }, enabled = !busy && !circleSync.busy && identity.selectable)
                         Column(Modifier.weight(1f)) {
                             Text(identity.name, style = MaterialTheme.typography.titleMedium)
                             Text(identity.id, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -353,7 +361,7 @@ internal fun NativeMemorySyncScreen(
                     }
                 }
                 item {
-                    Button(onClick = { confirm = true }, enabled = !busy && !pending && chosen.isNotEmpty() && chosen.size <= 100 && boundRepositoryId != null,
+                    Button(onClick = { confirm = true }, enabled = !busy && !circleSync.busy && !pending && chosen.isNotEmpty() && chosen.size <= 100 && boundRepositoryId != null,
                         modifier = Modifier.fillMaxWidth().testTag("memory-sync-submit")) {
                         Text(stringResource(R.string.native_memory_sync_button, chosen.size))
                     }
@@ -375,13 +383,15 @@ internal fun NativeMemorySyncScreen(
             }
         }
     }
+    CircleSyncDialog(circleSync, repoStatus?.repositoryId,
+        enabled = !busy && !pending && repoStatus?.state == DataRepositoryState.CONNECTED)
     deleting?.let { target ->
         AlertDialog(onDismissRequest = { deleting = null },
             title = { Text(stringResource(R.string.archive_delete)) },
             text = { Text(stringResource(R.string.archive_warning, target.name, target.id)) },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.native_memory_cancel)) } },
-            confirmButton = { TextButton(enabled = !busy && !pending && target in archives, onClick = {
-                if (busy || pending || deleting != target) return@TextButton
+            confirmButton = { TextButton(enabled = !busy && !circleSync.busy && !pending && target in archives, onClick = {
+                if (busy || circleSync.busy || pending || deleting != target) return@TextButton
                 deleting = null
                 busy = true
                 pending = false
@@ -427,8 +437,8 @@ internal fun NativeMemorySyncScreen(
         },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.native_memory_cancel)) } },
         confirmButton = {
-            TextButton(enabled = !busy && !pending, onClick = {
-                if (busy || pending || !confirm) return@TextButton
+            TextButton(enabled = !busy && !circleSync.busy && !pending, onClick = {
+                if (busy || circleSync.busy || pending || !confirm) return@TextButton
                 confirm = false
                 val expectedId = boundRepositoryId ?: return@TextButton
                 busy = true

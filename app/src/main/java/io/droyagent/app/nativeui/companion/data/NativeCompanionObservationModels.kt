@@ -30,11 +30,14 @@ internal data class NativePersonaMood(
     val label: String,
     val valence: Double,
     val arousal: Double,
+    val baseKey: String = key,
 )
 
 internal data class NativePersonaEmotion(
     val key: String,        // joy | warmth | sadness | selfBlame | irritation | anxiety | shyness
     val strength: Double,
+    val tier: Int? = null,
+    val label: String? = null,
 )
 
 internal data class NativePersonaRelationAxis(
@@ -43,6 +46,7 @@ internal data class NativePersonaRelationAxis(
     val min: Double,
     val max: Double,
     val semanticKey: String,
+    val label: String? = null,
 )
 
 internal data class NativePersonaGrowthItem(
@@ -63,6 +67,15 @@ internal data class NativePersonaChangeItem(
     val reasonCode: String,
 )
 
+internal data class NativePersonaBadge(val source: String, val key: String, val tier: Int?, val label: String)
+internal data class NativePersonaPeer(
+    val targetId: String,
+    val nickname: String,
+    val avatar: String?,
+    val axes: List<NativePersonaRelationAxis>,
+    val trendLabel: String?,
+)
+
 internal data class NativePersonaSimulatedState(
     val mood: NativePersonaMood,
     val emotions: List<NativePersonaEmotion>,
@@ -70,6 +83,9 @@ internal data class NativePersonaSimulatedState(
     val growth: List<NativePersonaGrowthItem>,
     val recentChanges: List<NativePersonaChangeItem>,
     val changesHasMore: Boolean,
+    val primaryBadge: NativePersonaBadge? = null,
+    val activeEmotions: List<NativePersonaEmotion> = emotions,
+    val peerRelations: List<NativePersonaPeer> = emptyList(),
 )
 
 internal data class NativePersonaPublicIntention(
@@ -101,6 +117,7 @@ internal data class NativePersonaPublicItem(
     val emoji: String?,
     val focus: String?,
     val focusLabel: String?,
+    val circlePostId: String? = null,
 )
 
 internal data class NativePersonaTimelineItem(
@@ -306,6 +323,7 @@ internal object NativeCompanionObservationJson {
         emoji = it.optStringOrNull("emoji"),
         focus = it.optStringOrNull("focus"),
         focusLabel = it.optStringOrNull("focusLabel"),
+        circlePostId = it.optStringOrNull("circlePostId"),
     )
 
     private fun parseTimelineItem(it: JSONObject) = NativePersonaTimelineItem(
@@ -329,13 +347,10 @@ internal object NativeCompanionObservationJson {
             label = moodObj.optString("label", ""),
             valence = moodObj.optDouble("valence", 0.0),
             arousal = moodObj.optDouble("arousal", 0.25),
+            baseKey = moodObj.optStringOrNull("baseKey") ?: moodObj.optString("key", "neutral"),
         )
-        val emotions = obj.optJSONArray("emotions").mapObjects {
-            NativePersonaEmotion(
-                key = it.optString("key", ""),
-                strength = it.optDouble("strength", 0.0),
-            )
-        }
+        val emotions = obj.optJSONArray("emotions").mapObjects(::parseEmotion)
+        val activeEmotions = obj.optJSONArray("activeEmotions")?.mapObjects(::parseEmotion) ?: emotions
         val relation = obj.optJSONArray("relation").mapObjects {
             NativePersonaRelationAxis(
                 key = it.optString("key", ""),
@@ -364,6 +379,36 @@ internal object NativeCompanionObservationJson {
             growth = growth,
             recentChanges = recentChanges,
             changesHasMore = obj.optBoolean("changesHasMore", false),
+            primaryBadge = obj.optJSONObject("primaryBadge")?.let {
+                val label = it.optStringOrNull("label") ?: return@let null
+                val source = it.optString("source")
+                if (source != "emotion" && source != "mood") return@let null
+                NativePersonaBadge(source, it.optString("key"), it.emotionTier(), label)
+            },
+            activeEmotions = activeEmotions,
+            peerRelations = obj.optJSONArray("peerRelations").mapObjects(::parsePeer)
+                .filter { it.targetId.isNotBlank() && it.nickname.isNotBlank() }.distinctBy { it.targetId },
+        )
+    }
+
+    private fun JSONObject.emotionTier() = optInt("tier", 0).takeIf { it in 1..3 }
+
+    private fun parseEmotion(it: JSONObject) = NativePersonaEmotion(
+        it.optString("key"), it.optDouble("strength", 0.0), it.emotionTier(), it.optStringOrNull("label"),
+    )
+
+    private fun parsePeer(it: JSONObject): NativePersonaPeer {
+        val axes = it.optJSONObject("axes")
+        return NativePersonaPeer(
+            it.optString("targetId"),
+            it.optString("nickname"),
+            it.optStringOrNull("avatar"),
+            listOf("affection", "intimacy", "trust").mapNotNull { key ->
+                val axis = axes?.optJSONObject(key) ?: return@mapNotNull null
+                NativePersonaRelationAxis(key, axis.optDouble("value").takeIf { value -> value in 0.0..100.0 },
+                    0.0, 100.0, axis.optString("key", "steady"), axis.optStringOrNull("label"))
+            },
+            it.optJSONObject("trend")?.optStringOrNull("label"),
         )
     }
 

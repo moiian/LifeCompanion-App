@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="circle_sync_title">伙伴圈同步</string>
+    <string name="circle_sync_description">通过已连接的私有仓库同步伙伴圈文字、互动和关系。图片只留在本机。</string>
+    <string name="circle_sync_check">检查</string>
+    <string name="circle_sync_working">正在处理…</string>
+    <string name="circle_sync_confirm">确认同步</string>
+    <string name="circle_sync_upload">将本机的伙伴圈备份到已连接的仓库？</string>
+    <string name="circle_sync_restore">将备份恢复到本机的空伙伴圈？</string>
+    <string name="circle_sync_unchanged">本机与备份已同步。</string>
+    <string name="circle_sync_conflict">本机和备份不一致，未覆盖任何数据。</string>
+    <string name="circle_sync_missing">没有可同步的数据。</string>
+    <string name="circle_sync_local_present">本机：有伙伴圈数据。</string>
+    <string name="circle_sync_local_empty">本机：无伙伴圈数据。</string>
+    <string name="circle_sync_remote_empty">远端：无伙伴圈备份。</string>
+    <string name="circle_sync_remote_counts">远端：%1$d 条动态 · %2$d 个赞 · %3$d 条评论 · %4$d 条通知 · %5$d 条关系。</string>
+    <string name="circle_sync_changed">同步状态已变化，请重新检查后再确认。</string>
+    <string name="circle_sync_uploaded">伙伴圈备份已保存。</string>
+    <string name="circle_sync_restored">伙伴圈备份已恢复。不在本机的图片会显示占位。</string>
+    <string name="circle_sync_failed">无法确认同步结果，请先检查状态，再决定是否重试。</string>
+    <string name="circle_sync_reconnect">请在数据设置中重新连接私有仓库，再检查同步状态。</string>
+    <string name="circle_model_title">伙伴圈后备模型</string>
+    <string name="circle_model_disclosure">从已配置的模型中选择。选择在线模型后，伙伴圈公开配文、评论和符合条件的压缩图片可能发送至该模型。</string>
+    <string name="circle_model_default">沿用伙伴主模型</string>
+    <string name="circle_model_choose">选择模型</string>
+    <string name="circle_model_option">%1$s · %2$s</string>
+    <string name="circle_model_unavailable">已选模型不可用。请选择已配置的模型，或沿用伙伴主模型。</string>
+    <string name="circle_model_failed">无法确认模型设置，请重新检查后再保存。</string>
+    <string name="circle_model_save">保存</string>
+</resources>

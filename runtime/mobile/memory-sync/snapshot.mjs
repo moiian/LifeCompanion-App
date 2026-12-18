@@ -3,7 +3,7 @@ import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {canonical} from '@droyagent/memory/schema';
 import {MemosMemoryStore,readCompanionMemorySnapshot,validateCompanionMemorySnapshot} from '@droyagent/memory/memos';
-import {profileFromTemplate,profileNameKeys,profileName} from '../companions/profiles.mjs';
+import {profileFromTemplate,profileNameKeys,profileName,upgradeCompanionPreset} from '../companions/profiles.mjs';
 import {CompanionAffectStore,buildLifeFence} from '../companions/affect-store.mjs';
 import {fail,validId,LIMIT,hash} from './github.mjs';
 const profileFields=['id','templateId','name','nameCustomized','displayName','personality','personalityOverride','behaviorStyle','behaviorStyleOverride','replyStyle','replyStyleOverride','templateVersion','personaRevision','createdAt'];
@@ -268,7 +268,7 @@ export async function restoreCompanion(runtime,value,{repositoryKey,receipt,allo
     try{if(getLocal(db,companionId))fail('SYNC_LOCAL_CONFLICT');}finally{db.close();}
     const archived=value.persona,base=profileFromTemplate(archived.templateId,{id:companionId,now:archived.createdAt});
     // No saved provider credential, workspace, session, or automatic wake is restored.
-    const profile={...base,...archived,settings:{...base.settings,...archived.settings,proactiveEnabled:false},model:null,workspaceId:null,chatSessionId:null};
+    const profile=upgradeCompanionPreset({...base,...archived,settings:{...base.settings,...archived.settings,proactiveEnabled:false},model:null,workspaceId:null,chatSessionId:null});
     const remoteHash=hash(value);
     if(!/^[a-f0-9]{64}$/u.test(repositoryKey??''))fail('SYNC_RESTORE_CONFIRM_REQUIRED');
     const spaces=runtime.memorySpaces;

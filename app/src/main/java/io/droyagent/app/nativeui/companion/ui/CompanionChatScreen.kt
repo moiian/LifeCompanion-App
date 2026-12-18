@@ -66,7 +66,7 @@ fun CompanionChatScreen(
     model: NativeCompanionViewModel,
     onBack: () -> Unit,
     onOpenCompanionProfile: (String) -> Unit,
-    onOpenUserProfile: () -> Unit,
+    onOpenCircle: () -> Unit,
     modifier: Modifier = Modifier,
     imageLoader: CompanionImageLoader = model::loadImage,
     onChooseAttachments: (() -> Unit)? = null,
@@ -253,13 +253,13 @@ fun CompanionChatScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                             pendingVoiceBubble()
                             CompanionAvatar(state.userProfile.name, state.userProfile.avatarUrl, imageLoader, size = 40.dp,
-                                onClick = onOpenUserProfile, label = stringResource(R.string.native_companion_my_profile))
+                                onClick = onOpenCircle, label = stringResource(R.string.stage_circle_open))
                         }
                     }
                     items(messages.asReversed(), key = { "message:${it.itemIdentity()}" }, contentType = { it.type }) { message ->
                         val quoted = message.replyPreview ?: message.replyTo?.let(originals::get)?.let { NativeCompanionReplyPreview(it.id, it.text, it.type) }
                         CompanionMessageRow(message, companion, state.userProfile, quoted, message.stickerId?.let(stickers::get), imageLoader,
-                            onProfile = { onOpenCompanionProfile(companion.id) }, onUserProfile = onOpenUserProfile,
+                            onProfile = { onOpenCompanionProfile(companion.id) }, onUserCircle = onOpenCircle,
                             onMenu = { keyboard?.hide(); menuId = it.id }, onRetry = { model.retryPending(message.id) },
                             onImage = { url, label -> keyboard?.hide(); imageUrl = url; imageLabel = label },
                             onAttachment = onOpenAttachment, onVoice = onPlayVoice,

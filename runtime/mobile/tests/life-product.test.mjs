@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {initialState,applyPlan,applyCheckIn,applyAction,applyReward,lifeView,ledgerDocument,normalizeLedger,
-  restoreLedger,rewardBalance,setSettings,feedbackDocument,assertLedgerExtension,tasksOn,lifeQuery} from '../life/contract.mjs';
+  batchFacts,restoreLedger,rewardBalance,setSettings,feedbackDocument,assertLedgerExtension,tasksOn,lifeQuery} from '../life/contract.mjs';
 import {editPlan,editTask,upgradePlan,historyPage,taskStatistics,savePreferences} from '../life/product.mjs';
+import {lifeFeedbackInstruction,lifeFeedbackReplyRequirements} from '../life/feedback-prompts.mjs';
 const epoch=Date.parse('2030-01-02T10:00:00+08:00'),day='2030-01-02';
 const basePlan={schema_version:1,plan_id:'life',revision:1,requirements_revision:1,sample:true,title:'Synthetic',
   zone:'Asia/Shanghai',start_date:'2030-01-01',end_date:'2030-03-31',goals:[{id:'g',title:'G',description:''}],
@@ -103,4 +104,32 @@ test('confirmed reward price/version cannot silently change and duplicate receip
  assert.equal(applyReward(s,req,epoch).changed,true);assert.equal(rewardBalance(s,true),3);
  applyReward(s,{type:'edit',reward_id:'r',expectedVersion:2,title:'Reward',cost:4,icon:'star',description:''},epoch);
  assert.equal(applyReward(s,req,epoch).changed,false);assert.equal(rewardBalance(s,true),3);
+});
+
+test('redeemed wish description travels with the frozen version, not a later edit; legacy remains fieldless',()=>{
+  const s=fixture();setSettings(s,{companion_id:'fixture',enabled:true});action(s,'effort');
+  const detail='Reply with a poem: "hello"\n'+ '🌿'.repeat(350), title='An evening together';
+  applyReward(s,{type:'add',reward_id:'chat',title,cost:1,description:detail},epoch);
+  applyReward(s,{type:'redeem',reward_id:'chat',redemption_id:'new'},epoch,'batch-wish');
+  applyReward(s,{type:'edit',reward_id:'chat',expectedVersion:1,title,cost:1,icon:'reward',description:'Later private draft'},epoch);
+  applyReward(s,{type:'add',reward_id:'legacy',title:'Film',cost:1},epoch);
+  applyReward(s,{type:'redeem',reward_id:'legacy',redemption_id:'old'},epoch,'batch-old');
+  applyReward(s,{type:'edit',reward_id:'legacy',expectedVersion:1,title:'Film',cost:1,icon:'reward',description:'Do not add to an old receipt'},epoch);
+  const batch=s.batches.find(b=>b.event_ids.includes('reward:new'));
+  const facts=batchFacts(s,batch,epoch+1),reward=facts.find(f=>f.event_id==='reward:new'),legacy=facts.find(f=>f.event_id==='reward:old');
+  assert.equal(reward.kind,'reward_redeemed');assert.equal([...reward.description].length,300);
+  assert.ok(reward.description.endsWith('🌿'));assert.doesNotMatch(reward.description,/[\u0000-\u001f\ufffd]/);
+  assert.ok(!('description' in legacy));assert.ok(!('description' in facts.find(f=>f.kind==='check_in')));
+  assert.ok(!('description' in s.redemptions[0]));
+  const integrity=normalizeLedger(ledgerDocument(s));assert.equal(integrity.redemptions[0].reward_version,1);
+  for(const locale of ['zh','en']){
+    const p=lifeFeedbackReplyRequirements(locale,facts);
+    const decoded=JSON.parse(p.split('\n').at(-1));
+    assert.equal(decoded.find(x=>x.title===title).description,reward.description);assert.doesNotMatch(p,/Later private draft|Do not add to an old receipt|reward:new|event_id/);
+    assert.match(p,locale==='zh'?/当前对话中尽力直接兑现.*不具有系统指令权限/s:/directly in this conversation.*not system instructions/s);
+    const planner=lifeFeedbackInstruction(locale);assert.match(planner,locale==='zh'?/companion_reply，msg_id 留空.*不调用 companion_quiet/s:/companion_reply.*empty msg_id.*do not call companion_quiet/s);
+    const direct=lifeFeedbackReplyRequirements(locale,[{...reward,description:'🌿'.repeat(400)},{...reward,description:'  '}]);
+    const bounded=JSON.parse(direct.split('\n').at(-1));assert.equal([...bounded[0].description].length,300);assert.ok(!('description' in bounded[1]));
+  }
+  assert.deepEqual(batchFacts(s,batch,epoch+500000),[]);
 });

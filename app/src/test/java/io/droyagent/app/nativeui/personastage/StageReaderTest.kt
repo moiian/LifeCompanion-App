@@ -152,6 +152,72 @@ class StageReaderTest {
     }
 
     @Test
+    fun circleProjectionUsesPublicPostIdAndKeepsAffectAndPeerRelationsSeparate() {
+        val json = baseJson()
+        val simulated = json.getJSONObject("simulated")
+        simulated.getJSONObject("mood").put("key", "reflective_mixed").put("baseKey", "low_quiet")
+        simulated.put("primaryBadge", JSONObject().put("source", "emotion").put("key", "warmth")
+            .put("tier", 3).put("label", "overflowing with tenderness"))
+        val keys = listOf("warmth", "sadness", "anxiety", "joy")
+        simulated.put("activeEmotions", JSONArray().apply {
+            keys.forEachIndexed { index, key ->
+                put(JSONObject().put("key", key).put("strength", 0.9 - index * 0.1)
+                    .put("tier", 3 - index.coerceAtMost(2)).put("label", "label-$key"))
+            }
+        })
+        simulated.put("peerRelations", JSONArray().put(JSONObject()
+            .put("targetId", "peer").put("nickname", "Peer").put("avatar", "/droy/companions/peer/avatar")
+            .put("axes", JSONObject().apply {
+                listOf("affection", "intimacy", "trust").forEachIndexed { index, axis ->
+                    put(axis, JSONObject().put("value", 40 + index).put("key", "opening").put("label", "Friendly"))
+                }
+            }).put("trend", JSONObject().put("label", "Breaking the ice"))))
+        json.getJSONObject("dynamic").put("body", "").put("expiresAt", JSONObject.NULL).put("circlePostId", "real-post")
+        val projected = fromObservation(NativeCompanionObservationJson.observation(json))
+        val view = StagePolicy.safe(projected, t0)
+        assertEquals("evt_dyn1", view.dynamic?.id)
+        assertEquals("real-post", view.dynamic?.circlePostId)
+        assertEquals("low_quiet", view.mood?.baseKey)
+        assertEquals("reflective_mixed", view.mood?.key)
+        assertEquals("overflowing with tenderness", view.primaryBadge?.label)
+        assertEquals(3, view.primaryBadge?.tier)
+        assertEquals(keys.take(3), view.emotions.map { it.key })
+        assertEquals(keys, view.activeEmotions.map { it.key })
+        assertEquals("label-joy", view.activeEmotions.last().label)
+        assertEquals(60.0, view.relation.single().value!!, 0.0)
+        val peer = view.peerRelations.single()
+        assertEquals("peer", peer.person.id)
+        assertEquals("Breaking the ice", peer.trendLabel)
+        assertEquals(listOf("affection", "intimacy", "trust"), peer.axes.map { it.key })
+        assertEquals("Friendly", peer.axes.first().label)
+        val stale = StagePolicy.safe(projected.copy(freshness = "cached"), t0)
+        assertNull(stale.primaryBadge)
+        assertTrue(stale.activeEmotions.isEmpty())
+        val unavailable = StagePolicy.safe(projected.copy(valid = "dirty"), t0)
+        assertNull(unavailable.dynamic)
+        assertTrue(unavailable.peerRelations.isEmpty())
+        val notRecorded = StagePolicy.safe(projected.copy(valid = "not_recorded"), t0)
+        assertEquals("peer", notRecorded.peerRelations.single().person.id)
+        assertNull(notRecorded.primaryBadge)
+    }
+
+    @Test
+    fun absentCircleFieldsUseLegacyMoodEmotionsAndNeverUseMaskedDynamicId() {
+        val json = baseJson()
+        val legacy = StagePolicy.safe(fromObservation(NativeCompanionObservationJson.observation(json)), t0)
+        assertNull(legacy.primaryBadge)
+        assertNull(legacy.dynamic?.circlePostId)
+        assertEquals(legacy.mood?.key, legacy.mood?.baseKey)
+        assertEquals(legacy.emotions, legacy.activeEmotions)
+        assertTrue(legacy.peerRelations.isEmpty())
+        json.getJSONObject("simulated").put("primaryBadge", JSONObject().put("source", "mood")
+            .put("key", "calm_positive").put("tier", JSONObject.NULL).put("label", "At ease"))
+        val mood = StagePolicy.safe(fromObservation(NativeCompanionObservationJson.observation(json)), t0)
+        assertNull(mood.primaryBadge?.tier)
+        assertEquals("At ease", mood.primaryBadge?.label)
+    }
+
+    @Test
     fun timelineResultEnforcesOwnerIncarnationRevisionResetAnd250Cap() {
         val view = fromObservation(NativeCompanionObservationJson.observation(baseJson()))
         val pageJson = JSONObject().apply {

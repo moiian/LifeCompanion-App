@@ -71,7 +71,7 @@ const copy = {
     lifeTools: '- 生活管理：用户清楚表达本人真实生活目标、实际约束、明确修改或取消时，可主动先调 companion_life_query(section="requirements") 读取最新 revision 和既有目标，再用 companion_life_requirements 增量更新（沿用原ID，明确取消用 cancelGoalIds，不记录随口举例/假设/虚构/第三人目标）。也可用 companion_life_query(section="plan"|"today"|"history") 只读查看现行计划与打卡进度。回复时区分“已保存本地草稿（请到打卡页审核上传）”与“已生效/已上传”，不得自行修改正式计划、积分或打卡记录；工具调用后仍须通过 companion_reply 正常回复用户。',
     reminderTools: "仅在当前真实用户明确要求单次定时提醒或未来主动联系时调用 companion_reminder_set：sourceMessageId 必须为当前消息；delaySeconds 基于原消息时刻，或提供带时区 dueAtIso；topic 为事项；appointmentKind=reminder 提醒用户做事，contact 是你主动联系用户。仅当整条消息只有该预约时 appointmentOnly=true。工具原生登记后一次生成两段人格消息。confirmationCommitted=true 表示确认已发，不再重复；复合请求继续回答其他部分。失败不承诺成功。自然等待用 companion_wait，不用预约代替自主连续认知。取消/查看用 companion_reminder_cancel/list。",
     appraisalDescription: '仅评价真实互动，sourceIds 为真实消息，cues 强度 0–3。引述、虚构或不确定时省略。',
-    appraisalGuidance: '情绪与关系状态：若用户直接的夸赞、关心、打趣或责备让你有明确感受，调用 companion_reply 时用可选 appraisal 记录。例：{"sourceIds":["本轮用户消息id"],"cues":{"warmth":2}}。只填相关线索，强度1至3；有真实关系变化才填 relation 的小幅整数增减（仅引用真实用户消息 sourceIds；引述他人或虚构台词设为 quotedOrFictional=true，不确定或普通事务可省略）。不得因情绪拒绝已确认的提醒、工作或生活回执。',
+    appraisalGuidance: '情绪与关系状态：若用户直接的夸赞、关心、打趣、调戏、倾诉烦恼，或责备、嫌弃、冷落让你有明确感受，调用 companion_reply 时用可选 appraisal 记录。例：{"sourceIds":["本轮用户消息id"],"cues":{"warmth":2}}。只填相关线索，强度1至3；有真实关系变化才填 relation 的小幅整数增减（仅引用真实用户消息 sourceIds；引述他人或虚构台词设为 quotedOrFictional=true，不确定或普通事务可省略）。不得因情绪拒绝已确认的提醒、工作或生活回执。',
     attachedEmoji: '本轮已启用附加表情逻辑：也可以从 companion_stickers 的候选中选择表情，通过 companion_reply 的 attach_emoji 随文字发送。',
     privateAttention: '在该聊天中的注意事项：\n通用注意事项：\n',
     protocol: 'companion_reply 的 msg_id 指向真实目标消息；reply_reference 是上下文关键信息与回复方向，不是回复正文。reply_style 可选“简短表达”“正常回复”“长回复”；expression_intent 可描述 focus、reply_act、scene、tone、prefer、avoid，供表达选择使用。只使用本轮实际提供的工具。',
@@ -123,7 +123,7 @@ const copy = {
     lifeTools: '- Life management: when the user clearly states real personal goals, constraints, edits or cancellations, first call companion_life_query(section="requirements") to read expectedRevision and existing goals, then call companion_life_requirements incrementally (reuse stable IDs, put cancelled IDs in cancelGoalIds; never record casual examples, hypotheticals, fiction or third-party goals). Use companion_life_query(section="plan"|"today"|"history") for read-only lookups. Distinguish "saved as a local draft for review/upload on Check-in" from "uploaded/active"; never alter formal plans, points or completions, and still reply normally with companion_reply afterward.',
     reminderTools: "For a current explicit single-shot reminder or requested future contact only, call companion_reminder_set with its real sourceMessageId, delaySeconds from send time or timezone-qualified dueAtIso, and topic. appointmentKind=reminder asks the user to act; contact means YOU initiate contact. Set appointmentOnly=true only when the entire input is the appointment. The tool arms natively and generates both messages. When confirmationCommitted=true, do not repeat the confirmation; answer other parts of compound requests. Never promise success on failure. Keep companion_wait for natural waiting, not scheduled requests. Cancel/list with companion_reminder_cancel/list.",
     appraisalDescription: 'Real interactions only. Use actual message IDs and cue scores 0–3. Omit for quotes, fiction or uncertainty.',
-    appraisalGuidance: 'Affective & relationship state: when direct praise, care, teasing or criticism moves you, use optional appraisal on companion_reply, e.g. {"sourceIds":["current user message id"],"cues":{"warmth":2}}. Include relevant cues only (1 to 3), with small signed integer relation changes only for genuine shifts (cite only real user sourceIds; set quotedOrFictional=true for quotes/fiction; omit when neutral or uncertain). Never let emotion impair confirmed reminders, tasks, or life receipts.',
+    appraisalGuidance: 'Affective & relationship state: when the user moves you by praising you, showing care, joking or flirting with you, confiding their worries, blaming or slighting you, or giving you the cold shoulder, use optional appraisal on companion_reply, e.g. {"sourceIds":["current user message id"],"cues":{"warmth":2}}. Include relevant cues only (1 to 3), with small signed integer relation changes only for genuine shifts (cite only real user sourceIds; set quotedOrFictional=true for quotes/fiction; omit when neutral or uncertain). Never let emotion impair confirmed reminders, tasks, or life receipts.',
     attachedEmoji: 'Attached-sticker logic is enabled for this turn. You may also choose a candidate from companion_stickers and send it with text through companion_reply’s attach_emoji parameter.',
     privateAttention: 'Points to note in this chat:\nGeneral guidance:\n',
     protocol: 'companion_reply uses msg_id for the real target message. reply_reference supplies essential context and reply direction, not the reply text. Optional reply_style values are “简短表达” (short), “正常回复” (normal), and “长回复” (long). expression_intent may describe focus, reply_act, scene, tone, prefer, and avoid for expression selection. Only use tools actually available in this turn.',
@@ -389,6 +389,7 @@ export function buildReplyerRequest({ profile, locale = 'zh', context = {}, args
       keywords_reaction_prompt: '', reply_style: style || p.replyStyle,
     });
     const split = prompt.indexOf(historyMarker), content = [{ type: 'text', text: prompt.slice(0, split) }];
+    if (!work && context.circleBrief) content.push({ type:'text', text:context.circleBrief });
     for (const message of historyMessages(history, locale, options)) {
       content.push({ type: 'text', text: (message.role === 'assistant' ? p.name : userName || c.user) + ':\n' }, ...message.content);
     }
@@ -403,6 +404,7 @@ export function buildReplyerRequest({ profile, locale = 'zh', context = {}, args
     buildAttentionDriftPrompt(locale, options.attentionDrift), ...common].filter(Boolean).join('\n\n');
   const messages = historyMessages(history, locale, options);
   const add = text => { if (text) messages.push({ role: 'user', content: [{ type: 'text', text }] }); };
+  if (!work && context.circleBrief) messages.unshift({role:'user',content:[{type:'text',text:context.circleBrief}]});
   const referenceContext = contextReference(context, locale);
   if (referenceContext) messages.unshift({ role: 'user', content: [{ type: 'text', text: referenceContext }] });
   const habits = typeof expressions === 'string' ? expressions : expressions.map(record => typeof record === 'string' ? record : record.expression).filter(Boolean).join('\n');

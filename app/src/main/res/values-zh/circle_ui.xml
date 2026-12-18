@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="circle_ui_feed">伙伴圈</string>
+    <string name="circle_ui_compose">发表动态</string>
+    <string name="circle_ui_notices">互动消息</string>
+    <string name="circle_ui_notices_unread">互动消息，有未读消息</string>
+    <string name="circle_ui_mine">我的动态</string>
+    <string name="circle_ui_history">历史动态</string>
+    <string name="circle_ui_history_of">%1$s 的动态</string>
+    <string name="circle_ui_back">返回</string>
+    <string name="circle_ui_publish">发表</string>
+    <string name="circle_ui_retry">重新加载</string>
+    <string name="circle_ui_close">关闭</string>
+    <string name="circle_ui_discard_title">放弃这条动态？</string>
+    <string name="circle_ui_discard_body">这份草稿里的文字和选图都不会发表。</string>
+    <string name="circle_ui_retry_title">重新编辑这条动态？</string>
+    <string name="circle_ui_retry_body">刷新后没有找到这条动态。建议先看一眼最近发表的内容，以免重复发表。</string>
+    <string name="circle_ui_cancel">取消</string>
+    <string name="circle_ui_discard">放弃</string>
+    <string name="circle_ui_edit_again">返回编辑</string>
+    <string name="circle_ui_offline">暂时连不上本机服务。恢复后可以重新加载。</string>
+    <string name="circle_ui_unavailable">本机会话未就绪或已失效。请在服务恢复后重新加载。</string>
+    <string name="circle_ui_conflict">这条互动已经变化，请查看刷新后的动态再操作。</string>
+    <string name="circle_ui_large">图片或请求太大，请换一张小一点的图。</string>
+    <string name="circle_ui_invalid">这段内容或图片暂时不能使用，请检查后重试。</string>
+    <string name="circle_ui_not_found">这条动态、评论或伙伴资料已不可见。</string>
+    <string name="circle_ui_forbidden">只有作者本人可以执行此操作。</string>
+    <string name="circle_ui_failed">暂未确认操作结果，请重新加载查看最新状态。</string>
+    <string name="circle_ui_check_draft">发表结果未确认，请先检查最近动态；草稿不会自动重发。</string>
+    <string name="circle_ui_checked_draft">刷新后没找到这条新动态。你可以再次检查，或确认后返回编辑。</string>
+    <string name="circle_ui_duplicate">所选图片中有重复内容，请移除一张再发表。</string>
+    <string name="circle_ui_published">动态已发表</string>
+    <string name="circle_ui_gallery_failed">无法打开系统相册，请重试。</string>
+    <string name="circle_ui_write">分享此刻的想法…</string>
+    <string name="circle_ui_remove_photo">移除第 %1$d 张图</string>
+    <string name="circle_ui_add_photos">添加图片</string>
+    <string name="circle_ui_photo_count">图片 %1$d/9</string>
+    <string name="circle_ui_text_count">%1$d/2000</string>
+    <string name="circle_ui_check_again">检查最近动态</string>
+    <string name="circle_ui_photo">图片</string>
+    <string name="circle_ui_empty_notices">还没有新的互动</string>
+    <string name="circle_ui_like_notice">赞了你的动态</string>
+    <string name="circle_ui_reply_notice">回复了你的评论</string>
+    <string name="circle_ui_comment_notice">评论了你的动态</string>
+    <string name="circle_ui_notice_body">%1$s：%2$s</string>
+    <string name="circle_ui_photo_limit">最多可以选择九张图片，只保留了前九张。</string>
+</resources>

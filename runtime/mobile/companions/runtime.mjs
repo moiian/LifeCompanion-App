@@ -1,3 +1,4 @@
+import { installCircle, startCircleWorker } from '../circle/service.mjs';
 import { traceFailureCode, fitPlannerSnapshot, pressureThreshold, jsonEstimate } from './context-budget.mjs';
 import { createContextTrace, installPlannerAdmission, createFinalAdmissionGuard, historyBudget, smallWindowControls, summaryReasoningEffort, requestStats, hardPressure, chatReplyReceipt, replyImageIds, requiredReplyImageIds, unifiedInputBudget, textEstimate, plannerContextText, compactionErrorCode, replyVisualCapability } from './context-pressure.mjs';
 import { companionReplyText, parseReplyBubbles } from './reply-text.mjs';
@@ -232,6 +233,7 @@ export class CompanionRuntime {
     cancelRequested:state.chatCancelRequested};
   }
   beginChat(id) {
+    this.circleCognition?.preempt();
     const state=this.state(id),operation={};state.chatOperations.add(operation);
     const settled=this.maintenance.begin('chat',id);
     return ()=>{
@@ -281,6 +283,7 @@ export class CompanionRuntime {
       const {recoverCloudRestores}=await import('../memory-sync/snapshot.mjs');
       await recoverCloudRestores(this);
     }
+    if(this.options.circleHome)await installCircle(this,this.options.circleHome);
     await this.recoverMemoryManagement();
     const profiles=await this.store.profiles(),managed=new Set(profiles.map(profile=>profile.workspaceId).filter(Boolean));
     if(!this.ctx.workspaceRegistry.list().some(workspace=>!managed.has(workspace.id))) {
@@ -352,6 +355,7 @@ export class CompanionRuntime {
     await this.reconcileReminders(this.lifetime.signal,true).catch(error=>{if(!this.closed)this.ctx.logger.warn('COMPANION_REMINDER_RECONCILE_FAILED: '+(error.code||error.name));});
     for(const profile of await this.store.profiles())if(!this.memoryManagement.has(profile.id))await this.startInstance(profile.id);
     this.armReminderTimer();
+    startCircleWorker(this);
     for(const {id} of await this.store.profiles())this.queueDynamic(id,'startup');
   }
   prepareWorkspace(id) {
@@ -499,7 +503,7 @@ export class CompanionRuntime {
   prepareCompanionCall(model,signal,kind,summaryAttempt=0,learningMaxTokens) {
     return this.ctx.llm.prepareCall(model,signal,(controls,info)=>{
       const adjusted=smallWindowControls(controls,info,kind,summaryAttempt);
-      if(kind==='memory-learning'||kind==='persona-dynamic') {
+      if(kind==='memory-learning'||kind==='persona-dynamic'||kind==='circle-cognition') {
         const window=info?.context?.contextWindow;
         const cap=Number.isSafeInteger(learningMaxTokens)&&learningMaxTokens>0
           ?(Number.isSafeInteger(window)&&window>0?Math.min(learningMaxTokens,Math.floor(window/4)):learningMaxTokens)
@@ -558,7 +562,7 @@ export class CompanionRuntime {
     if(affectEnabled&&this.affectStore) {
       const read=this.affectStore.readState(id,{now:Number.isFinite(nowMs)?nowMs:Date.now(),profile,
         memoryRevision:state.memoryRevision??0,personaRevision:profile.personaRevision??1});
-      if(!read.dirty)affect=read.state;
+      if(!read.dirty)affect=this.circleRelations?.overlay(id,read.state,nowMs)??read.state;
     }
     const shared=sharedContext(state,memories,messages,this.locale(),this.catalog(),{
       includeExpressions:!forPlanner,
@@ -576,6 +580,10 @@ export class CompanionRuntime {
       explicitTargets,
       ...(page.coverage?{coverage:page.coverage}:{}),
       userProfile:{name:userProfile.name,bio:userProfile.bio??''},availableStickers:this.stickers(profile).slice(0,12)};
+    if(owner?.kind==='chat'&&!hard&&this.circleCognition&&this.circleMembers().some(p=>p.id===id)){
+      const brief=this.circleCognition.briefForChat(id,{budgetTokens:Math.min(250,Math.floor((maxContextTokens??4096)/8))});
+      if(brief)result.circleBrief=brief;
+    }
     if(page.coverage) {
       this.contextTrace.emit('tail-projection',owner?.sessionId??id,{
         tailRows:page.coverage.tailRows??messages.length,
@@ -1381,7 +1389,7 @@ export class CompanionRuntime {
               now:Number.isFinite(clockNow)?clockNow:Date.now(),
             });
             const beforeAffect=context.affect;
-            if(applied?.state)context.affect=applied.state;
+            if(applied?.state)context.affect=this.circleRelations?.overlay(id,applied.state)??applied.state;
             if(applied?.status==='applied'&&beforeAffect?.mood&&!state.proactiveIntent) {
               const moodShifted=moodSemanticKey(beforeAffect.mood,beforeAffect.emotions)!==moodSemanticKey(context.affect.mood,context.affect.emotions)
                 ||Math.abs(context.affect.mood.valence-beforeAffect.mood.valence)>=0.035
@@ -1432,7 +1440,7 @@ export class CompanionRuntime {
         text:String(record.payload?.text??record.text??'').slice(0,128),
         assertion:record.assertion??record.payload?.assertion,
       }));
-      workingContext={...context,memories:excerpts,impressions:[],jargon:[]};
+      workingContext={...context,circleBrief:'',memories:excerpts,impressions:[],jargon:[]};
       request=buildReplyerRequest({profile,locale,context:workingContext,args,expressions:'',kind:owner.kind,replyRequirements,options:buildOptions});
     }
     if(Number.isSafeInteger(replyWindow)&&replyWindow>0&&!checkFits(request)) {
@@ -2546,6 +2554,11 @@ export class CompanionRuntime {
     const live=this.state(id);delete live.dynamicPending;live.revision++;live.replyAbort?.abort();live.publishAbort?.abort();live.waitAbort?.abort();live.proactiveAbort?.abort();live.proactiveIntent=null;this.learningSignals.get(id)?.abort();
     const {excludedIds,newlyExcluded}=await this.store.excludeDerivedMessages(id,sourceIds);
     const affected=[...new Set([...sourceIds,...excludedIds])];
+    if(this.circleStore){
+      const {circleDynamicDependency}=await import('../circle/dynamics.mjs');
+      this.circleStore.forgetSources(id,affected.map(source=>circleDynamicDependency(id,source)));
+      if(all){this.circleStore.forgetActor(id);this.circleRelations?.clear(id);}
+    }
     this.learner.invalidate(id);
     if(all)await this.cancelReminders(id,{reason:'blocked'});
     else for(const source of affected)await this.cancelReminders(id,{sourceMessageId:source,reason:'blocked'});
@@ -2862,13 +2875,23 @@ export class CompanionRuntime {
     const memoryRevision=savedState.memoryRevision??0,personaRevision=profile.personaRevision??1;
     const read=this.affectStore.readState(id,{now,profile,memoryRevision,personaRevision});
     if(read.dirty)return;
-    const tail=await this.store.listTailMessagesWithSeq(id,{limit:8});
-    const recent=tail.rows.map(r=>r.message).filter(m=>m.type==='text'&&m.role==='user'&&m.text&&m.status!=='failed'
-      &&!m.contextExcluded&&!savedState.forgottenMessageIds?.includes(m.id)).slice(-3);
-    const sources=recent.map(m=>m.id);
-    const system=buildDynamicPrompt(route,this.locale());
-    const input={name:route.name,time:new Date(now).toLocaleString(this.locale(),{timeZone:zone}),
-      mood:read.state?.mood,emotions:read.state?.emotions,recent:recent.map(m=>m.text.slice(0,120))};
+    const locale=this.locale();
+    let system=buildDynamicPrompt(route,locale), input, sources;
+    if(this.circleStore){
+      const {ownCircleDynamicInput}=await import('../circle/dynamics.mjs');
+      sources=(await this.store.circleDynamicSourceIds?.(id)??[]).filter(source=>!savedState.forgottenMessageIds?.includes(source));
+      input=ownCircleDynamicInput(route,this.circleRelations?.overlay(id,read.state,now)??read.state,now,zone,locale);
+      system+='\n'+(locale==='en'
+        ?'This post is shared with the Companion Circle. Use only your own mood and time. Never mention a private conversation or other private information.'
+        :'这条动态会出现在伙伴圈。只依据自身心情与时段写作，不提及任何私聊内容或私密信息。');
+    }else{
+      const tail=await this.store.listTailMessagesWithSeq(id,{limit:8});
+      const recent=tail.rows.map(r=>r.message).filter(m=>m.type==='text'&&m.role==='user'&&m.text&&m.status!=='failed'
+        &&!m.contextExcluded&&!savedState.forgottenMessageIds?.includes(m.id)).slice(-3);
+      sources=recent.map(m=>m.id);
+      input={name:route.name,time:new Date(now).toLocaleString(locale,{timeZone:zone}),
+        mood:read.state?.mood,emotions:read.state?.emotions,recent:recent.map(m=>m.text.slice(0,120))};
+    }
     if(!eligible(ctx))return;
     if(this.hasBusyForegroundChat()){this.queueDynamic(id,trigger);return;}
     const rawBody=companionReplyText(await this.generate(route,system,input,{kind:'persona-dynamic',learningMaxTokens:1024}));
@@ -2989,6 +3012,23 @@ export class CompanionRuntime {
       if(Array.isArray(res?.results)) {
         for(let j=0;j<storeIndices.length;j++)results[storeIndices[j]]=res.results[j];
       }
+      if(this.circleStore&&res?.results){
+        const {circleDynamicOrigin,importCircleDynamics}=await import('../circle/dynamics.mjs');
+        for(let j=0;j<storeIndices.length;j++){
+          const item=storeList[j], result=res.results[j];
+          if(item?.type==='dynamic'&&item.action==='withdraw'&&!result?.applied&&result?.reason==='missing'
+            &&item.visibility==='persona-home'&&Object.keys(item).every(k=>['type','action','visibility','targetId'].includes(k))
+            &&typeof item.targetId==='string'
+            &&this.circleStore.withdrawDynamic?.(id,/^evt_[a-f0-9]{24}$/.test(item.targetId)?circleDynamicOrigin(id,item.targetId):item.targetId)){
+            const receipt={applied:true,type:'dynamic',action:'withdraw',withdrawnId:item.targetId,eventId:null};
+            res.results[j]=receipt;results[storeIndices[j]]=receipt;res.appliedCount++;
+          }
+        }
+        if(res.appliedCount>0&&res.results.some(x=>x?.applied&&['dynamic','signature'].includes(x.type))){
+          const withdrawals=type=>res.results.filter(x=>x?.applied&&x.type===type&&x.withdrawnId).map(x=>x.withdrawnId);
+          await importCircleDynamics(this,id,{withdrawnIds:withdrawals('dynamic'),withdrawnSignatureIds:withdrawals('signature')});
+        }
+      }
       if(emitEvent&&res?.appliedCount>0)this.emit(id,'persona-life',{publicRevision:res.revision});
       return res?{...res,results}:{appliedCount:0,results};
     } catch(error) {
@@ -3056,6 +3096,7 @@ export class CompanionRuntime {
         await this.cancel(id);
         await this.clearMemoryContext(id,space.sourceCaptureBoundary??'seq:0');
       }
+      this.circleStore?.forgetActor(id);this.circleCognition?.prune(id);this.circleRelations?.clear(id);
       this.affectStore?.purgeCompanion(id);
       this.emit(id,'affect',{affectRevision:0,growthRevision:0});
       const pending=this.memories.get(id);
@@ -3238,12 +3279,13 @@ export class CompanionRuntime {
       this.ctx.droyFinalAdmission=this._previousFinalAdmission;
     }
     clearTimeout(this.reminderTimer);this.reminderTimer=null;
+    clearInterval(this.circleTimer);await this.circleCognition?.close();
     for (const state of this.states.values()) {clearTimeout(state.timer);clearTimeout(state.waitTimer);clearTimeout(state.proactiveTimer);for(const timer of state.workRecoveryTimers??[])clearTimeout(timer);state.replyAbort?.abort();}
     for (const handle of this.handles.values()) await (await handle).dispose();
     await Promise.allSettled([...this.background]);
     await Promise.all([...this.memories.values()].map(async pending=>(await pending).close()));
     this.reminders?.close();
-    this.affectStore?.close();
+    this.affectStore?.close();this.circleStore?.close();
     this.listeners.clear();this.activityChanged();this.activityListeners.clear();
   }
 }

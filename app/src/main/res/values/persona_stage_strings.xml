@@ -7,7 +7,7 @@
     <string name="stage_actual">Digital activity</string>
     <string name="stage_signature">Status message</string>
     <string name="stage_dynamic">Recent thoughts</string>
-    <string name="stage_relation">Our relationship</string>
+    <string name="stage_relation">Relationships</string>
     <string name="stage_growth">Personal growth</string>
     <string name="stage_changes">Mood and state history</string>
     <string name="stage_history">Life history</string>
@@ -89,4 +89,11 @@
     <string name="stage_mood_history_desc">Emotion and state history</string>
     <string name="stage_dynamic_posted">Posted an update</string>
     <string name="stage_feedback_group">%1$d activity updates</string>
+    <string name="stage_relations_me">With me</string>
+    <string name="stage_relations_peers">With other companions</string>
+    <string name="stage_relations_peers_empty">There are no other active companions to show yet.</string>
+    <string name="stage_all_dynamics">All posts</string>
+    <string name="stage_dynamic_images">Photo post</string>
+    <string name="stage_circle_open">Open Companion Circle</string>
+    <string name="stage_circle_open_unread">Open Companion Circle, unread activity</string>
 </resources>

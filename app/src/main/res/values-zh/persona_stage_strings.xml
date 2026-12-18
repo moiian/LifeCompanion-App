@@ -7,7 +7,7 @@
     <string name="stage_actual">真实活动</string>
     <string name="stage_signature">心情留言</string>
     <string name="stage_dynamic">动态</string>
-    <string name="stage_relation">我们的关系</string>
+    <string name="stage_relation">人际关系</string>
     <string name="stage_growth">人格成长</string>
     <string name="stage_changes">心情与状态记录</string>
     <string name="stage_history">生活记录</string>
@@ -89,4 +89,11 @@
     <string name="stage_mood_history_desc">情绪与状态历史</string>
     <string name="stage_dynamic_posted">发表了动态</string>
     <string name="stage_feedback_group">%1$d 条生活反馈</string>
+    <string name="stage_relations_me">与我的关系</string>
+    <string name="stage_relations_peers">对其他伙伴的关系</string>
+    <string name="stage_relations_peers_empty">暂时没有其他活跃伙伴。</string>
+    <string name="stage_all_dynamics">全部动态</string>
+    <string name="stage_dynamic_images">图片动态</string>
+    <string name="stage_circle_open">进入伙伴圈</string>
+    <string name="stage_circle_open_unread">进入伙伴圈，有未读互动</string>
 </resources>

@@ -525,7 +525,7 @@ export class CompanionAffectStore {
     }
   }
 
-  #rebuildInTx(companionId, { memoryRevision = 0, personaRevision = 1, profile = null, now = Date.now() } = {}) {
+  #rebuildInTx(companionId, { memoryRevision = 0, personaRevision = 1, profile = null, importedMoodBaseline = null, now = Date.now() } = {}) {
     const existing = this.#loadStateRow(companionId);
     const baseline = createBaselineState({
       companionId,
@@ -534,6 +534,10 @@ export class CompanionAffectStore {
       now: existing?.asOf ?? now,
       profile,
     });
+    // Preserve the slow-mood baseline of a saved/imported persona (v9 was
+    // slightly positive). A rebuild must not reinterpret its recorded history.
+    const valence = existing?.baseline?.moodValence ?? importedMoodBaseline;
+    if (Number.isFinite(valence) && Math.abs(valence) <= 1) baseline.baseline.moodValence = valence;
     const activeEvents = this.#loadEvents(companionId, { activeOnly: true });
     const activeGrowth = this.#loadGrowthChanges(companionId, { activeOnly: true });
     const rebuilt = replayAffectEvents(baseline, activeEvents, activeGrowth);
@@ -1471,7 +1475,7 @@ export class CompanionAffectStore {
       for (const ev of portable.events ?? []) {
         const res = insertEv.run(
           companionId, ev.stableRoot, ev.phase, ev.observedAt, ev.kind, ev.targetRoot ?? null,
-          JSON.stringify(ev.proposal), JSON.stringify(ev.sourceDeps ?? []), ev.algorithmVersion ?? AFFECT_ALGORITHM_VERSION,
+          JSON.stringify(ev.proposal), JSON.stringify(ev.sourceDeps ?? []), ev.algorithmVersion ?? portable.algorithmVersion ?? AFFECT_ALGORITHM_VERSION,
         );
         const seq = Number(res.lastInsertRowid);
         if (seq > 0) for (const dep of ev.sourceDeps ?? []) insertSrc.run(companionId, dep, seq);
@@ -1486,7 +1490,7 @@ export class CompanionAffectStore {
           JSON.stringify(g.sourceRoots ?? []), g.createdAt, g.effectiveAt ?? g.createdAt, g.shortLabel,
         );
       }
-      const rebuilt = this.#rebuildInTx(companionId, { memoryRevision, personaRevision, profile, now: portable.asOf ?? Date.now() });
+      const rebuilt = this.#rebuildInTx(companionId, { memoryRevision, personaRevision, profile, importedMoodBaseline: portable.baseline?.moodValence, now: portable.asOf ?? Date.now() });
       rebuilt.affectRevision = Math.max(rebuilt.affectRevision, portable.affectRevision ?? 0);
       rebuilt.growthRevision = Math.max(rebuilt.growthRevision, portable.growthRevision ?? 0);
       if (Number.isSafeInteger(configEpoch) && configEpoch >= 0) rebuilt.configEpoch = configEpoch;

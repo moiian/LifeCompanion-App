@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="circle_feed_just_now">刚刚</string>
+    <string name="circle_feed_missing">本地图片暂不可用</string>
+    <string name="circle_feed_close">关闭</string>
+    <string name="circle_feed_previous">上一张图片</string>
+    <string name="circle_feed_next">下一张图片</string>
+    <string name="circle_feed_image_count">%1$d / %2$d</string>
+    <string name="circle_feed_image_action">打开第 %1$d 张图片</string>
+    <string name="circle_feed_unknown">暂不可用的资料</string>
+    <string name="circle_feed_me">我</string>
+    <string name="circle_feed_empty">还没有动态</string>
+    <string name="circle_feed_end">已经到底啦</string>
+    <string name="circle_feed_reply_post">评论 %1$s 的动态</string>
+    <string name="circle_feed_reply_person">回复 %1$s</string>
+    <string name="circle_feed_change_cover">更换封面</string>
+    <string name="circle_feed_local_cover">从本地选择图片</string>
+    <string name="circle_feed_preset_lake">雾色山湖</string>
+    <string name="circle_feed_preset_sunset">落日余晖</string>
+    <string name="circle_feed_preset_ocean">温柔暮海</string>
+    <string name="circle_feed_current_preset">%1$s · 当前</string>
+    <string name="circle_feed_edit_signature">编辑个性签名</string>
+    <string name="circle_feed_signature_label">个性签名</string>
+    <string name="circle_feed_add_signature">添加个性签名</string>
+    <string name="circle_feed_save">保存</string>
+    <string name="circle_feed_cancel">取消</string>
+    <string name="circle_feed_comment_actions">评论操作</string>
+    <string name="circle_feed_copy">复制</string>
+    <string name="circle_feed_delete_comment">删除我的评论</string>
+    <string name="circle_feed_delete_post_question">删除这条动态？</string>
+    <string name="circle_feed_delete_comment_question">删除这条评论？</string>
+    <string name="circle_feed_delete_post_note">这条动态及相关互动将被移除。</string>
+    <string name="circle_feed_delete_comment_note">删除后，其他人的回复仍然可见。</string>
+    <string name="circle_feed_delete">删除</string>
+    <string name="circle_feed_cover">封面</string>
+    <string name="circle_feed_post_actions">动态操作</string>
+    <string name="circle_feed_unlike">取消赞</string>
+    <string name="circle_feed_like">赞</string>
+    <string name="circle_feed_comment">评论</string>
+    <string name="circle_feed_list_separator">、</string>
+    <string name="circle_feed_reply_word">" 回复 "</string>
+    <string name="circle_feed_deleted_parent">原评论已删除</string>
+    <string name="circle_feed_comment_colon">：</string>
+    <string name="circle_feed_comment_placeholder">写下你的评论…</string>
+    <string name="circle_feed_send">发送</string>
+    <plurals name="circle_feed_minutes">
+        <item quantity="one">%d 分钟前</item>
+        <item quantity="other">%d 分钟前</item>
+    </plurals>
+    <plurals name="circle_feed_hours">
+        <item quantity="one">%d 小时前</item>
+        <item quantity="other">%d 小时前</item>
+    </plurals>
+    <plurals name="circle_feed_days">
+        <item quantity="one">%d 天前</item>
+        <item quantity="other">%d 天前</item>
+    </plurals>
+</resources>

@@ -48,9 +48,11 @@ internal fun activityEmoji(key:String):String=when(key){
     "planner","replyer"->"💬";"maintenance"->"📚";"scheduled_persona"->"📝";"work"->"💻";else->"💭"
 }
 private fun publicExpression(p:NativePersonaPublicItem?):StageExpression? =
-    p?.takeIf{it.id.isNotBlank()&&it.body.isNotBlank()&&it.createdAt.isNotBlank()}?.let{
-        StageExpression(it.id,it.body,it.createdAt,it.expiresAt)
+    p?.takeIf{it.id.isNotBlank()&&(it.body.isNotBlank()||it.circlePostId!=null)&&it.createdAt.isNotBlank()}?.let{
+        StageExpression(it.id,it.body,it.createdAt,it.expiresAt,it.circlePostId)
     }
+private fun stageEmotion(x:NativePersonaEmotion) = StageEmotion(x.key,x.strength,emotionEmoji(x.key),x.label,x.tier)
+private fun stageAxis(x:NativePersonaRelationAxis) = StageAxis(x.key,x.semanticKey,x.value,x.min,x.max,x.label)
 internal fun fromObservation(o:NativePersonaObservation):StageView {
     val s=o.simulated
     val a=o.modelActivity
@@ -63,9 +65,12 @@ internal fun fromObservation(o:NativePersonaObservation):StageView {
         it.kind=="role-intention"&&it.status=="recent"
     }?.let{StageExpression("focus:"+it.createdAt,it.summary,it.createdAt,it.expiresAt)}
     return StageView(o.personaId,o.incarnation,o.revision,o.valid,o.freshness,o.computedAt,o.clockUncertain,o.modelAvailable,
-        mood=s?.mood?.let{StageMood(it.key,it.label,it.valence,it.arousal)},
-        emotions=s?.emotions.orEmpty().map{StageEmotion(it.key,it.strength,emotionEmoji(it.key))},
-        relation=s?.relation.orEmpty().map{StageAxis(it.key,it.semanticKey,it.value,it.min,it.max)},
+        mood=s?.mood?.let{StageMood(it.key,it.label,it.valence,it.arousal,it.baseKey)},
+        emotions=s?.emotions.orEmpty().map(::stageEmotion),
+        activeEmotions=s?.activeEmotions.orEmpty().map(::stageEmotion),
+        primaryBadge=s?.primaryBadge?.let{StageBadge(it.source,it.label,it.key,it.tier)},
+        peerRelations=s?.peerRelations.orEmpty().map{StagePeer(StagePerson(it.targetId,it.nickname,it.avatar),it.axes.map(::stageAxis),it.trendLabel)},
+        relation=s?.relation.orEmpty().map(::stageAxis),
         growth=s?.growth.orEmpty().map{StageGrowth(it.changeId,it.shortLabel,it.updatedAt)},
         focus=focus,
         focusEmoji=o.publicFocus?.emoji?.takeIf{it.isNotBlank()}?:"📝",
