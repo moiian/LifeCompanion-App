@@ -262,13 +262,13 @@ public final class RuntimeService extends Service {
 
     private void startEngine() {
         final long startedAt = android.os.SystemClock.elapsedRealtime();
-        try {
+        try (RuntimeMaintenance.Lease installLease = RuntimeMaintenance.acquire(this)) {
             MemoryRuntime memoryHost = MemoryRuntime.get(this);
             memoryHost.prepareRuntimeStart();
             RuntimeInstaller.installCertificate(this);
             File terminfo = RuntimeInstaller.installTerminfo(this);
-            File runtime = RuntimeInstaller.install(this);
             RuntimeRelease release = RuntimeInstaller.release(this);
+            File runtime = RuntimeInstaller.installLocked(this, release, false, true);
             runningRelease = release;
             if (stopping || Thread.currentThread().isInterrupted()) return;
             appendStartupPhase(NativeLocale.text("运行包校验与准备完成", "Runtime verified and prepared"), startedAt);
@@ -360,6 +360,7 @@ public final class RuntimeService extends Service {
                             if (!stopping) {
                                 hostPid = readyPid; hostBirth = readyBirth == null ? "" : readyBirth;
                                 ready = true; status = NativeLocale.text("引擎运行中", "Engine running");
+                                RuntimeMaintenance.healthy(this, release);
                                 applyOperationState();
                                 appendStartupPhase(NativeLocale.text("DSH 服务与 Android 工具已就绪", "DSH service and Android tools are ready"), startedAt);
                                 updateNotification();

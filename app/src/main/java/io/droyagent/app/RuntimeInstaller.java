@@ -13,16 +13,44 @@ final class RuntimeInstaller {
         return install(context, false);
     }
     static synchronized File install(Context context, boolean forceVerifiedReplacement) throws Exception {
-        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException(io.droyagent.app.NativeLocale.text("运行环境准备已停止", "Runtime preparation stopped"));
-        File root = new File(context.getFilesDir(), "runtime");
         RuntimeRelease release = release(context);
+        File root = new File(context.getFilesDir(), "runtime");
+        if (!forceVerifiedReplacement && current(root, release)) return root;
+        try (RuntimeMaintenance.Lease ignored = RuntimeMaintenance.acquire(context)) {
+            return installLocked(context, release, forceVerifiedReplacement, false);
+        }
+    }
+
+    private static boolean current(File root, RuntimeRelease release) throws Exception {
+        Path marker = root.toPath().resolve(".installed-sha256");
+        return Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS) && RuntimeMaintenance.marker(marker)
+            && Files.size(marker) == 64 && new String(Files.readAllBytes(marker), java.nio.charset.StandardCharsets.US_ASCII).equals(release.sha256)
+            && versionsMatch(root,release);
+    }
+    // Caller holds the cross-process lease. Other callers retain the ordinary
+    // read-only fast path so a compute task can reuse the running engine.
+    static synchronized File installLocked(Context context, RuntimeRelease release,
+            boolean forceVerifiedReplacement, boolean coldStart) throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException(io.droyagent.app.NativeLocale.text("运行环境准备已停止", "Runtime preparation stopped"));
+        Path files = context.getFilesDir().toPath();
+        File root = files.resolve("runtime").toFile();
+        if(RuntimeMaintenance.transaction(files)!=null) {
+            if(RuntimeMaintenance.run(context,"probe",false)!=0) throw new IOException("Old runtime not idle; retained pending swap");
+            RuntimeMaintenance.recoverSwap(files);
+        }
         String expected = release.sha256;
-        File marker = new File(root, ".installed-sha256");
-        if (!forceVerifiedReplacement && marker.isFile() && new String(Files.readAllBytes(marker.toPath()), java.nio.charset.StandardCharsets.UTF_8).equals(expected)
-                && versionsMatch(root, release)) return root;
-        File staging = new File(context.getFilesDir(), "runtime-staging");
-        deleteTree(staging);
-        if (!staging.mkdirs()) throw new IOException("Cannot create runtime staging directory");
+        boolean valid = current(root,release);
+        if (coldStart) RuntimeMaintenance.cleanup(context,release,valid);
+        if (!forceVerifiedReplacement && valid) return root;
+        // Nothing is being replaced on a clean first install: a restricted
+        // procfs must never prevent creation of a brand-new signed runtime.
+        // Where old state exists, ambiguity leaves it intact.
+        boolean replacing = RuntimeMaintenance.exists(root.toPath()) || RuntimeMaintenance.stale(files,true);
+        if (replacing && RuntimeMaintenance.run(context,"probe",false) != 0)
+            throw new IOException(io.droyagent.app.NativeLocale.text("旧引擎未确认退出；请强行停止 Droy 后重开，勿清除数据", "Cannot confirm old engine has stopped. Force-stop Droy and reopen; do not clear data"));
+        if (RuntimeMaintenance.exists(root.toPath()) && !Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Unsafe runtime slot");
+        File staging = RuntimeMaintenance.stage(files,"runtime-staging");
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (InputStream input = context.getAssets().open("dsh-runtime.zip");
              java.security.DigestInputStream checked = new java.security.DigestInputStream(input, digest);
@@ -53,14 +81,17 @@ final class RuntimeInstaller {
             context.getApplicationInfo().nativeLibraryDir);
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException(io.droyagent.app.NativeLocale.text("运行环境准备已停止", "Runtime preparation stopped"));
         Files.write(new File(staging, ".installed-sha256").toPath(), expected.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        File previous = new File(context.getFilesDir(), "runtime-previous");
-        deleteTree(previous);
+        File previous = RuntimeMaintenance.previous(files);
+        RuntimeMaintenance.invalidateHealth(context,release);
+        RuntimeMaintenance.beginSwap(files,previous);
         if (root.exists() && !root.renameTo(previous)) throw new IOException("Cannot preserve previous runtime");
         if (!staging.renameTo(root)) {
             if (previous.exists() && !previous.renameTo(root)) throw new IOException("Runtime activation and recovery failed");
             throw new IOException("Runtime activation failed");
         }
-        deleteTree(previous);
+        RuntimeMaintenance.endSwap(files);
+        // Preserve rollback through bootstrap/health; a later cold maintenance
+        // window only recovers files present in the signed old allowlist.
         return root;
     }
 
