@@ -351,6 +351,8 @@ test('D5 read-only observation API: 100 reads cause 0 SQLite writes, 0 LLM calls
   const emptyObs = await buildPersonaObservation({
     runtime: fakeRuntime, store, affectStore, scheduler: fakeRuntime.scheduler, companionId: kakaId, locale: 'zh', now: Date.parse('2026-12-16T10:00:00Z'),
   });
+  assert.equal(emptyObs.simulated.primaryBadge.source,'mood');
+  assert.equal(emptyObs.simulated.primaryBadge.label,'平静稳定');
   assert.equal(emptyObs.version, 1);
   assert.equal(emptyObs.valid, 'not_recorded');
   assert.equal(emptyObs.reasonCode, 'no_records');
@@ -364,7 +366,7 @@ test('D5 read-only observation API: 100 reads cause 0 SQLite writes, 0 LLM calls
       stableRoot: `msg-${i}`,
       phase: 'appraisal',
       kind: 'appraisal',
-      proposal: { kind: 'appraisal', cues: { praise: 2 }, sourceIds: [`msg-${i}`] },
+      proposal: { kind: 'appraisal', cues: { joy: 1 }, sourceIds: [`msg-${i}`] },
       sourceDeps: [`msg-${i}`],
       expectedMemoryRevision: 0,
       now: t0 + i * 60_000,
@@ -385,6 +387,10 @@ test('D5 read-only observation API: 100 reads cause 0 SQLite writes, 0 LLM calls
     assert.equal(obs.revision, 15);
     assert.ok(obs.simulated.emotions.length <= 3);
     assert.equal(obs.simulated.relation.length, 3);
+    assert.equal(obs.simulated.primaryBadge.key,'joy');
+    assert.equal(obs.simulated.primaryBadge.label,'兴奋欲动');
+    assert.equal(obs.simulated.emotions[0].tier,3);
+    assert.equal(obs.simulated.activeEmotions[0].labels.en,'bursting with excitement');
   }
   const revAfter = probeDb.prepare('SELECT affect_revision, as_of FROM affect_state WHERE companion_id=?').get(kakaId);
   const eventCountAfter = probeDb.prepare('SELECT COUNT(*) AS c FROM affect_event WHERE companion_id=?').get(kakaId).c;
@@ -599,6 +605,11 @@ test('D5 HTTP routes: GET /affect and /affect/changes enforce auth, validate que
   assert.equal(obs.personaId, kakaId);
   assert.equal(obs.valid, 'valid');
   assert.ok(Array.isArray(obs.simulated?.emotions) && obs.simulated.emotions.length > 0);
+  assert.deepEqual(obs.simulated.primaryBadge, {
+    source:'emotion', key:'warmth', tier:3, label:'柔情难抑',
+    labels:{zh:'柔情难抑',en:'overflowing with tenderness'},
+  });
+  assert.equal(obs.simulated.activeEmotions[0].tier,3);
 
   // 3. Authorized GET /affect/changes returns bounded paginated changes
   const ch = await invoke(`/droy/companions/${kakaId}/affect/changes?kind=all&limit=5`);
@@ -613,4 +624,19 @@ test('D5 HTTP routes: GET /affect and /affect/changes enforce auth, validate que
 
   const dvAfter = rawDb.prepare('PRAGMA data_version').get().data_version;
   assert.equal(dvAfter, dvBefore, 'HTTP D5 endpoints must issue 0 writes to affect.sqlite');
+});
+
+test('v9 portable mood baseline and event weights survive a mixed-version SQLite restore and rebuild', async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'mixed-affect-')), db=CompanionAffectStore.open({directory:dir});
+  t.after(async()=>{db.close();await rm(dir,{recursive:true,force:true});});
+  const now=100000, id='legacy-persona', old={kind:'direct',emotions:{sadness:1}};
+  const rebuilt=db.importPortable(id,{schemaVersion:1,algorithmVersion:'v9.1',baseline:{moodValence:0.1},asOf:now,
+    events:[{stableRoot:'old',phase:'appraisal',kind:'direct',sourceDeps:['old'],observedAt:now,proposal:old,algorithmVersion:'v9.1'}],growthChanges:[]});
+  assert.equal(rebuilt.mood.valence,0.07);assert.equal(rebuilt.mood.arousal,0.25);
+  const next=db.applyEvent(id,{stableRoot:'new',phase:'appraisal',kind:'direct',proposal:old,now:now+1000});
+  assert.equal(next.status,'applied');assert.equal(next.state.mood.valence,-0.09);assert.ok(next.state.mood.arousal>0.25);
+  const replay=db.rebuild(id,{now:now+1000});
+  assert.equal(replay.baseline.moodValence,0.1);assert.deepEqual(replay.mood,next.state.mood);
+  const exported=db.exportPortable(id);assert.deepEqual(exported.events.map(e=>e.algorithmVersion),['v9.1','v10.1']);
+  assert.deepEqual(db.importPortable('restored',exported).mood,next.state.mood);
 });

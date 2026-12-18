@@ -1,3 +1,5 @@
+import { EMOTION_AXES, activeEmotions, moodBaseKey, moodSemanticKey, moodLabels, relationLabel } from './affect-semantics.mjs';
+export { EMOTION_AXES };
 import { createHash } from 'node:crypto';
 
 /**
@@ -17,17 +19,7 @@ import { createHash } from 'node:crypto';
  */
 
 export const AFFECT_SCHEMA_VERSION = 1;
-export const AFFECT_ALGORITHM_VERSION = 'v9.1';
-
-export const EMOTION_AXES = Object.freeze([
-  'joy',
-  'warmth',
-  'sadness',
-  'selfBlame',
-  'irritation',
-  'anxiety',
-  'shyness',
-]);
+export const AFFECT_ALGORITHM_VERSION = 'v10.1';
 
 export const RELATION_AXES = Object.freeze(['affection', 'intimacy', 'trust']);
 
@@ -88,14 +80,14 @@ export function emptyEmotions() {
 export function inferBaseline(profile = null) {
   const templateId = profile?.templateId ?? profile?.id ?? '';
   const override = String(profile?.personalityOverride ?? profile?.personality?.zh ?? profile?.personality?.en ?? '').toLowerCase();
-  let sensitivity = 0.5, assertiveness = 0.5, warmthBaseline = 0.5, moodValence = 0.05;
-  if (templateId === 'kaka') { sensitivity = 0.45; assertiveness = 0.65; warmthBaseline = 0.55; moodValence = 0.1; }
-  else if (templateId === 'maimai') { sensitivity = 0.6; assertiveness = 0.45; warmthBaseline = 0.65; moodValence = 0.1; }
+  let sensitivity = 0.5, assertiveness = 0.5, warmthBaseline = 0.5;
+  if (templateId === 'kaka') { sensitivity = 0.45; assertiveness = 0.65; warmthBaseline = 0.55; }
+  else if (templateId === 'maimai') { sensitivity = 0.6; assertiveness = 0.45; warmthBaseline = 0.65; }
   if (/敏感|自责|容易难过|sensitive|self-critical/.test(override)) sensitivity = clamp(sensitivity + 0.25, 0.15, 0.95);
   if (/直率|毒舌|脾气|嘴硬|blunt|direct|sharp/.test(override)) assertiveness = clamp(assertiveness + 0.25, 0.15, 0.95);
   if (/温柔|体贴|温和|gentle|warm/.test(override)) warmthBaseline = clamp(warmthBaseline + 0.2, 0.15, 0.95);
   return {
-    moodValence: round4(moodValence),
+    moodValence: 0,
     moodArousal: 0.25,
     sensitivity: round4(sensitivity),
     assertiveness: round4(assertiveness),
@@ -430,10 +422,15 @@ export function foldAffectEvent(state, event, { priorEvents = [] } = {}) {
     // Single aggregated bounded mood delta computed once from this event's pulses.
     const posSum = (pulses.joy ?? 0) + (pulses.warmth ?? 0);
     const negSum = (pulses.selfBlame ?? 0) + (pulses.irritation ?? 0) + (pulses.sadness ?? 0) + (pulses.anxiety ?? 0);
-    const netSignal = clamp(posSum - 0.25 * negSum, -1, 1);
-    const arousalPulse = clamp(0.35 * ((pulses.irritation ?? 0) + (pulses.anxiety ?? 0) + (pulses.joy ?? 0) + (pulses.shyness ?? 0)), 0, 0.5);
+    // Historical ledgers keep their recorded algorithm when replayed; new events
+    // use equal valence gain, including a quieter arousal pulse for grief/remorse.
+    const legacy = event.algorithmVersion === 'v9.1';
+    const netSignal = clamp(posSum - (legacy ? 0.25 : 1) * negSum, -1, 1);
+    const activePulse = 0.35 * (pulses.irritation + pulses.anxiety + pulses.joy + pulses.shyness);
+    const quietPulse = legacy ? 0 : 0.16 * (pulses.sadness + pulses.selfBlame);
+    const arousalPulse = clamp(activePulse + quietPulse, 0, 0.5);
     nextMood = {
-      valence: round4(clamp(pre.mood.valence + 0.12 * netSignal, -1, 1)),
+      valence: round4(clamp(pre.mood.valence + (legacy ? 0.12 : 0.16) * netSignal, -1, 1)),
       arousal: round4(clamp(pre.mood.arousal + arousalPulse * (1 - pre.mood.arousal), 0, 1)),
     };
 
@@ -462,6 +459,7 @@ export function foldAffectEvent(state, event, { priorEvents = [] } = {}) {
 
   const nextState = {
     ...pre,
+    algorithmVersion: event.algorithmVersion ?? AFFECT_ALGORITHM_VERSION,
     asOf: effectiveNow,
     lastEventAt: Math.max(state.lastEventAt ?? 0, observedAt),
     affectRevision: (state.affectRevision ?? 0) + 1,
@@ -609,22 +607,13 @@ export function replayAffectEvents(baselineState, orderedEvents = [], activeGrow
   return state;
 }
 
-const EMOTION_LABELS = Object.freeze({
-  zh: { joy: '开心', warmth: '亲近温暖', sadness: '失落难过', selfBlame: '自责', irritation: '不满烦躁', anxiety: '担心紧张', shyness: '害羞局促' },
-  en: { joy: 'joy', warmth: 'warmth', sadness: 'sadness', selfBlame: 'self-blame', irritation: 'irritation', anxiety: 'anxiety', shyness: 'shyness' },
-});
-
 const TRAIT_LABELS = Object.freeze({
   zh: { humorPreference: '幽默倾向', directness: '直率程度', warmthOpenness: '亲近坦然度', playfulness: '调侃玩心', caution: '谨慎程度', teasingComfort: '玩笑接受度', expressiveness: '表达活跃度', patience: '耐心程度' },
   en: { humorPreference: 'humor preference', directness: 'directness', warmthOpenness: 'warmth openness', playfulness: 'playfulness', caution: 'caution', teasingComfort: 'teasing comfort', expressiveness: 'expressiveness', patience: 'patience' },
 });
 
 export function topActiveEmotions(emotions = {}, limit = 3) {
-  return EMOTION_AXES
-    .map(key => ({ key, strength: round4(clamp(Number(emotions[key] ?? 0), 0, 1)) }))
-    .filter(item => item.strength >= 0.05)
-    .sort((a, b) => b.strength - a.strength)
-    .slice(0, limit);
+  return activeEmotions(emotions).slice(0, limit).map(({ key, strength }) => ({ key, strength }));
 }
 
 /**
@@ -637,37 +626,35 @@ export function formatAffectPrompt(decayedState, { locale = 'zh', role = 'replye
     || Boolean(decayedState.lastEventAt);
   if (!includeBaseline && !hasRecordedActivity) return '';
   const lang = /^en(?:-|$)/i.test(locale) ? 'en' : 'zh';
-  const labels = EMOTION_LABELS[lang];
-  const active = topActiveEmotions(decayedState.emotions, 3);
-  const emotionText = active.length
-    ? active.map(e => `${labels[e.key]}(${e.strength.toFixed(2)})`).join(', ')
-    : (lang === 'en' ? 'calm/neutral' : '平静');
-  const moodVal = Number(decayedState.mood?.valence ?? 0);
-  const moodDesc = lang === 'en'
-    ? (moodVal >= 0.25 ? 'upbeat' : moodVal <= -0.25 ? 'low' : 'steady')
-    : (moodVal >= 0.25 ? '偏愉悦' : moodVal <= -0.25 ? '偏低落' : '平稳');
-  const rel = decayedState.relation ?? RELATION_DEFAULTS;
-  const traitEntries = Object.entries(decayedState.traits ?? {})
-    .filter(([, v]) => Math.abs(v) >= 0.05)
-    .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
-    .slice(0, GROWTH_LIMITS.projectedMax)
-    .map(([k, v]) => `${TRAIT_LABELS[lang][k] ?? k}:${v > 0 ? '+' : ''}${v.toFixed(1)}`);
-
-  if (lang === 'en') {
-    const lines = [
-      `[Current Persona State] Active emotions: ${emotionText}; mood: ${moodDesc} (${moodVal.toFixed(2)}); relation: affection=${rel.affection}, intimacy=${rel.intimacy}, trust=${rel.trust}` + (traitEntries.length ? `; habits: ${traitEntries.join(', ')}` : '') + '.',
-    ];
-    if (role === 'replyer') {
-      lines.push('Express this state naturally in your voice. For ordinary chat requests, you may show displeasure, disagree, negotiate, or defer instead of automatically solving or pleasing—while always giving a real visible reply. Never fake tool actions or impair confirmed tasks, reminders, or user boundaries.');
-    }
-    return lines.join('\n');
-  }
-  const lines = [
-    `【当前人格状态】即时情绪：${emotionText}；心境：${moodDesc}（${moodVal.toFixed(2)}）；关系：好感=${rel.affection}，亲密=${rel.intimacy}，信任=${rel.trust}` + (traitEntries.length ? `；长期习惯：${traitEntries.join('，')}` : '') + '。',
-  ];
-  if (role === 'replyer') {
-    lines.push('请让回复自然体现当前情绪、心境、关系与习惯。面对普通聊天请求，可以真实表达不满、委屈、不同意、协商或暂缓，不必每轮机械讨好或当场解决；但仍须给出真实可见回应，不得假称已完成工具操作，也不得损害已确认的任务、提醒、生活回执与用户边界。');
-  }
+  const en = lang === 'en';
+  const { mood, emotions, relation = RELATION_DEFAULTS, traits = {} } = decayedState;
+  const active = activeEmotions(emotions, lang).slice(0, 3);
+  const baseKey = moodBaseKey(mood), tone = moodLabels(baseKey)[lang];
+  const mixed = moodSemanticKey(mood, emotions) === 'reflective_mixed';
+  const sign = key => key === 'joy' || key === 'warmth' ? 1 : key === 'shyness' ? 0 : -1;
+  const valence = baseKey === 'neutral' ? 0 : Math.sign(mood.valence);
+  const directional = active.find(e => sign(e.key) !== 0);
+  const contrast = directional && valence * sign(directional.key) < 0;
+  const feeling = active.map(e => e.label).join(en ? ', ' : '、');
+  const current = !active.length ? '' : en ? (contrast ? ', but right now you feel ' : ', and right now you feel ') + feeling
+    : (contrast ? '，但眼下这轮互动让你' : '，此刻你也感到') + feeling;
+  const mixedText = !mixed ? '' : en ? '; these mixed feelings coexist' : '，几种感受并存，思绪交织';
+  const r = RELATION_AXES.map(axis => relationLabel(axis, relation[axis], lang));
+  const habits = Object.entries(traits)
+    .filter(([key,v]) => ALLOWED_TRAIT_KEYS.has(key) && Number.isFinite(v) && Math.abs(v) >= 0.05)
+    .sort((a,b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0,GROWTH_LIMITS.projectedMax)
+    .map(([key,v]) => {
+      const marked = Math.abs(v) >= 0.3;
+      return en ? TRAIT_LABELS.en[key] + (marked ? ' noticeably ' : ' slightly ') + (v > 0 ? 'stronger' : 'weaker')
+        : TRAIT_LABELS.zh[key] + (marked ? '明显' : '略有') + (v > 0 ? '增强' : '减弱');
+    });
+  const lines = [en
+    ? '[Current Persona State] Your recent mood has been ' + tone + current + mixedText + '. Affection: ' + r[0] + '; closeness: ' + r[1] + '; trust: ' + r[2] + '.'
+    : '【当前人格状态】近期整体心境' + tone + current + mixedText + '。对用户的好感：' + r[0] + '；亲密：' + r[1] + '；信任：' + r[2] + '。'];
+  if (habits.length) lines.push(en ? 'Habits: ' + habits.join('; ') + '.' : '长期习惯：' + habits.join('、') + '。');
+  if (role === 'replyer') lines.push(en
+    ? 'Mild emotions color your inner feelings; moderate ones shape your words and expression. Strong emotions may change what you do: you might set aside your usual reserve to open up, push back, or express attachment. Never claim a tool succeeded when it did not. Preserve confirmed tasks, reminders and life receipts, and respect do-not-disturb and stop controls.'
+    : '轻度情绪影响内心感受；中度情绪影响语言与神态；强烈情绪可能主动改变行为，例如放下平时的克制，主动袒露心声、反驳或表达依恋。不得假称已完成工具操作，不得损害已确认的任务、提醒或生活回执，遵守免打扰与停止控制。');
   return lines.join('\n');
 }
 

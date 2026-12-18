@@ -821,11 +821,14 @@ test('profile posts use only recent sources in a long thread, dedupe startup and
   assert.match(posts[0].body,/我今天/);
 });
 
-test('startup and a strong user appraisal actually enqueue posts, while quiet hours suppress calls',async t=>{
+for(const [kind,cues,replyText] of [
+  ['praise',{praise:2},'我心里暖洋洋的。'],
+  ['criticism',{loss:3,selfFault:3},'这些话让我心里很不好受。'],
+])test('startup and one strong '+kind+' appraisal actually publish posts; quiet hours suppress calls',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'profile-triggers-'));
   await mkdir(join(dir,'default-ws'));
   const now=Date.parse('2026-12-16T04:00:00Z');
-  const fx=makeIntegratedFixture(dir,{initialClockMs:now,replyText:'我心里暖洋洋的。'});
+  const fx=makeIntegratedFixture(dir,{initialClockMs:now,replyText});
   const store=await CompanionStore.open({directory:dir});
   const runtime=new CompanionRuntime({ctx:fx.ctx,store,directory:dir,options:{getClock:fx.getClock,bubbleDelayMs:0}});
   t.after(async()=>{await runtime.close();await store.close();await rm(dir,{recursive:true,force:true});});
@@ -839,14 +842,18 @@ test('startup and a strong user appraisal actually enqueue posts, while quiet ho
   const posts=()=>runtime.affectStore.readPersonaLife(id).publicState?.dynamics??[];
   assert.equal(posts().length,1);
   fx.setClock(now+7200000);
-  await store.appendMessage(id,{id:'praise',role:'user',type:'text',text:'你真棒',status:'received'});
-  live.inFlightIds=['praise'];
+  await store.appendMessage(id,{id:kind,role:'user',type:'text',text:kind==='praise'?'你真棒':'你这么做真让人失望',status:'received'});
+  live.inFlightIds=[kind];
   await runtime.reply({companionId:id,kind:'chat',sessionId:'synthetic-session'},{
-    msg_id:'praise',reply_reference:'Respond warmly',appraisal:{sourceIds:['praise'],cues:{praise:2}},
+    msg_id:kind,reply_reference:'Respond naturally',appraisal:{sourceIds:[kind],cues},
   });
   await live.dynamicJob;
   assert.equal(posts().length,2);
-  assert.deepEqual(posts()[0].sourceIds,['praise']);
+  assert.deepEqual(posts()[0].sourceIds,[kind]);assert.equal(posts()[0].body,replyText);
+  if(kind==='criticism'){
+    const {state}=runtime.affectStore.readState(id,{now:now+7200000});
+    assert.ok(state.mood.valence<=-0.15);assert.ok(state.emotions.sadness>0 && state.emotions.selfBlame>0);
+  }
   const count=fx.llmCalls;
   fx.setClock(now+11*3600000);
   await runtime.writeDynamic(id,'mood');

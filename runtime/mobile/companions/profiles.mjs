@@ -1,8 +1,24 @@
 import { readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export const COMPANION_TEMPLATE_IDS = Object.freeze(['kaka', 'maimai', 'dafeiyu', 'claude']);
 export const COMPANION_TEMPLATE_VERSION = 2;
+
+// Fingerprints of unmodified shipped v2 styles; never rewrite user edits.
+const V2_STYLE_HASHES = {
+  "dafeiyu": {
+    "zh": "49c29004d6515724667009caa00a8a60e7e7db31a0ca28bbd00831c3e2b43aa1",
+    "en": "4e8aded30299cf838ccc2a22325d96ce6d1ca632ec6338d24cef017af896d841"
+  },
+  "kaka": {
+    "zh": "ac5daa86426335ae258051e10d267782e7e69d07c4ddaf4dc40f120fa5fb48e2",
+    "en": "c640f58b1403bee429e4ac287f8fdf7bfc65c42591d66d60d4776b132d7f2708"
+  },
+  "claude": {
+    "zh": "e65fc82252641e814c5f593825d3dd3f6e4bcfe6363f667bcdbe346ddd4574ef",
+    "en": "2bc9ce312d7c7449b269073a6ed92cdee251ef085c63388f814213131accdb71"
+  }
+};
 
 // Retained solely to upgrade unchanged shipped profiles without replacing user edits.
 export const LEGACY_COMPANION_PERSONAS = Object.freeze({
@@ -92,9 +108,23 @@ export function defaultProfiles({ model = null, now = new Date().toISOString() }
       settings: { ...profileFromTemplate(templateId).settings, proactiveEnabled: false } }));
 }
 
+// This changes phrasing, not persona identity or the portable template schema.
+function upgradeShippedReplyStyle(profile, template) {
+  let next = profile;
+  for (const [locale, digest] of Object.entries(V2_STYLE_HASHES[profile.templateId] ?? {})) {
+    const value = profile.replyStyle?.[locale];
+    if (typeof value !== 'string' || value === template.replyStyle[locale]) continue;
+    if (createHash('sha256').update(value).digest('hex') !== digest) continue;
+    if (next === profile) next = { ...profile, replyStyle: { ...profile.replyStyle } };
+    next.replyStyle[locale] = template.replyStyle[locale];
+  }
+  return next;
+}
+
 export function upgradeCompanionPreset(profile, { legacySchema = false } = {}) {
   const template = templates[profile.templateId];
-  if (!template || !legacySchema && profile.templateVersion >= COMPANION_TEMPLATE_VERSION) return profile;
+  if (!template || profile.templateVersion > COMPANION_TEMPLATE_VERSION) return profile;
+  if (!legacySchema && profile.templateVersion === COMPANION_TEMPLATE_VERSION) return upgradeShippedReplyStyle(profile, template);
   const next = structuredClone(profile);
   let changed = next.templateVersion !== COMPANION_TEMPLATE_VERSION;
   for (const field of ['personality', 'behaviorStyle', 'replyStyle']) for (const locale of ['zh', 'en']) {
@@ -108,14 +138,14 @@ export function upgradeCompanionPreset(profile, { legacySchema = false } = {}) {
     const avatar = `/droy/companions/assets/${template.avatar}`;
     if (next.avatar !== avatar) { next.avatar = avatar; changed = true; }
   }
-  if (!changed) return profile;
+  if (!changed) return upgradeShippedReplyStyle(profile, template);
   // Older creation receipts used a different proactive default before this metadata existed.
   if (profile.templateVersion === undefined) next.legacyProactiveDefault = true;
   next.templateVersion = COMPANION_TEMPLATE_VERSION;
   // Keep old learned expressions stored, but stop selecting them for a changed identity.
   if (['zh', 'en'].some(locale => JSON.stringify(resolvePersona(profile, locale)) !== JSON.stringify(resolvePersona(next, locale))))
     next.personaRevision = (profile.personaRevision ?? 1) + 1;
-  return next;
+  return upgradeShippedReplyStyle(next, template);
 }
 export function profileName(profile, locale = 'zh') {
   const language = locale === 'en' ? 'en' : 'zh';

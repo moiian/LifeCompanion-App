@@ -154,6 +154,15 @@ function cancelFact(state,key){
 }
 // A colon is forbidden in actual ledger IDs. Reward references cannot collide.
 const rewardKey=id=>'reward:'+id;
+// Only include bounded, untrusted wish text. Count code points, not UTF-16 units.
+export function feedbackDescription(value) {
+  if(typeof value!=='string')return {};
+  const description=Array.from(value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu,' ').trim()).slice(0,300).join('').trim();
+  return description?{description}:{};
+}
+function redeemedSnapshot(reward,version) {
+  return !reward?null:rewardVersion(reward)===version?rewardSnapshot(reward):reward.history?.[version-1];
+}
 export function batchFacts(state,b,epoch) {
   const settings=normalizeSettings(state.settings);
   if(!b||!['pending','claimed','sent'].includes(b.status)||epoch>=b.expires
@@ -163,10 +172,16 @@ export function batchFacts(state,b,epoch) {
   const active=activeCompletions(state.events),events=new Map([...active.values()].filter(e=>e.sample===sample).map(e=>[e.event_id,e]));
   const refunded=new Set((state.refunds??[]).map(r=>r.redemption_id));
   const rewards=new Map((state.redemptions??[]).filter(r=>r.sample===sample&&!refunded.has(r.id)).map(r=>[rewardKey(r.id),r]));
+  const catalog=new Map((state.rewards??[]).filter(r=>r.sample===sample).map(r=>[r.id,r]));
   return b.event_ids.flatMap(key=>{
     const e=events.get(key),r=rewards.get(key);
     if(e&&epoch<Date.parse(e.at)+EXPIRY_MS)return [{kind:'check_in',event_id:key,title:e.title,completed_at:e.at,sample}];
-    if(r&&epoch<Date.parse(r.at)+EXPIRY_MS)return [{kind:'reward_redeemed',event_id:key,title:r.title,redeemed_at:r.at,cost:r.cost,sample}];
+    if(r&&epoch<Date.parse(r.at)+EXPIRY_MS){
+      // Versionless receipts predate descriptions; never attach a later catalog edit.
+      const snap=r.reward_version===undefined?null:redeemedSnapshot(catalog.get(r.reward_id),r.reward_version);
+      const description=snap&&snap.title===r.title&&snap.cost===r.cost?feedbackDescription(snap.description):{};
+      return [{kind:'reward_redeemed',event_id:key,title:r.title,...description,redeemed_at:r.at,cost:r.cost,sample}];
+    }
     return [];
   });
 }
@@ -454,7 +469,7 @@ export function normalizeLedger(input) {
   const redemptions=unique(list(input.redemptions,MAX_EVENTS).map(r=>{
     shape(r,['id','reward_id','title','cost','sample','at'],v2?['reward_version','icon']:[]);
     const reward=catalog.get(r.reward_id),version=r.reward_version===undefined?1:rev(r.reward_version);
-    const snap=reward?version===rewardVersion(reward)?rewardSnapshot(reward):reward.history?.[version-1]:null;
+    const snap=redeemedSnapshot(reward,version);
     if(r.sample!==sample||!snap||r.title!==snap.title||r.cost!==snap.cost||r.icon!==undefined&&r.icon!==snap.icon)invalid();
     if(r.reward_version!==undefined&&(r.icon===undefined||!snap.enabled))invalid();
     if(r.reward_version===undefined&&r.icon!==undefined)invalid();
