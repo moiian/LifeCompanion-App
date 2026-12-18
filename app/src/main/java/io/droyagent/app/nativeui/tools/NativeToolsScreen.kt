@@ -220,6 +220,7 @@ private fun ToolPreview(state: NativeToolsState, model: NativeToolsViewModel, mo
                     }
                 }
                 "html" -> NativeRestrictedHtml(preview.text, Modifier.weight(1f).fillMaxWidth())
+                "original" -> EmptyTools(R.string.native_tools_original_only)
                 "pdf" -> NativeToolsPdfPreview(preview, Modifier.weight(1f).fillMaxWidth())
                 "image" -> {
                     val image by produceState<PreviewImage>(PreviewImage.Loading, preview.data) {

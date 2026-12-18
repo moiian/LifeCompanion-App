@@ -1,8 +1,8 @@
-import { VoiceError, endpoint, mergeConfig, defaultVoiceId } from './config.mjs';
+import { VoiceError, endpoint, defaultVoiceId } from './config.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const VOICE_ROUTE = '/droy/voice';
-const nativeOperations = new Set(['start', 'poll', 'status', 'stop', 'voices', 'mute', 'play', 'clear_playback', 'tts.models', 'tts.download', 'tts.cancel_download']);
+const nativeOperations = new Set(['start', 'poll', 'status', 'stop', 'voices', 'mute', 'play', 'clear_playback']);
 
 export function createVoiceOutputState({ getPrivacy, nativeStatus, protectionRequired = false }) {
   return async sessionId => {
@@ -27,16 +27,15 @@ export function createSpeechService({ store, native, fetchImpl = fetch, getLocal
   let ownedPreview, ownershipRevision = 0;
   let everProtected = false, playbackUnscoped = false;
   const jobs = new Set(), playbackSessions = new Set(), publicPreview = Symbol('fixed-preview');
-  const localProvider = provider => provider === 'melo' || provider === 'qwen3';
   function privacyError(code = 'TTS_PRIVATE_SESSION') {
     const messages = code === 'TTS_REPLY_SESSION_MISMATCH'
       ? ['这段朗读的回复与会话不匹配，请重新发起朗读', 'This readout does not match its source conversation. Start it again.']
-      : ['这段对话暂不能使用系统或联网朗读，请选择本地 Melo 或 Qwen3 音色',
-        'System and network readout are unavailable for this conversation. Choose a local Melo or Qwen3 voice.'];
+      : ['这段对话暂不能使用系统或联网朗读。',
+        'System and network readout are unavailable for this conversation.'];
     return new VoiceError(code, getLocale() === 'zh' ? messages[0] : messages[1], 409);
   }
   async function authorize(job, provider) {
-    if (job.public || localProvider(provider)) return;
+    if (job.public) return;
     const revision = job.revision;
     let state;
     try { state = await outputState(job.sessionId); } catch { throw privacyError(); }
@@ -46,7 +45,7 @@ export function createSpeechService({ store, native, fetchImpl = fetch, getLocal
     return revision;
   }
   function rememberPlayback(job, provider) {
-    if (job.public || localProvider(provider)) return;
+    if (job.public) return;
     if (!job.sessionId || playbackSessions.size >= 64) playbackUnscoped = true;
     else playbackSessions.add(job.sessionId);
   }
@@ -54,16 +53,10 @@ export function createSpeechService({ store, native, fetchImpl = fetch, getLocal
     const result = await native({ operation: 'voices' });
     const config = await store.read();
     return { ...result, voices: [
-      ...(result.voices || []).map(item => ({ ...item, id: `${item.provider || 'system'}:${item.id}`,
+      ...(result.voices || []).filter(item => !item.provider || item.provider === 'system').map(item => ({ ...item, id: `${item.provider || 'system'}:${item.id}`,
         voiceId: item.voiceId || item.id, provider: item.provider || 'system' })),
       ...config.voices,
     ], customVoices: config.voices, selectedVoiceId: config.tts.voiceId };
-  }
-  async function requireReady(provider) {
-    if (!['melo', 'qwen3'].includes(provider)) return;
-    const result = await native({ operation: 'tts.models' });
-    if (!result.models?.some(model => model.provider === provider && model.ready === true))
-      throw new VoiceError('TTS_MODEL_NOT_READY', '请先在语音设置中下载并准备所选朗读资源', 409);
   }
   async function profile(id) {
     if (!id) return (await store.read()).tts;
@@ -121,8 +114,9 @@ export function createSpeechService({ store, native, fetchImpl = fetch, getLocal
       else {
         const config = await store.read();
         if (token !== generation) return { cancelled: true };
-        if (input.provider !== undefined && !['system', 'melo', 'qwen3', 'openai'].includes(input.provider))
+        if (input.provider !== undefined && !['system', 'openai'].includes(input.provider))
           throw new VoiceError('INVALID_SPEECH', '朗读服务无效');
+        if (config.tts.confirmationRequired && !job.public) throw new VoiceError('TTS_CONFIRM_REQUIRED', getLocale() === 'zh' ? '请先在语音设置中确认朗读方式。' : 'Confirm your speech provider in voice settings first.', 409);
         const selectedProvider = chosen?.provider ?? input.provider ?? config.tts.provider;
         selected = { ...config.tts, ...chosen,
           provider: selectedProvider,
@@ -130,21 +124,18 @@ export function createSpeechService({ store, native, fetchImpl = fetch, getLocal
           model: chosen?.model ?? input.model ?? config.tts.model,
           voiceId: chosen?.voiceId ?? input.voiceId ?? (selectedProvider === config.tts.provider
             ? config.tts.voiceId : defaultVoiceId(selectedProvider)),
-          rate: chosen?.rate ?? input.rate ?? (selectedProvider === 'qwen3' ? 1 : config.tts.rate) };
-        if (selected.provider === 'qwen3' && selected.rate !== 1)
-          throw new VoiceError('INVALID_SPEECH', 'Qwen3-TTS 当前仅支持标准语速');
+          rate: chosen?.rate ?? input.rate ?? config.tts.rate };
         key = selected.provider === 'openai' ? await store.key('tts') : '';
         if (token !== generation) return { cancelled: true };
         if (input.replyId) activeReply = { id: input.replyId, sessionId: job.sessionId, selected, key };
       }
       if (token !== generation) return { cancelled: true };
-      await requireReady(selected.provider);
       if (token !== generation) return { cancelled: true };
       const authorization = await authorize(job, selected.provider);
       if (token !== generation) return { cancelled: true };
       if (authorization !== undefined && authorization !== job.revision) throw privacyError();
       const controller = new AbortController(); request = controller;
-      if (['system', 'melo', 'qwen3'].includes(selected.provider)) {
+      if (selected.provider === 'system') {
         rememberPlayback(job, selected.provider);
         try { return await native({ operation: 'speak', provider: selected.provider, text: input.text,
           voiceId: selected.voiceId, rate: selected.rate, utteranceId: input.utteranceId,
@@ -201,7 +192,7 @@ export function createSpeechService({ store, native, fetchImpl = fetch, getLocal
     return operation;
   }
   async function preview(id, draft = {}, owner) {
-      if (!id && draft.provider !== undefined && !['system', 'melo', 'qwen3'].includes(draft.provider))
+      if (!id && draft.provider !== undefined && draft.provider !== 'system')
         throw new VoiceError('INVALID_SPEECH', '请先保存自定义朗读服务再试听');
       const stopped = stop(), token = generation;
       const claim = owner ? { owner, token, phase: 'preparing' } : undefined;
@@ -230,7 +221,7 @@ export function createSpeechService({ store, native, fetchImpl = fetch, getLocal
     return { active: true, owner: claim.owner, phase: claim.phase };
   }
   return {
-    voices, speak, stop, invalidate, requireReady, preview, previewOwnership,
+    voices, speak, stop, invalidate, preview, previewOwnership,
     cancelQueued() {
       ownedPreview = undefined; ownershipRevision++; generation++; request?.abort();
       nextPlaybackAt = 0; playbackSessions.clear(); playbackUnscoped = false;
@@ -256,7 +247,6 @@ export function createSpeechService({ store, native, fetchImpl = fetch, getLocal
     },
     async select(id) {
       const selected = await profile(id);
-      await requireReady(selected.provider);
       return store.save({ tts: { provider: selected.provider, voiceId: selected.voiceId, rate: selected.rate || 1 } });
     },
   };
@@ -329,13 +319,12 @@ export function createVoiceService({ store, native, realtime, fetchImpl, getLoca
   async function run(input) {
     const operation = input.operation, operationOwner = owner(input);
     switch (operation) {
-      case 'save_config': {
-        if (input.patch?.tts) {
-          const next = mergeConfig(await store.read(), input.patch);
-          await speech.requireReady(next.tts.provider);
-        }
+      case 'tts.models': return { models: [] };
+      case 'tts.download': case 'tts.cancel_download': throw new VoiceError('FEATURE_UNAVAILABLE', '本版不提供本地朗读模型');
+      case 'save_config':
+        if (input.patch?.wake?.enabled === true || input.patch?.entries?.standard === true)
+          throw new VoiceError('FEATURE_UNAVAILABLE', '普通语音对话与离线唤醒已停用', 410);
         return store.save(input.patch);
-      }
       case 'voices': return speech.voices();
       case 'add_voice': return store.addVoice(input.voice);
       case 'remove_voice': return store.removeVoice(input.id);
@@ -362,7 +351,8 @@ export function createVoiceService({ store, native, realtime, fetchImpl, getLoca
       case 'remove_reference_audio':
         throw new VoiceError('FEATURE_UNAVAILABLE', '本版暂不开放实时音视频对话');
       case 'stop_realtime': return realtime.stop();
-      case 'wake.configure': return nativeCall({ ...input, target: 'standard' });
+      case 'wake.status': return { available: false, enabled: false, state: 'disabled' };
+      case 'start': throw new VoiceError('FEATURE_UNAVAILABLE', '普通语音对话已停用', 410);
       case 'mute': return realtime.active ? realtime.mute(input.muted) : nativeCall(input);
       case 'stop': {
         cancelStarts(operationOwner);
@@ -380,31 +370,8 @@ export function createVoiceService({ store, native, realtime, fetchImpl, getLoca
       default:
         if (typeof operation === 'string' && operation.startsWith('wake.enroll_'))
           throw new VoiceError('FEATURE_UNAVAILABLE', '本版暂不开放声纹功能');
-        if (operation === 'start') {
-          if (input.mode && input.mode !== 'standard')
-            throw new VoiceError('FEATURE_UNAVAILABLE', '本版仅支持普通语音对话');
-          if (realtime.active) throw new VoiceError('VOICE_BUSY', '已有实时通话正在进行', 409);
-          const token = { cancelled: false };
-          if (!pendingStarts.has(operationOwner)) pendingStarts.set(operationOwner, new Set());
-          pendingStarts.get(operationOwner).add(token);
-          try {
-            if (!(await store.read()).entries.standard) throw new VoiceError('ENTRY_DISABLED', '请先开启语音对话入口');
-            if (token.cancelled) return { ...await nativeCall({ operation: 'status' }), reason: 'cancelled_start' };
-            latestStart = token;
-            const result = await nativeCall(input);
-            if (operationOwner !== undefined && result?.voiceOperationId !== operationOwner) throw ownershipError('VOICE_OWNER_MISMATCH');
-            if (activeStates.has(result?.state) && latestStart === token && !token.cancelled) {
-              if (operationOwner !== undefined) speech.cancelQueued();
-              for (const [id, value] of scopedSpeech) if (id !== operationOwner) { value.cancelQueued(); scopedSpeech.delete(id); }
-              if (operationOwner !== undefined) speechFor(operationOwner);
-            }
-            return result;
-          } finally {
-            pendingStarts.get(operationOwner)?.delete(token);
-            if (!pendingStarts.get(operationOwner)?.size) pendingStarts.delete(operationOwner);
-          }
-        }
-        if (nativeOperations.has(operation) || (typeof operation === 'string' && operation.startsWith('wake.')))
+        if (typeof operation === 'string' && operation.startsWith('wake.')) throw new VoiceError('FEATURE_UNAVAILABLE', '离线语音唤醒已停用', 410);
+        if (nativeOperations.has(operation))
           return nativeCall(input);
         throw new VoiceError('UNKNOWN_OPERATION', '不支持的语音操作');
     }
@@ -415,7 +382,6 @@ export function createVoiceService({ store, native, realtime, fetchImpl, getLoca
     async dispose() {
       for (const id of pendingStarts.keys()) cancelStarts(id);
       const failures = [];
-      try { await nativeCall({ operation: 'wake.suspend' }); } catch (error) { failures.push(error); }
       for (const value of scopedSpeech.values()) value.cancelQueued();
       const results = await Promise.allSettled([realtime.stop('plugin_disabled'), speech.stop()]);
       for (const result of results) if (result.status === 'rejected' && !ownershipCodes.has(result.reason?.code)) failures.push(result.reason);

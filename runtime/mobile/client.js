@@ -521,7 +521,7 @@ window.__ModuleLoader__.load({
           const generation = refreshGeneration;
           if (section !== 'audio') publish({ catalogLoading: { ...snapshot.catalogLoading, [section]: true } });
           const operation = Promise.resolve().then(() => bridge.request('getStateSection', { section })).then(result => {
-            const required = section === 'audio' ? ['audioCapture', 'audioTranscription'] : [section];
+            const required = section === 'audio' ? ['audioCapture'] : [section];
             if (!result || required.some(key => !result[key] || typeof result[key] !== 'object')
                 || section !== 'audio' && !Array.isArray(result[section].apps))
               throw new Error(droyText("手机设置数据不完整，请重试"));
@@ -1567,246 +1567,6 @@ body [data-droy-brand-preview=dark] .droy-brand-mark{background-color:var(--droy
                     entry.text ? h('p', { className: 'droy-description' }, entry.text) : null)))))),
           exceptionsOpened ? h(NotificationExceptions, { onClose: () => setExceptionsOpened(false) }) : null);
       }
-      function PetSettings() {
-        useDroyLocale();
-        const snapshot = useState(['petEnabled','petName','petExternalDisplay','petInternalDisplay','petId','petLoadError','petPermissionGranted','branding'], ['setPreference','selectPet','previewPet','requestPermission']);
-        const saved = snapshot.state?.petName || 'Droy';
-        const granted = snapshot.state?.petPermissionGranted === true;
-        const [draft, setDraft] = React.useState(saved);
-        React.useEffect(() => setDraft(saved), [saved]);
-        const valid = draft.trim().length > 0 && draft.trim().length <= 40;
-        const display = (key, label, choices, fallback) => h('div', { className: 'droy-row-copy' },
-          h('span', { className: 'droy-row-title', id: `droy-${key}-label` }, label),
-          h('div', { className: 'droy-pet-choices', role: 'group', 'aria-labelledby': `droy-${key}-label` },
-            ...choices.map(([value, text]) => actionButton({ key: value,
-              'data-droy-pet-mode': key, 'data-value': value,
-              'aria-pressed': (snapshot.state?.[key] || fallback) === value, disabled: busy(snapshot),
-              onClick: () => submit('setPreference', { key, value }) }, text))));
-        return h('div', { className: 'droy-row droy-pet-settings', 'data-droy-general': 'pet' },
-          h('div', { className: 'droy-pet-header' }, h('div', { className: 'droy-row-copy' },
-            h('span', { className: 'droy-row-title' }, droyText("宠物")),
-            h('p', { className: 'droy-description' }, droyText("设置宠物名字、动态形象和显示方式。这些设置不会修改消息里的聊天伙伴。")))),
-          display('petExternalDisplay', droyText("在其他应用和桌面显示"), [['always', droyText("始终显示")], ['adaptive', droyText("自适应")], ['off', droyText("关闭")]],
-            snapshot.state?.petEnabled === false ? 'off' : 'always'),
-          display('petInternalDisplay', droyText("在 Droy 内显示"), [['off', droyText("关闭")], ['adaptive', droyText("自适应")], ['always', droyText("始终显示")]], 'off'),
-          h('p', { className: 'droy-description' }, droyText("自适应：有进行中的任务或待告知的信息时出现，其他时间完全隐藏。")),
-          h('div', { className: 'droy-row-copy' },
-            h('label', { className: 'droy-row-title', htmlFor: 'droy-pet-name' }, droyText("宠物名字")),
-            h('div', { className: 'droy-name-editor droy-pet-name-editor' },
-              h(Input, { id: 'droy-pet-name', className: 'droy-input', 'aria-label': droyText("宠物名字"),
-                value: draft, maxLength: 40, disabled: busy(snapshot),
-                onChange: event => setDraft(event.target.value) }),
-              actionButton({ 'data-droy-action': 'savePetName',
-                disabled: busy(snapshot) || !valid || draft.trim() === saved,
-                onClick: event => { event.currentTarget.focus(); return submit('setPreference', { key: 'petName', value: draft.trim() }); } }, droyText("保存姓名")))),
-          snapshot.state ? h('div', { className: 'droy-status', 'data-droy-pet-permission': true, role: 'status' },
-            granted ? droyText("已允许在其他应用上显示。") : droyText("在其他应用和桌面显示需要悬浮窗权限；Droy 内显示和预览无需此权限。")) : null,
-          snapshot.state?.petLoadError ? h('div', { className: 'droy-error', role: 'alert' }, droyText(snapshot.state.petLoadError)) : null,
-          h('div', { className: 'droy-actions' },
-            !granted ? button(droyText("开启显示权限"), 'requestPermission', { name: 'petOverlay' }, snapshot, false,
-              { 'data-droy-permission': 'petOverlay' }) : null,
-            button(droyText("和宠物打个招呼"), 'previewPet', {}, snapshot, false)),
-          h(Feedback, { snapshot }),
-          h(PetStudio, { snapshot }));
-      }
-      function PetAnimationPreview({ pet }) {
-        useDroyLocale();
-        const canvas = React.useRef(null), player = React.useRef(null), press = React.useRef(null);
-        const [side, setSide] = React.useState('right');
-        const [error, setError] = React.useState('');
-        const [loading, setLoading] = React.useState(true);
-        const [actions, setActions] = React.useState([]), [action, setAction] = React.useState('idle');
-        const [pixel, setPixel] = React.useState(false);
-        React.useEffect(() => {
-          const abort = new target.AbortController(); let alive = true, resizeObserver;
-          const images = [];
-          setLoading(true); setError('');
-          (async () => {
-            const response = await target.fetch(petAssetUrl(pet.id, 'pet.json'), { credentials: 'same-origin', cache: 'no-store', signal: abort.signal });
-            if (!response.ok) throw new Error(droyText("形象动作暂时无法读取，请重试"));
-            const manifest = await response.json();
-            const loaded = {};
-            await Promise.all(Object.values(manifest.atlases).map(atlas => new Promise((resolve, reject) => {
-              const image = new target.Image(); images.push(image);
-              image.onload = () => { loaded[atlas.file] = image; resolve(); };
-              image.onerror = () => reject(new Error(droyText("形象图片无法读取，请重试")));
-              image.src = petAssetUrl(pet.id, atlas.file);
-            })));
-            if (!alive) return;
-            setActions(petPreviewActions(manifest)); setPixel(manifest.rendering?.style === 'pixel'); setAction('idle');
-            player.current = createPetPreview(canvas.current, manifest, loaded, target);
-            player.current.setSide(side);
-            if (target.ResizeObserver) { resizeObserver = new target.ResizeObserver(() => player.current?.resize()); resizeObserver.observe(canvas.current); }
-            setLoading(false);
-          })().catch(failure => { if (alive) { setLoading(false); setError(failure.message); } });
-          return () => {
-            alive = false; abort.abort(); target.clearTimeout(press.current?.timer);
-            for (const image of images) { image.onload = null; image.onerror = null; }
-            resizeObserver?.disconnect(); player.current?.dispose(); player.current = null;
-          };
-        }, [pet.id, pet.manifestUrl]);
-        const play = kind => {
-          try { player.current?.play(kind); } catch (failure) { setError(failure.message); }
-        };
-        const cancelPress = () => { target.clearTimeout(press.current?.timer); press.current = null; };
-        return h('div', { className: 'droy-pet-preview', 'data-droy-pet-preview': pet.id },
-          h('button', { type: 'button', className: 'droy-pet-stage', 'aria-label': droyText("宠物动态预览，点击回应，长按互动"), disabled: loading || !!error,
-            onContextMenu: event => event.preventDefault(),
-            onPointerDown: event => {
-              if (event.button !== 0) return;
-              cancelPress();
-              const current = { x: event.clientX, y: event.clientY, long: false };
-              current.timer = target.setTimeout(() => { if (press.current === current) { current.long = true; play('pet'); } }, 500);
-              press.current = current;
-            },
-            onPointerMove: event => { const current = press.current; if (current && Math.hypot(event.clientX - current.x, event.clientY - current.y) > 12) cancelPress(); },
-            onPointerLeave: cancelPress, onPointerCancel: cancelPress,
-            onPointerUp: () => { const current = press.current; cancelPress(); if (current && !current.long) play('tap'); },
-            onClick: event => { if (event.detail === 0) play('tap'); }
-          }, h('canvas', { ref: canvas, 'aria-hidden': true, style: pixel ? { imageRendering: 'pixelated' } : undefined })),
-          loading ? h('p', { className: 'droy-description', role: 'status' }, droyText("正在加载动作预览…")) : null,
-          error ? h('p', { className: 'droy-error', role: 'alert' }, droyText(error)) : null,
-          h('div', { className: 'droy-pet-choices', role: 'group', 'aria-label': droyText("预览所在位置") },
-            ...[['left', droyText("屏幕左侧")], ['right', droyText("屏幕右侧")]].map(([value, label]) => actionButton({ key: value,
-              'aria-pressed': side === value, 'data-droy-pet-side': value, disabled: loading || !!error,
-              onClick: () => { setSide(value); player.current?.setSide(value); } }, label))),
-          h('div', { className: 'droy-actions' },
-            ...[['enter', droyText("入场")], ['tap', droyText("点击")], ['pet', droyText("互动")], ['idle', droyText("待机")], ['working', droyText("工作")], ['exit', droyText("退场")]].map(([kind, label]) =>
-              actionButton({ key: kind, disabled: loading || !!error, 'data-droy-preview-action': kind, onClick: () => play(kind) }, label))),
-          h('label', { className: 'droy-pet-field' }, h('span', null, droyText("动作")),
-            h('select', { value: action, disabled: loading || !!error, 'data-droy-preview-action-select': pet.id,
-              onChange: event => { setAction(event.target.value); play(event.target.value); } },
-              ...actions.map(item => h('option', { key: item.id, value: item.id }, petLocalizedField(item, 'label'))))),
-          actionButton({ disabled: loading || !!error, 'data-droy-preview-direct': action, onClick: () => play(action) }, droyText("播放动作")),
-          h('p', { className: 'droy-description' }, droyText("连续试玩可查看不同动作。点击形象回应，长按体验互动。")));
-      }
-
-      function PetStudio({ snapshot }) {
-        useDroyLocale();
-        const [open, setOpen] = React.useState(false);
-        return h('div', { className: 'droy-pet-studio' },
-          actionButton({ 'data-droy-action': 'openPetStudio', 'aria-expanded': open,
-            onClick: () => setOpen(value => !value) }, open ? droyText("收起宠物形象设置") : droyText("定制宠物形象")),
-          open ? h(PetStudioBody, { snapshot }) : null);
-      }
-
-      function PetStudioBody({ snapshot }) {
-        useDroyLocale();
-        const [catalog, setCatalog] = React.useState(null), [error, setError] = React.useState('');
-        const [pending, setPending] = React.useState(false), [editing, setEditing] = React.useState(null);
-        const [form, setForm] = React.useState({ name: '', description: '', personality: '' });
-        const [previewId, setPreviewId] = React.useState(null);
-        const alive = React.useRef(true), catalogVersion = React.useRef(0);
-        const api = createPetApi(target);
-        const reload = async signal => {
-          const version = ++catalogVersion.current;
-          const data = await api('', undefined, signal);
-          if (alive.current && version === catalogVersion.current) setCatalog(data);
-          return data;
-        };
-        React.useEffect(() => {
-          alive.current = true; const abort = new target.AbortController();
-          const load = () => reload(abort.signal).then(data => {
-            if (!alive.current) return;
-            setError('');
-          }).catch(failure => { if (alive.current) setError(failure.message); });
-          load();
-          return () => { alive.current = false; abort.abort(); };
-        }, []);
-        React.useEffect(() => {
-          if (!catalog?.pets?.some(pet => pet.status?.startsWith('generating_'))) return;
-          const abort = new target.AbortController();
-          const timer = target.setTimeout(() => reload(abort.signal).catch(failure => {
-            if (alive.current && failure.name !== 'AbortError') setError(failure.message);
-          }), 1800);
-          return () => { abort.abort(); target.clearTimeout(timer); };
-        }, [catalog]);
-        const run = async (path, body) => {
-          if (pending) return;
-          setPending(true); setError('');
-          try {
-            await api(path, body);
-            if (alive.current) { await reload(); setEditing(null); }
-          } catch (failure) { if (alive.current) setError(failure.message); }
-          finally { if (alive.current) setPending(false); }
-        };
-        const update = (key, value) => setForm(previous => ({ ...previous, [key]: value }));
-        const disabled = pending || busy(snapshot);
-        const generationBusy = pending || catalog?.pets?.some(pet => pet.status?.startsWith('generating_')) === true;
-        const valid = form.name.trim().length > 0 && form.name.trim().length <= 40
-          && form.description.trim().length > 0 && form.description.length <= 1000 && form.personality.length <= 1000;
-        const edit = pet => {
-          setEditing(pet.status === 'ready' ? null : pet.id);
-          setForm({ name: pet.name || '', description: pet.description || '', personality: pet.personality || '' });
-          const input = doc.getElementById('droy-pet-create-name');
-          input?.scrollIntoView({ block: 'center', behavior: 'smooth' }); input?.focus({ preventScroll: true });
-        };
-        const submitForm = () => run(editing ? '/retry' : '/create', {
-          ...(editing ? { id: editing } : {}), name: form.name.trim(), description: form.description.trim(), personality: form.personality.trim()
-        });
-        const generating = pet => pet.status?.startsWith('generating_') === true;
-        return h('div', { className: 'droy-pet-studio-body', 'data-droy-pet-studio': true },
-          h('span', { className: 'droy-row-title' }, droyText("内置形象")),
-          h('p', { className: 'droy-description' }, droyText("无需配置模型即可选择像素伙伴，试玩不会更改当前选择。")),
-          ...(catalog?.builtIns || []).map(pet => h('div', { className: 'droy-pet-card', key: pet.id, 'data-droy-pet-builtin': pet.id },
-            h('span', { className: 'droy-row-title' }, petLocalizedField(pet, 'name')),
-            h('p', { className: 'droy-description' }, petLocalizedField(pet, 'description')),
-            h('img', { className: 'droy-pet-reference', src: petAssetUrl(pet.id, 'reference.png'), style: { imageRendering: 'pixelated' },
-              alt: petLocalizedField(pet, 'name') }),
-            previewId === pet.id ? h(PetAnimationPreview, { pet }) : null,
-            h('div', { className: 'droy-actions' },
-              actionButton({ disabled, 'data-droy-action': 'previewPetBuiltin', 'data-droy-pet-id': pet.id,
-                onClick: () => setPreviewId(previewId === pet.id ? null : pet.id) }, previewId === pet.id ? droyText("收起试玩") : droyText("试玩动作")),
-              (snapshot.state?.petId || 'default') === pet.id ? h('span', { className: 'droy-pet-current' }, droyText("正在使用")) :
-                button(droyText("应用宠物形象"), 'selectPet', { id: pet.id }, snapshot, true, { disabled })))),
-          h('div', { className: 'droy-pet-form' },
-            h('span', { className: 'droy-row-title' }, editing ? droyText("调整形象方案") : droyText("设计宠物形象")),
-            h('p', { className: 'droy-description' }, droyText("为宠物更换动态形象、界面标志和互动风格，不会修改聊天伙伴的资料、记忆或聊天。完整素材包含参考图、品牌标志及六组动作。")),
-            h('label', { className: 'droy-pet-field' }, h('span', { className: 'droy-row-title' }, droyText("形象方案名称")),
-              h(Input, { id: 'droy-pet-create-name', className: 'droy-input', value: form.name, maxLength: 40,
-                disabled: pending, onChange: event => update('name', event.target.value), placeholder: droyText("例如：眼镜小狐狸") })),
-            h('label', { className: 'droy-pet-field' }, h('span', { className: 'droy-row-title' }, droyText("形象描述")),
-              h('textarea', { id: 'droy-pet-description', value: form.description, maxLength: 1000, rows: 3,
-                disabled: pending, onChange: event => update('description', event.target.value), placeholder: droyText("例如：戴圆眼镜的灰色小狐狸，柔和的水彩画风") })),
-            h('label', { className: 'droy-pet-field' }, h('span', { className: 'droy-row-title' }, droyText("宠物性格与互动短句")),
-              h('textarea', { id: 'droy-pet-personality', value: form.personality, maxLength: 1000, rows: 3,
-                disabled: pending, onChange: event => update('personality', event.target.value), placeholder: droyText("例如：有点傲娇但很关心我，话少，开心时会偷偷得意") })),
-            h('p', { className: 'droy-description' }, droyText("这里只影响宠物动作和互动短句，不会改变聊天伙伴的人设。")),
-            catalog?.available === false ? h('p', { className: 'droy-description', role: 'status' }, droyText(catalog.configurationMessage)) : null,
-            catalog?.provider ? h('p', { className: 'droy-description' }, droyText("宠物性格与外观描述会发送给当前文本模型以设计形象；外观描述、性格与参考图会发送至 {0} 图片服务。按各服务计费。", [catalog.provider])) : null,
-            catalog?.textModel ? h('p', { className: 'droy-description' }, droyText("宠物设计：{0} / {1}", [catalog.textProvider || '', catalog.textModel])) : null,
-            catalog?.model ? h('p', { className: 'droy-description' }, droyText("图片生成：{0}", [catalog.model])) : null,
-            editing ? h('p', { className: 'droy-description' }, droyText("重新生成会替换这份方案的参考图和动作；当前宠物的形象保持不变。")) : null,
-            h('div', { className: 'droy-actions' },
-              actionButton({ 'data-droy-action': 'createPet', disabled: disabled || generationBusy || !catalog || !valid, onClick: submitForm },
-                pending ? droyText("正在保存…") : generationBusy ? droyText("正在制作形象…") : catalog?.available ? editing ? droyText("重新生成形象") : droyText("生成宠物形象预览") : droyText("保存描述")),
-              editing ? actionButton({ disabled: pending, onClick: () => { setEditing(null); setForm({ name: '', description: '', personality: '' }); } }, droyText("取消调整")) : null)),
-          !catalog && !error ? h('p', { className: 'droy-description', role: 'status' }, droyText("正在读取形象方案和生成服务…")) : null,
-          error ? h('div', { className: 'droy-error', role: 'alert' }, droyText(error),
-            h('div', { className: 'droy-actions' }, actionButton({ disabled: pending, onClick: () => reload().then(() => setError('')).catch(failure => setError(failure.message)) }, droyText("重新读取")))) : null,
-          ...(catalog?.pets || []).map(pet => h('div', { className: 'droy-pet-card', key: pet.id, 'data-droy-pet-candidate': pet.id },
-            h('span', { className: 'droy-row-title' }, pet.name),
-            h('p', { className: 'droy-description' }, pet.description),
-            pet.referenceUrl ? h('img', { className: 'droy-pet-reference', src: petAssetUrl(pet.id, 'reference.png') + `&v=${pet.updatedAt || 0}`, alt: droyText("{0}的候选形象", [pet.name]) }) : null,
-            pet.logoUrl ? h(BrandPreviews, { src: pet.logoUrl + `&v=${pet.updatedAt || 0}`, name: pet.name,
-              backgrounds: snapshot.state?.branding?.logoBackgroundsByPet?.[pet.id] || null }) : null,
-            pet.referenceUrl && pet.referenceCurrent === false ? h('p', { className: 'droy-description' }, droyText("这是上次生成的形象，当前描述尚未生成成功。")) : null,
-            pet.persona?.description ? h('p', { className: 'droy-description' }, pet.persona.description) : null,
-            pet.personaGenerated === true && pet.persona?.voice ? h('ul', { className: 'droy-pet-voice', 'aria-label': droyText("宠物互动短句预览") },
-              ...[...(pet.persona.voice.working || []).slice(0, 2), ...(pet.persona.voice.idle || []).slice(0, 1)].map((line, index) =>
-                h('li', { key: index }, line.replaceAll('{name}', pet.name)))) : null,
-            h('p', { className: 'droy-description', role: 'status' }, droyText(pet.stage) || ({ draft: droyText("描述已保存"), ready: droyText("动作已生成，可试玩并使用"), reference_ready: droyText("形象已生成，可继续制作动作") }[pet.status] || droyText("正在准备"))),
-            pet.error ? h('p', { className: 'droy-error', role: 'alert' }, droyText(pet.error)) : null,
-            pet.status === 'ready' && previewId === pet.id ? h(PetAnimationPreview, { pet }) : null,
-            h('div', { className: 'droy-actions' },
-              pet.status === 'ready' ? actionButton({ disabled, 'data-droy-action': 'previewPetCandidate', onClick: () => setPreviewId(previewId === pet.id ? null : pet.id) }, previewId === pet.id ? droyText("收起试玩") : droyText("试玩动作")) : null,
-              pet.status === 'ready' && snapshot.state?.petId !== pet.id ? button(droyText("应用宠物形象"), 'selectPet', { id: pet.id }, snapshot, true, { disabled }) : null,
-              pet.status === 'ready' && snapshot.state?.petId === pet.id ? h('span', { className: 'droy-pet-current' }, droyText("正在使用")) : null,
-              !generating(pet) ? actionButton({ disabled, onClick: () => edit(pet) }, pet.status === 'ready' ? droyText("复制描述新建") : droyText("调整描述")) : null,
-              !generating(pet) && pet.status !== 'ready' && catalog.available ? actionButton({ disabled: disabled || generationBusy, onClick: () => run(pet.referenceUrl && pet.referenceCurrent !== false ? '/generate' : '/retry', { id: pet.id }) },
-                pet.referenceUrl && pet.referenceCurrent !== false ? pet.status === 'error' ? droyText("继续生成缺失动作") : droyText("生成完整动作") : droyText("生成形象")) : null))));
-      }
-
       function Diagnostics() {
         useDroyLocale();
         const snapshot = useState(['runtimeReady'], ['openDiagnostics']);
@@ -1817,7 +1577,7 @@ body [data-droy-brand-preview=dark] .droy-brand-mark{background-color:var(--droy
       }
       function AudioSettings() {
         useDroyLocale();
-        const snapshot = useState(['audioCapture','audioTranscription','toolsPaused','capabilities','groups','runtimeReady'], ['audioCapture','audioTranscription','audioAuthorize','audioPlay','audioExport','audioImport']);
+        const snapshot = useState(['audioCapture','toolsPaused','capabilities','groups','runtimeReady'], ['audioCapture','audioAuthorize','audioPlay','audioExport']);
         const state = snapshot.state;
         const [expanded, setExpanded] = React.useState(false);
         const [source, setSource] = React.useState('microphone');
@@ -1842,11 +1602,8 @@ body [data-droy-brand-preview=dark] .droy-brand-mark{background-color:var(--droy
         const capture = state?.audioCapture || {};
         const active = capture.active;
         const currentCapture = active || (capture.recent || []).find(item => item.captureId === pageCaptureId);
-        const recognizer = state?.audioTranscription || {};
-        const job = recognizer.job;
         const paused = state?.toolsPaused ?? state?.capabilities?.product?.stopped ?? true;
         const enabled = key => state?.groups?.find(group => group.preference === key)?.enabled !== false;
-        const canTranscribe = !paused && enabled('allowAudioTranscription') && recognizer.ready === true;
         const duration = Number(seconds);
         const valid = /^\d+$/.test(seconds) && Number.isSafeInteger(duration) && duration >= 0 && duration <= 86400
           && (source !== 'app' || packageName.trim().length > 0);
@@ -1863,23 +1620,19 @@ body [data-droy-brand-preview=dark] .droy-brand-mark{background-color:var(--droy
             h('div',{className:'droy-actions'},
               item.state === 'awaiting_user' ? button(droyText("完成系统授权"),'audioAuthorize',{captureId:id},snapshot,false) : null,
               isActive ? button(droyText("停止采集"),'audioCapture',{operation:'stop',captureId:id},snapshot,true,{'data-droy-audio-stop':true}) : null,
-              isActive && item.state === 'recording' && (!job || !['queued','running','transcribing','starting','cancelling'].includes(job.state))
-                ? button(droyText("实时转写"),'audioTranscription',{operation:'transcribe',captureId:id},snapshot,true,{disabled:busy(snapshot)||!canTranscribe}) : null,
               item.fileReady ? button(droyText("播放"),'audioPlay',{captureId:id},snapshot,false) : null,
               item.fileReady ? button(droyText("导出录音"),'audioExport',{captureId:id},snapshot,false) : null,
-              item.fileReady ? button(droyText("转成文字"),'audioTranscription',{operation:'transcribe',captureId:id},snapshot,true,
-                {disabled:busy(snapshot)||!canTranscribe}) : null,
               !isActive ? button(droyText("删除录音"),'audioCapture',{operation:'delete',captureId:id},snapshot,true,
                 {'data-droy-audio-delete':true,onClick:()=>{ if (target.confirm(droyText("仅删除录音库中的文件，聊天附件与转写保留。确定删除？"))) submit('audioCapture',{operation:'delete',captureId:id}); }}) : null));
         };
         return h('div',{className:'droy-row droy-audio-settings','data-droy-general':'audio'},
-          h('div',{className:'droy-row-copy'},h('span',{className:'droy-row-title'},droyText("音频采集与转写")),
-            h('span',{className:'droy-description'},droyText("录下麦克风或应用声音，在手机上转成文字。"))),
+          h('div',{className:'droy-row-copy'},h('span',{className:'droy-row-title'},droyText("音频采集")),
+            h('span',{className:'droy-description'},droyText("录下麦克风或应用声音。"))),
           h('details',{open:expanded,onToggle:event=>setExpanded(event.currentTarget.open),'data-droy-audio-details':true},
-            h('summary',null,droyText("录音、转写与识别器")),
+            h('summary',null,droyText("录音")),
             h('div',{className:'droy-audio-body'},
               h(Feedback,{snapshot}),
-              paused ? h('p',{className:'droy-description'},droyText("Android Use 已暂停；恢复后可开始采集和转写。已进行的采集仍可停止。")) : null,
+              paused ? h('p',{className:'droy-description'},droyText("Android Use 已暂停；恢复后可开始采集。已进行的采集仍可停止。")) : null,
               h('label',null,droyText("声音来源"),h('select',{'aria-label':droyText("声音来源"),value:source,onChange:event=>setSource(event.target.value)},
                 h('option',{value:'microphone'},droyText("麦克风")),h('option',{value:'app'},droyText("指定应用")),h('option',{value:'system'},droyText("系统可采集音频")))),
               source === 'app' ? h('label',null,droyText("目标应用包名"),h('input',{'aria-label':droyText("目标应用包名"),value:packageName,
@@ -1896,19 +1649,7 @@ body [data-droy-brand-preview=dark] .droy-brand-mark{background-color:var(--droy
                     if (result?.captureId) setPageCaptureId(result.captureId);
                   }},droyText("开始采集"))),
               currentCapture ? captureCard(currentCapture,!!active) : h('p',{className:'droy-description'},droyText("当前没有正在进行的采集。")),
-              h('h3',{className:'droy-row-title'},droyText("本地语音识别")),
-              h('p',{className:'droy-description'},recognizer.ready ? droyText("识别器已就绪，录音在手机上处理。") : droyText("识别模型随应用安装，首次启动自动初始化，无需下载。")),
-              h('span',{className:'droy-status','data-droy-audio-model-state':true},statusText(recognizer.state || recognizer.status || 'not_prepared')),
-              recognizer.state === 'preparing' ? h('progress',{max:recognizer.totalBytes || 1,value:recognizer.downloadedBytes || 0,'aria-label':droyText("识别模型初始化进度")}) : null,
-              recognizer.error ? h('p',{className:'droy-error'},droyText(recognizer.error)) : null,
-              h('div',{className:'droy-actions'},button(droyText("选择音频转文字"),'audioImport',{},snapshot,false,{disabled:busy(snapshot)||!canTranscribe})),
-              job ? h('div',{className:'droy-audio-card','data-droy-audio-transcript':job.transcriptId},
-                h('strong',null,droyText("转写结果")),h('span',{className:'droy-status'},statusText(job.state || job.status)),
-                job.text ? h('p',{className:'droy-audio-text'},job.text) : h('p',{className:'droy-description'},droyText("尚无已识别文字。")),
-                job.error ? h('p',{className:'droy-error'},droyText(job.error)) : null,
-                ['queued','starting','running','transcribing'].includes(job.state) ? h('div',{className:'droy-actions'},
-                  button(droyText("停止转写"),'audioTranscription',{operation:'stop_transcription',transcriptId:job.transcriptId},snapshot)) : null) : null,
-              h('p',{className:'droy-description','data-droy-audio-privacy-notice':true},droyText("语音对话和唤醒不保留录音；手动采集可选择保存录音文件。")))));
+              h('p',{className:'droy-description','data-droy-audio-privacy-notice':true},droyText("手动采集可选择保存录音文件。")))));
       }
       function PermissionPresetConfirmation({ mode, snapshot, onClose, onConfirm }) {
         const title = { all: droyText("一键开启所有权限"), dialogue: droyText("关闭所有权限"), assistant: droyText("仅开启最小化权限") }[mode];
@@ -2009,17 +1750,16 @@ body [data-droy-brand-preview=dark] .droy-brand-mark{background-color:var(--droy
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'droy-assistant-name', order: 80 }, AssistantName));
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'droy-branding', order: 80.5 }, BrandingSettings));
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'droy-browser-dns', order: 81 }, EncryptedDns));
-      ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'droy-pet', order: 82 }, PetSettings));
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'droy-automation-screen-display', order: 83 }, AutomationScreenDisplay));
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'droy-return-on-completion', order: 84 }, ReturnOnCompletion));
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'droy-background-runtime', order: 85 }, BackgroundRuntime));
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'droy-notifications', order: 86 }, NotificationSettings));
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'droy-proactive-notifications', order: 87 }, ProactiveNotificationSettings));
-      ctx.slots.inject('droy.voice.audio', () => ctx.slots.register({ name: 'droy.voice.audio', id: 'droy-audio' }, AudioSettings));
+      ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'droy-audio', order: 88 }, AudioSettings));
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'droy-diagnostics', order: 100 }, Diagnostics));
       ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'droy-permissions', order: 15, label: () => droyText("权限设置") }, Permissions));
       const setup = installSetupClient({ ctx, React, h, Input, target, doc, bridge, controller, useState,
-        actionButton, Permissions, BrandMark, PetStudio });
+        actionButton, Permissions, BrandMark });
 
       let syncedTheme = '';
       const syncTheme = () => new Promise((resolve, reject) => {
@@ -2061,7 +1801,7 @@ body [data-droy-brand-preview=dark] .droy-brand-mark{background-color:var(--droy
       const oldMobile = target.DroyMobile;
       const browserNavigation = createBrowserNavigation(ctx, bridge, error => controller.report(error), target);
       const companionUi = createCompanionUi({React,ctx,target,nativeBridge:bridge,
-        ...createCompanionInputAdapters({ctx,target,bridge,loadSpeech:()=>require('@deepseek-ai/dsh-experimental-client-ui-voice-input').createDroyVoiceInput(ctx)})});
+        ...createCompanionInputAdapters({ctx,target,bridge})});
       ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:'droy-companions'},companionUi.Panel));
       ctx.slots.inject('settings.general.item',()=>ctx.slots.register({name:'settings.general.item',id:'droy-default-mode',order:1},companionUi.DefaultModeSetting));
       function WorkModeSwitch() {

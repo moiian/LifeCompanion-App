@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 export const GEMINI_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 export const DEFAULT_CONFIG = {
-  entries: { standard: true, realtimeVoice: false, realtimeVideo: false },
+  entries: { standard: false, realtimeVoice: false, realtimeVideo: false },
   interruptible: false,
   realtime: { provider: 'minicpm', url: '', model: '', voice: '' },
   tts: { provider: 'system', voiceId: '', rate: 1, url: '', model: 'tts-1' },
@@ -31,7 +31,7 @@ export function endpoint(value, protocols = ['http:', 'https:', 'ws:', 'wss:']) 
 }
 
 export function defaultVoiceId(provider) {
-  return provider === 'melo' ? 'zh' : provider === 'qwen3' ? 'Serena' : '';
+  return '';
 }
 
 function text(value, limit, label) {
@@ -60,16 +60,15 @@ export function mergeConfig(current, patch) {
   if (patch.entries) for (const name of ['standard', 'realtimeVoice', 'realtimeVideo'])
     if (Object.hasOwn(patch.entries, name)) next.entries[name] = bool(patch.entries[name]);
   // The entry preference is retired; microphone and product authorization still gate capture.
-  next.entries.standard = true;
+  next.entries.standard = false;
   if (Object.hasOwn(patch, 'interruptible')) next.interruptible = bool(patch.interruptible);
   for (const section of ['realtime', 'tts']) {
     const incoming = patch[section];
     if (!incoming) continue;
     if (Object.hasOwn(incoming, 'provider')) next[section].provider = source(incoming.provider,
-      section === 'realtime' ? ['minicpm', 'comni', 'gemini', 'qwen'] : ['system', 'melo', 'qwen3', 'openai'], '语音服务');
+      section === 'realtime' ? ['minicpm', 'comni', 'gemini', 'qwen'] : ['system', 'openai'], '语音服务');
     if (section === 'tts' && next.tts.provider !== current.tts.provider) {
       if (!Object.hasOwn(incoming, 'voiceId')) next.tts.voiceId = defaultVoiceId(next.tts.provider);
-      if (next.tts.provider === 'qwen3' && !Object.hasOwn(incoming, 'rate')) next.tts.rate = 1;
     }
     for (const name of ['url', 'model', 'voice', 'voiceId']) {
       if (!Object.hasOwn(next[section], name) || !Object.hasOwn(incoming, name)) continue;
@@ -77,8 +76,6 @@ export function mergeConfig(current, patch) {
       if (name === 'url' && next[section][name]) endpoint(next[section][name]);
     }
     if (section === 'tts' && Object.hasOwn(incoming, 'rate')) next.tts.rate = rate(incoming.rate);
-    if (section === 'tts' && next.tts.provider === 'qwen3' && next.tts.rate !== 1)
-      throw new VoiceError('INVALID_CONFIG', 'Qwen3-TTS 当前仅支持标准语速');
   }
   if (patch.realtime?.provider === 'gemini' && !Object.hasOwn(patch.realtime, 'url')) next.realtime.url = GEMINI_ENDPOINT;
   if (patch.realtime?.provider === 'gemini' && !Object.hasOwn(patch.realtime, 'model')) next.realtime.model = 'gemini-3.8-live';
@@ -90,8 +87,7 @@ export function mergeConfig(current, patch) {
     for (const name of ['chinese', 'english'])
       if (Object.hasOwn(patch.wake, name)) next.wake[name] = text(patch.wake[name], 80, '唤醒词');
     if (Object.hasOwn(patch.wake, 'target')) next.wake.target = source(patch.wake.target, ['standard', 'realtime'], '唤醒目标');
-    if (next.wake.enabled && !next.wake.useCompanionName && !next.wake.chinese && !next.wake.english)
-      throw new VoiceError('INVALID_CONFIG', '请至少填写一个唤醒词');
+    next.wake.enabled = false;
   }
   return next;
 }
@@ -100,9 +96,8 @@ export function voiceProfile(input) {
   if (!input || typeof input !== 'object') throw new VoiceError('INVALID_VOICE', '音色配置无效');
   const name = text(input.name, 80, '音色名称'), voiceId = text(input.voiceId, 256, '音色 ID');
   if (!name || !voiceId) throw new VoiceError('INVALID_VOICE', '请填写音色名称和 ID');
-  const provider = source(input.provider, ['system', 'melo', 'qwen3', 'openai'], '朗读服务');
+  const provider = source(input.provider, ['system', 'openai'], '朗读服务');
   const speed = input.rate === undefined ? 1 : rate(input.rate);
-  if (provider === 'qwen3' && speed !== 1) throw new VoiceError('INVALID_VOICE', 'Qwen3-TTS 当前仅支持标准语速');
   return { id: randomUUID(), name, provider, voiceId, rate: speed };
 }
 
@@ -137,10 +132,11 @@ export function createConfigStore({ home, credentials, env = process.env } = {})
     return loading ??= (async () => {
       try {
         const saved = JSON.parse(await readFile(file, 'utf8'));
-        // Kokoro was a development candidate and is no longer shipped.
-        if (saved.tts?.provider === 'kokoro') saved.tts = { ...saved.tts, provider: 'system', voiceId: '' };
+        const retired = new Set(['kokoro', 'melo', 'qwen3']);
+        if (retired.has(saved.tts?.provider)) saved.tts = { ...saved.tts, provider: 'system', voiceId: '', confirmationRequired: true };
         current = mergeConfig(DEFAULT_CONFIG, saved);
-        current.voices = Array.isArray(saved.voices) ? saved.voices.filter(value => value?.provider !== 'kokoro').map(value => ({ ...voiceProfile(value), id: text(value.id, 80, '音色记录') })) : [];
+        current.tts.confirmationRequired = saved.tts?.confirmationRequired === true;
+        current.voices = Array.isArray(saved.voices) ? saved.voices.filter(value => !retired.has(value?.provider)).map(value => ({ ...voiceProfile(value), id: text(value.id, 80, '音色记录') })) : [];
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
         current = structuredClone(DEFAULT_CONFIG);
@@ -201,6 +197,7 @@ export function createConfigStore({ home, credentials, env = process.env } = {})
     }); },
     save(patch) { return serialize(async () => {
       const next = mergeConfig(await load(), patch);
+      if (patch.tts?.provider) next.tts.confirmationRequired = false;
       for (const section of ['realtime', 'tts']) {
         const incoming = patch[section];
         if (!incoming) continue;

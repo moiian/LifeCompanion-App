@@ -118,17 +118,12 @@ export function mobileProfilePatches(upstream) {
     { id: 'droy-privacy', name: '@droyagent/privacy' },
     { id: 'droy-execution', name: '@droyagent/execution' },
     { id: 'droy-memory', name: '@droyagent/memory' },
-    { id: 'speech-to-text', name: '@deepseek-ai/dsh-experimental-speech-to-text', config: {
-      defaultProvider: 'droy-sensevoice-local',
-    } },
-    { id: 'api-speech-to-text', name: '@deepseek-ai/dsh-experimental-api-speech-to-text' },
-    { id: 'ui-voice-input', name: '@deepseek-ai/dsh-experimental-client-ui-voice-input' },
     { id: 'droy-initialize', name: '@droyagent/mobile/initialize' },
     { id: 'droy-skills', name: '@deepseek-ai/dsh-skill-filesystem', config: {
       providerName: 'droy-android',
       includeDefaultRoots: false,
       customSkillDirs: [{ __jsExpr: "process.env.DSH_HOME + '/../droy-skills'" }],
-      bundledSkillDir: { __jsExpr: "process.env.DROY_RUNTIME_DIR + '/mobile/skills'" },
+      bundledSkillDir: { __jsExpr: "process.env.DROY_RUNTIME_DIR + '/node_modules/@droyagent/mobile/skills'" },
     } },
     { id: 'droy-lifecycle', name: '@droyagent/mobile/lifecycle' },
     { id: 'droy-attachments', name: '@droyagent/mobile/attachments',

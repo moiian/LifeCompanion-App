@@ -76,7 +76,8 @@ final class VoiceMedia {
                 yield setMuted(args.getBoolean("muted"));
             }
             case "voices" -> output.voices();
-            case "tts.models", "tts.download", "tts.cancel_download" -> output.modelRequest(args);
+            case "tts.models" -> new JSONObject().put("models", new org.json.JSONArray());
+            case "tts.download", "tts.cancel_download" -> throw new UnsupportedOperationException("Local speech models are unavailable");
             case "speak" -> { checkOutputAllowed(); yield output.speak(args); }
             case "stop_speaking" -> { output.stop(); yield status(); }
             case "clear_playback" -> {
@@ -198,11 +199,11 @@ final class VoiceMedia {
     }
 
     private JSONObject poll(JSONObject args) throws Exception {
-        if (!active()) return status().put("segments", new JSONArray()).put("audio", "")
+        if (!active()) return status().put("segments", new org.json.JSONArray()).put("audio", "")
             .put("cursor", 0).put("nextCursor", 0).put("transcriptCursor", 0).put("nextTranscriptCursor", 0);
         checkOutputAllowed();
         resumeCaptureIfReady();
-        if (muted || resumePending) return status().put("segments", new JSONArray()).put("audio", "")
+        if (muted || resumePending) return status().put("segments", new org.json.JSONArray()).put("audio", "")
             .put("cursor", 0).put("nextCursor", 0).put("transcriptCursor", 0).put("nextTranscriptCursor", 0)
             .put("level", 0).put("speechActive", false).put("finished", false);
         ensureTranscription();
@@ -223,7 +224,7 @@ final class VoiceMedia {
             .put("rms", rms).put("level", Math.min(1, rms * 8)).put("speechActive", false).put("lastSpeechMs", lastSpeechMs);
         int transcriptCursor = newCapture || (args.has("transcriptId") && !currentTranscriptId.equals(args.optString("transcriptId")))
             ? 0 : args.optInt("transcriptCursor", 0);
-        result.put("segments", new JSONArray()).put("transcriptCursor", transcriptCursor).put("nextTranscriptCursor", transcriptCursor);
+        result.put("segments", new org.json.JSONArray()).put("transcriptCursor", transcriptCursor).put("nextTranscriptCursor", transcriptCursor);
         if (!currentTranscriptId.isEmpty()) {
             JSONObject text = transcription.request(new JSONObject().put("operation", "transcript")
                 .put("transcriptId", currentTranscriptId).put("cursor", transcriptCursor), OWNER);

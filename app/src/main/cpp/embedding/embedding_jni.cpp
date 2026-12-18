@@ -1,4 +1,6 @@
 #include <jni.h>
+#include "asset_region.h"
+#include "legacy_assets.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -40,6 +42,8 @@ std::string utf8(JNIEnv* env, jbyteArray bytes) {
     return result;
 }
 struct Engine {
+    // Declared before the tokenizer; destroyed after tokenizer and ORT session.
+    droy::MappedAsset model, pieces;
     OrtEnv* environment = nullptr;
     OrtSession* session = nullptr;
     OrtMemoryInfo* memory = nullptr;
@@ -130,11 +134,25 @@ struct Engine {
 }
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_io_droyagent_app_embedding_NativeEmbeddingEngine_nativeLoad(JNIEnv* env, jclass, jbyteArray directory) {
+Java_io_droyagent_app_embedding_NativeEmbeddingEngine_nativeLoad(JNIEnv* env, jclass cls,
+    jint modelFd, jlong modelOffset, jlong modelSize, jint spFd, jlong spOffset, jlong spSize) {
     try {
-        std::string path = utf8(env, directory);
         auto engine = std::make_unique<Engine>();
-        if (!engine->tokenizer.Load(path + "/sentencepiece.bpe.model").ok()) throw std::runtime_error("EMBEDDING_TOKENIZER_FAILED");
+        engine->model.open(modelFd, modelOffset, modelSize, 118346824);
+        engine->pieces.open(spFd, spOffset, spSize, 5069051);
+        auto verify = env->GetStaticMethodID(cls, "verify", "(Ljava/nio/ByteBuffer;Z)V");
+        if (!verify) return 0;
+        auto validate = [&](const char* data, jlong size, jboolean model) {
+            jobject buffer = env->NewDirectByteBuffer(const_cast<char*>(data), size);
+            if (!buffer) throw std::runtime_error("EMBEDDING_ASSET_MAPPING");
+            env->CallStaticVoidMethod(cls, verify, buffer, model);
+            env->DeleteLocalRef(buffer);
+            if (env->ExceptionCheck()) throw std::runtime_error("EMBEDDING_MODEL_CHECKSUM");
+        };
+        validate(engine->model.data(), modelSize, JNI_TRUE);
+        validate(engine->pieces.data(), spSize, JNI_FALSE);
+        if (!engine->tokenizer.LoadFromSerializedProto({engine->pieces.data(), static_cast<size_t>(spSize)}).ok())
+            throw std::runtime_error("EMBEDDING_TOKENIZER_FAILED");
         check(api()->CreateEnv(ORT_LOGGING_LEVEL_FATAL, "DroyEmbedding", &engine->environment));
         OrtSessionOptions* raw = nullptr;
         check(api()->CreateSessionOptions(&raw));
@@ -143,7 +161,7 @@ Java_io_droyagent_app_embedding_NativeEmbeddingEngine_nativeLoad(JNIEnv* env, jc
         check(api()->SetIntraOpNumThreads(options.get(), 2));
         check(api()->SetInterOpNumThreads(options.get(), 1));
         check(api()->SetSessionGraphOptimizationLevel(options.get(), ORT_ENABLE_ALL));
-        check(api()->CreateSession(engine->environment, (path + "/model.onnx").c_str(), options.get(), &engine->session));
+        check(api()->CreateSessionFromArray(engine->environment, engine->model.data(), static_cast<size_t>(modelSize), options.get(), &engine->session));
         check(api()->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &engine->memory));
         return reinterpret_cast<jlong>(engine.release());
     } catch (const std::exception& error) { fail(env, error.what()); }
@@ -183,4 +201,19 @@ Java_io_droyagent_app_embedding_NativeEmbeddingEngine_nativeTokens(JNIEnv* env, 
 extern "C" JNIEXPORT void JNICALL
 Java_io_droyagent_app_embedding_NativeEmbeddingEngine_nativeClose(JNIEnv*, jclass, jlong handle) {
     delete reinterpret_cast<Engine*>(handle);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_io_droyagent_app_embedding_NativeEmbeddingEngine_nativeReclaim(JNIEnv* env, jclass cls, jbyteArray root) {
+    try {
+        const std::string base = utf8(env, root);
+        if (base.empty() || base.front() != '/' || base.find('\0') != std::string::npos) return;
+        auto verify = env->GetStaticMethodID(cls, "verifyLegacy", "(IZ)Z");
+        if (!verify) return;
+        droy::reclaimLegacy(base.c_str(), 118346824, 5069051, [&](int fd, bool model) {
+            bool valid = env->CallStaticBooleanMethod(cls, verify, fd, model ? JNI_TRUE : JNI_FALSE);
+            if (env->ExceptionCheck()) throw std::runtime_error("EMBEDDING_LEGACY_VERIFY");
+            return valid;
+        });
+    } catch (const std::exception&) { /* Optional reclaim is not a readiness prerequisite. */ }
 }

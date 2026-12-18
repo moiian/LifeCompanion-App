@@ -57,7 +57,6 @@
     "@deepseek-ai/dsh-api-workspace-files": "0.2.1-rc.5",
     "@deepseek-ai/dsh-api-terminal-controller": "0.2.1-rc.5",
     "@deepseek-ai/dsh-experimental-api-speech-to-text": "0.2.1-rc.5",
-    "@deepseek-ai/dsh-office-to-pdf": "0.2.1-rc.5",
     "@deepseek-ai/dsh-agent-preset-registry": "0.2.1-rc.5",
     "@deepseek-ai/dsh-permission-presets": "0.2.1-rc.5",
     "@deepseek-ai/dsh-commands": "0.2.1-rc.5",

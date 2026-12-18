@@ -3,7 +3,7 @@ package io.droyagent.app.nativeui.voice
 import io.droyagent.app.nativeui.data.NativeRuntimeState
 
 enum class NativeVoicePage { HOME, READOUT, WAKE }
-data class NativeVoiceTtsDraft(val provider: String, val voiceId: String, val rate: Double, val url: String, val model: String)
+data class NativeVoiceTtsDraft(val provider: String, val voiceId: String, val rate: Double, val url: String, val model: String, val confirmationRequired: Boolean = false)
 data class NativeVoiceWakeDraft(val enabled: Boolean, val timing: String, val useCompanionName: Boolean, val chinese: String, val english: String)
 data class NativeVoiceProgress(val available: Boolean = false, val state: String = "unknown", val ready: Boolean = false,
     val downloadedBytes: Long = 0, val totalBytes: Long = 0, val failed: Boolean = false)
@@ -36,7 +36,7 @@ data class NativeVoiceState(
     val ttsReady: Boolean get() = ttsDraft?.let { draft -> when (draft.provider) {
         "system" -> snapshot?.systemReady == true
         "openai" -> true
-        else -> snapshot?.resources?.firstOrNull { it.provider == draft.provider }?.progress?.ready == true
+        else -> false
     } } == true
 }
 

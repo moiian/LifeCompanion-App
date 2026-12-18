@@ -760,7 +760,9 @@ test('audio settings keep active work stoppable without listing recording histor
     recent:[{captureId:'saved',state:'completed',source:'playback',scope:'app',packageName:'com.example.player',fileReady:true,durationMs:4000}]},
     audioTranscription:{ready:true,state:'ready',job:{transcriptId:'job',state:'queued',text:''}}};
   const fixture=applyFixture(saved); await flush();
-  const component=fixture.registrations.find(item=>item.options.id === 'droy-audio').component;
+  const recording = fixture.registrations.find(item=>item.options.id === 'droy-audio');
+  assert.equal(recording.options.name, 'settings.general.item');
+  const component=recording.component;
   const tree=nodes(component());
   const start=tree.find(node=>node.props['data-droy-action'] === 'audioCapture' && node.children[0] === '开始采集');
   const stop=tree.find(node=>node.props['data-droy-audio-stop']);
@@ -768,7 +770,7 @@ test('audio settings keep active work stoppable without listing recording histor
   assert.equal(tree.some(node=>node.props['data-droy-audio-capture'] === 'saved'),false);
   assert.equal(tree.some(node=>['audioPlay','audioExport'].includes(node.props['data-droy-action'])),false);
   assert.equal(tree.some(node=>node.children[0] === '最近录音'),false);
-  assert.ok(tree.find(node=>node.children[0] === '停止转写'),'Queued jobs must still be cancellable');
+  assert.equal(tree.some(node=>node.children[0] === '停止转写'),false);
   await stop.props.onClick(); await flush();
   assert.deepEqual(fixture.requests.find(request=>request.action === 'audioCapture').args,{operation:'stop',captureId:'live'});
   fixture.dispose();
@@ -790,10 +792,7 @@ test('audio recording and transcription controls send separate capture and job r
   await fixture.window.DroyMobile.refresh();
   tree=nodes(component());
   assert.equal(tree.some(node=>node.props['data-droy-audio-capture'] === 'saved'),false);
-  const transcribe=tree.find(node=>node.children[0] === '实时转写');
-  assert.equal(transcribe.props.disabled,false);
-  await transcribe.props.onClick(); await flush();
-  assert.deepEqual(fixture.requests.find(request=>request.action === 'audioTranscription').args,{operation:'transcribe',captureId:'live'});
+  assert.equal(tree.some(node=>node.children[0] === '实时转写'),false);
   fixture.dispose();
 });
 
@@ -831,7 +830,7 @@ test('manual capture keeps only this page’s completed receipt available for pl
   const card=tree.find(node=>node.props['data-droy-audio-current-result']);
   assert.equal(card.props['data-droy-audio-capture'],'page-1');
   assert.equal(tree.some(node=>node.props['data-droy-audio-capture'] === 'old'),false);
-  for (const [label,action] of [['播放','audioPlay'],['导出录音','audioExport'],['转成文字','audioTranscription']]) {
+  for (const [label,action] of [['播放','audioPlay'],['导出录音','audioExport']]) {
     await tree.find(node=>node.children[0] === label).props.onClick(); await flush();
     assert.equal(fixture.requests.filter(request=>request.action === action).at(-1).args.captureId,'page-1');
   }
@@ -855,14 +854,8 @@ test('shared audio panel observes automatic offline initialization without downl
     saved.audioTranscription={ready:status === 'ready',state:status,totalBytes:100,downloadedBytes:50};
     await fixture.window.DroyMobile.refresh();
     const tree=nodes(component());
+    assert.equal(tree.some(node=>node.props['data-droy-action'] === 'audioImport' || node.type === 'progress'),false);
     assert.equal(tree.some(node=>node.children[0] === '下载并准备模型' || node.children[0] === '取消准备'),false);
-    assert.equal(tree.find(node=>node.props['data-droy-action'] === 'audioImport').props.disabled,status !== 'ready');
-    assert.equal(tree.find(node=>node.children[0] === '开始采集').props.disabled,false);
-    if (status === 'preparing') {
-      const progress=tree.find(node=>node.type === 'progress');
-      assert.equal(progress.props['aria-label'],'识别模型初始化进度');
-      assert.equal(progress.props.value,50);
-    }
   }
   assert.equal(fixture.requests.some(request=>request.action === 'audioTranscription'),false);
   fixture.dispose();
@@ -1025,7 +1018,7 @@ test('screen display defaults on independently of the pet and preserves its expl
   } });
   await flush();
   const registration = fixture.registrations.find(item => item.options.id === 'droy-automation-screen-display');
-  assert.ok(registration.options.order > fixture.registrations.find(item => item.options.id === 'droy-pet').options.order);
+  assert.ok(!fixture.registrations.some(item => item.options.id === 'droy-pet'));
   assert.ok(registration.options.order < fixture.registrations.find(item => item.options.id === 'droy-return-on-completion').options.order);
   const render = () => nodes(registration.component());
   const toggle = () => render().find(node => node.type === 'dsh-switch');
@@ -1164,92 +1157,8 @@ test('a refused completion-return preference keeps the saved choice and exposes 
   fixture.dispose();
 });
 
-test('pet display modes are independent, preserve grants, and allow in-app preview without an overlay grant', async () => {
-  const nativeState = { ...state(), petExternalDisplay: 'always', petInternalDisplay: 'off', petName: 'Droy', petPermissionGranted: false };
-  const fixture = applyFixture(nativeState, { onNativeRequest(request, saved) {
-    if (request.action === 'setPreference') saved[request.args.key] = request.args.value;
-  } });
-  await flush();
-  const component = fixture.registrations.find(item => item.options.id === 'droy-pet').component;
-  const render = () => nodes(component());
-  const mode = (key, value) => render().find(node => node.props['data-droy-pet-mode'] === key && node.props['data-value'] === value);
-  assert.equal(render().some(node => node.type === 'dsh-switch'), false);
-  assert.equal(mode('petExternalDisplay', 'always').props['aria-pressed'], true);
-  assert.equal(mode('petInternalDisplay', 'off').props['aria-pressed'], true);
-  assert.equal(render().find(node => node.props['data-droy-action'] === 'previewPet').props.disabled, false);
-  render().find(node => node.props['data-droy-action'] === 'previewPet').props.onClick();
-  await flush();
-  assert.ok(fixture.requests.some(request => request.action === 'previewPet'));
-  assert.equal(fixture.requests.some(request => request.action === 'requestPermission'), false);
-  mode('petExternalDisplay', 'adaptive').props.onClick();
-  await flush();
-  assert.equal(mode('petExternalDisplay', 'adaptive').props['aria-pressed'], true);
-  assert.equal(nativeState.petInternalDisplay, 'off');
-  mode('petInternalDisplay', 'always').props.onClick();
-  await flush();
-  assert.equal(nativeState.petExternalDisplay, 'adaptive');
-  assert.equal(nativeState.petInternalDisplay, 'always');
-  render().find(node => node.props['data-droy-permission'] === 'petOverlay').props.onClick();
-  await flush();
-  assert.deepEqual(fixture.requests.find(request => request.action === 'requestPermission').args, { name: 'petOverlay' });
-  nativeState.petPermissionGranted = true;
-  await fixture.window.DroyMobile.refresh();
-  assert.equal(render().some(node => node.props['data-droy-permission'] === 'petOverlay'), false);
-  assert.equal(fixture.requests.some(request => request.action === 'pauseOperations'), false);
-  fixture.dispose();
-});
 
-test('pet name stays editable while the appearance is off and saves independently of the page title', async () => {
-  const nativeState = { ...state(), petEnabled: false, petName: 'Droy', petPermissionGranted: true };
-  let draft;
-  const fixture = applyFixture(nativeState, {
-    reactUseState: initial => [draft ?? initial, value => { draft = value; }],
-    onNativeRequest(request, saved) { if (request.action === 'setPreference') saved[request.args.key] = request.args.value; }
-  });
-  await flush();
-  const component = fixture.registrations.find(item => item.options.id === 'droy-pet').component;
-  const render = () => nodes(component());
-  let tree = render();
-  const input = tree.find(node => node.props.id === 'droy-pet-name');
-  assert.equal(input.props.disabled, false);
-  assert.equal(input.props.maxLength, 40);
-  assert.equal(tree.find(node => node.props['data-droy-action'] === 'previewPet').props.disabled, false);
-  for (const invalid of ['   ', '猫'.repeat(41)]) {
-    input.props.onChange({ target: { value: invalid } });
-    assert.equal(render().find(node => node.props['data-droy-action'] === 'savePetName').props.disabled, true);
-  }
-  input.props.onChange({ target: { value: '  墨墨  ' } });
-  tree = render();
-  const save = tree.find(node => node.props['data-droy-action'] === 'savePetName');
-  assert.equal(save.props.disabled, false);
-  let editingEnded = false;
-  save.props.onClick({ currentTarget: { focus() { editingEnded = true; } } });
-  assert.equal(editingEnded, true);
-  await flush();
-  assert.deepEqual(fixture.requests.find(request => request.action === 'setPreference').args, { key: 'petName', value: '墨墨' });
-  assert.equal(nativeState.petName, '墨墨');
-  assert.equal(nativeState.assistantName, 'Droy');
-  assert.equal(nativeState.petEnabled, false);
-  fixture.dispose();
-});
 
-test('a refused pet display setting keeps the confirmed mode and shows the native error', async () => {
-  const nativeState = { ...state(), petExternalDisplay: 'always', petInternalDisplay: 'off', petName: 'Droy', petPermissionGranted: true };
-  const fixture = applyFixture(nativeState, { onNativeRequest(request) {
-    if (request.action === 'setPreference') throw new Error('伙伴设置未保存，请重试');
-  } });
-  await flush();
-  const component = fixture.registrations.find(item => item.options.id === 'droy-pet').component;
-  nodes(component()).find(node => node.props['data-droy-pet-mode'] === 'petExternalDisplay' && node.props['data-value'] === 'off').props.onClick();
-  await flush();
-  const tree = nodes(component());
-  assert.equal(tree.find(node => node.props['data-droy-pet-mode'] === 'petExternalDisplay' && node.props['data-value'] === 'always').props['aria-pressed'], true);
-  assert.equal(nativeState.petInternalDisplay, 'off');
-  const feedback = tree.find(node => typeof node.type === 'function' && node.props.snapshot);
-  assert.equal(feedback.props.snapshot.pending, null);
-  assert.match(feedback.props.snapshot.error, /伙伴设置未保存/);
-  fixture.dispose();
-});
 
 test('pet context follows public session and panel state, coalesces changes, and never refreshes settings', async () => {
   const client = load();
@@ -1589,107 +1498,7 @@ function hookFixture() {
   dispose() { for (const owner of components.values()) for (const slot of owner.slots) slot?.cleanup?.(); } };
 }
 
-test('pet creation saves editable personality drafts without a configured provider and uses ready pets only on explicit selection', async () => {
-  const hooks = hookFixture(); const calls = [];
-  const catalog = { available: false, configurationMessage: '请在模型设置配置图片服务', provider: 'OpenAI', pets: [] };
-  const nativeState = { ...state(), petId: 'default', petName: 'Droy', petExternalDisplay: 'off', petInternalDisplay: 'off' };
-  const fixture = applyFixture(nativeState, { reactHooks: hooks.hooks,
-    windowExtra: { AbortController, fetch: async (url, options) => {
-      calls.push({ url, body: options.body ? JSON.parse(options.body) : null });
-      if (url.endsWith('/create')) catalog.pets.push({ id: 'draft-1', ...JSON.parse(options.body), status: 'draft', stage: '描述已保存' });
-      return { ok: true, json: async () => url.endsWith('/create') ? { pet: catalog.pets[0] } : structuredClone(catalog) };
-    } }, onNativeRequest(request, saved) { if (request.action === 'selectPet') saved.petId = request.args.id; } });
-  await flush();
-  const settings = hooks.render(fixture.registrations.find(item => item.options.id === 'droy-pet').component);
-  const studio = nodes(settings).find(node => node.type?.name === 'PetStudio');
-  nodes(hooks.render(studio.type, studio.props)).find(node => node.props['data-droy-action'] === 'openPetStudio').props.onClick();
-  const body = nodes(hooks.render(studio.type, studio.props)).find(node => node.type?.name === 'PetStudioBody');
-  const render = () => nodes(hooks.render(body.type, body.props));
-  render(); await flush();
-  let tree = render();
-  assert.equal(tree.find(node => node.props['data-droy-action'] === 'createPet').props.disabled, true);
-  for (const [id, value] of [['droy-pet-create-name', '小灰'], ['droy-pet-description', '戴眼镜的灰狐狸'], ['droy-pet-personality', '安静认真，话少']])
-    tree.find(node => node.props.id === id).props.onChange({ target: { value } });
-  tree = render();
-  const create = tree.find(node => node.props['data-droy-action'] === 'createPet');
-  assert.equal(create.children[0], '保存描述'); assert.equal(create.props.disabled, false);
-  await create.props.onClick(); await flush(); tree = render();
-  assert.deepEqual(calls.find(call => call.url.endsWith('/create')).body, { name: '小灰', description: '戴眼镜的灰狐狸', personality: '安静认真，话少' });
-  assert.equal(fixture.requests.some(request => request.action === 'selectPet'), false, 'Creating a draft must not replace the selected pet');
-  assert.equal(tree.some(node => node.props['data-droy-action'] === 'selectPet'), false, 'A draft must never expose Use');
-  catalog.available = true; catalog.pets[0].status = 'generating_persona'; catalog.pets[0].stage = '正在设计角色性格';
-  catalog.pets[0].personaGenerated = false;
-  catalog.pets[0].persona = { voice: { working: ['{name}的旧模板'], idle: ['尚未生成'] } };
-  hooks.reset(body.type); render(); await flush(); tree = render();
-  assert.equal(tree.find(node => node.props['data-droy-action'] === 'createPet').props.disabled, true);
-  assert.equal(tree.some(node => node.props['aria-label'] === '说话风格预览'), false, 'Local presets must not masquerade as generated personality');
-  assert.ok(tree.some(node => node.props.role === 'status' && node.children.includes('正在设计角色性格')));
-  catalog.pets[0].status = 'ready'; catalog.pets[0].manifestUrl = '/droy/pets/asset?id=draft-1&file=pet.json';
-  catalog.pets[0].personaGenerated = true;
-  catalog.pets[0].persona.voice = { working: ['{name}再核实一下'], idle: ['安静陪着你'] };
-  // Remount reflects the persisted candidate without issuing another generation.
-  hooks.reset(body.type);
-  render(); await flush(); tree = render();
-  assert.ok(tree.some(node => node.props['aria-label'] === '宠物互动短句预览'));
-  assert.ok(tree.some(node => node.type === 'li' && node.children.includes('小灰再核实一下')));
-  const use = tree.find(node => node.props['data-droy-action'] === 'selectPet');
-  assert.equal(use.children[0], '应用宠物形象');
-  assert.equal(fixture.requests.some(request => request.action === 'selectPet'), false);
-  await use.props.onClick(); await flush();
-  assert.equal(nativeState.petId, 'draft-1');
-  assert.equal(nativeState.petName, 'Droy', 'Applying an appearance must preserve the pet name');
-  assert.equal(calls.filter(call => call.url.endsWith('/create')).length, 1);
-  hooks.dispose(); fixture.dispose();
-});
 
-test('three built-in pets remain selectable without image generation and preview does not select them', async () => {
-  const hooks = hookFixture(), calls = [];
-  const ids = ['default', '8dd37d0d-b6ed-47c2-9952-8f3be20fa6d0', 'cb5c4126-8c3b-41a5-a1bd-3d3b95cdeee2'];
-  const names = [['黑猫', 'Black cat'], ['土拨鼠', 'Marmot'], ['羊驼', 'Alpaca']];
-  const catalog = { available: false, imageAvailable: false, pets: [], builtIns: ids.map((id, index) => ({
-    id, name: names[index][0], nameLocales: { zh: names[index][0], en: names[index][1] },
-    description: '像素伙伴', descriptionLocales: { zh: '像素伙伴', en: 'Pixel companion' },
-    referenceUrl: `/droy/pets/asset?id=${id}&file=reference.png`, manifestUrl: `/droy/pets/asset?id=${id}&file=pet.json`
-  })) };
-  const nativeState = { ...state(), petId: 'retained-custom', petName: 'Droy', petExternalDisplay: 'off', petInternalDisplay: 'off' };
-  let failSelect = false;
-  const fixture = applyFixture(nativeState, { reactHooks: hooks.hooks,
-    windowExtra: { AbortController, fetch: async (url, options) => {
-      calls.push({ url, method: options.method }); return { ok: true, json: async () => structuredClone(catalog) };
-    } }, onNativeRequest(request, saved) {
-      if (request.action === 'selectPet') {
-        if (failSelect) throw new Error('Selection not saved');
-        saved.petId = request.args.id;
-      }
-    } });
-  await flush();
-  const settings = hooks.render(fixture.registrations.find(item => item.options.id === 'droy-pet').component);
-  const studio = nodes(settings).find(node => node.type?.name === 'PetStudio');
-  nodes(hooks.render(studio.type, studio.props)).find(node => node.props['data-droy-action'] === 'openPetStudio').props.onClick();
-  const body = nodes(hooks.render(studio.type, studio.props)).find(node => node.type?.name === 'PetStudioBody');
-  const render = () => nodes(hooks.render(body.type, body.props));
-  render(); await flush(); let tree = render();
-  const cards = tree.filter(node => node.props['data-droy-pet-builtin']);
-  assert.deepEqual(cards.map(card => card.props['data-droy-pet-builtin']), ids);
-  assert.deepEqual(cards.map(card => nodes(card).find(node => node.props.className === 'droy-row-title').children[0]), names.map(pair => pair[0]));
-  assert.equal(nativeState.petId, 'retained-custom', 'Reading built-ins must preserve an existing custom selection');
-  const marmot = cards[1];
-  nodes(marmot).find(node => node.props['data-droy-action'] === 'previewPetBuiltin').props.onClick();
-  tree = render();
-  assert.equal(tree.find(node => node.type?.name === 'PetAnimationPreview').props.pet.id, ids[1]);
-  assert.equal(fixture.requests.some(request => request.action === 'selectPet'), false);
-  assert.ok(calls.filter(call => call.url.startsWith('/droy/pets')).every(call => (call.method || 'GET') === 'GET'),
-    'Preview/list must not start paid generation');
-  let use = nodes(tree.find(node => node.props['data-droy-pet-builtin'] === ids[1])).find(node => node.props['data-droy-action'] === 'selectPet');
-  await use.props.onClick(); await flush(); tree = render();
-  assert.equal(nativeState.petId, ids[1]);
-  assert.equal(nativeState.petName, 'Droy');
-  failSelect = true;
-  use = nodes(tree.find(node => node.props['data-droy-pet-builtin'] === ids[2])).find(node => node.props['data-droy-action'] === 'selectPet');
-  await use.props.onClick(); await flush();
-  assert.equal(nativeState.petId, ids[1], 'A rejected selection must not replace the current built-in');
-  hooks.dispose(); fixture.dispose();
-});
 
 test('peek entry visibly closes and reopens its eyes within 500ms before the walking body starts', () => {
   const client = load(), frames = [0, 1, 2, 3].map(index => ({ sourceRect: [index * 40, 0, 40, 50] }));
@@ -2132,8 +1941,7 @@ test('setup introduces the initial companion and four presets and saves only the
       assert.ok(strings.some(value => value.includes(name)), `Setup must introduce the ${name} preset in ${active}`);
     assert.ok(strings.some(value => value.includes(active === 'en' ? 'first chat' : '首次聊天')));
     assert.ok(strings.some(value => value.includes(active === 'en' ? 'without Root' : '无需 Root')));
-    const optional = tree.find(node => node.type === 'details'); assert.notEqual(optional.props.open, true);
-    assert.ok(nodes(optional).some(node => node.type?.name === 'PetStudio'));
+    assert.ok(!tree.some(node => node.type?.name === 'PetStudio'));
     const Identity = tree.find(node => node.type?.name === 'Identity');
     let fields = nodes(hooks.render(Identity.type, Identity.props));
     assert.equal(fields.some(node => ['droy-setup-name', 'droy-setup-personality'].includes(node.props.id)), false);
@@ -2147,30 +1955,6 @@ test('setup introduces the initial companion and four presets and saves only the
   }
 });
 
-test('legacy appearance settings and studio are explicitly pets and never configure chat companion identity', async () => {
-  for (const active of ['zh', 'en']) {
-    const hooks = hookFixture(), requests = [], locale = { getSnapshot: () => ({ active }), subscribe: () => () => {} };
-    const fixture = applyFixture({ ...state(), petName: 'Old pet', setup: { required: false, identity: { userAddress: 'Friend' } } }, { locale, reactHooks: hooks.hooks,
-      windowExtra: { AbortController, fetch: async (url, options = {}) => {
-        requests.push({ url, ...options }); return { ok: true, json: async () => url === '/droy/pets' ? { available: false, pets: [] } : { companions: [], settings: { defaultMode: 'work' } } };
-      } } });
-    await flush();
-    let tree = nodes(hooks.render(fixture.registrations.find(row => row.options.id === 'droy-pet').component));
-    const name = tree.find(node => node.props.id === 'droy-pet-name');
-    assert.equal(name.props['aria-label'], active === 'en' ? 'Pet name' : '宠物名字');
-    assert.ok(tree.some(node => node.children.includes(active === 'en' ? 'Pet' : '宠物')));
-    const Studio = tree.find(node => node.type?.name === 'PetStudio');
-    tree = nodes(hooks.render(Studio.type, Studio.props));
-    tree.find(node => node.props['data-droy-action'] === 'openPetStudio').props.onClick();
-    const Body = nodes(hooks.render(Studio.type, Studio.props)).find(node => node.type?.name === 'PetStudioBody');
-    hooks.render(Body.type, Body.props); await flush(); tree = nodes(hooks.render(Body.type, Body.props));
-    assert.ok(tree.some(node => node.children.some(value => typeof value === 'string' && value.includes(active === 'en' ? 'do not change chat companions' : '不会改变聊天伙伴'))));
-    assert.equal(requests.some(request => request.method === 'POST'), false, 'Opening optional pet settings must not generate a paid design');
-    assert.equal(fixture.requests.some(request => request.action === 'setupUpdate' || request.action === 'selectPet'), false);
-    assert.ok(fixture.registrations.some(row => row.options.id === 'droy-welcome-address'));
-    fixture.dispose(); hooks.dispose();
-  }
-});
 
 test('blocked companion workspace picks show a public shell Toast in both languages without changing the current workspace', async () => {
   const f = companionWorkbenchFixture({ initialSession: 'ordinary' });

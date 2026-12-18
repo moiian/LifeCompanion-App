@@ -1,5 +1,4 @@
-function createCompanionInputAdapters({ctx,target,bridge,loadSpeech}) {
-  let speech;
+function createCompanionInputAdapters({ctx,target,bridge}) {
   const text = key => {
     const language=/^zh\b/i.test(ctx.locale?.getSnapshot?.().active || '')?'zh':'en';
     return DROY_COMPANION_COPY[language][key] || DROY_COMPANION_COPY.en[key] || key;
@@ -90,84 +89,10 @@ function createCompanionInputAdapters({ctx,target,bridge,loadSpeech}) {
       {method:'DELETE',credentials:'same-origin'});
     if(!response.ok)throw new Error(text('requestFailed'));
   }
-  async function recognize({companionId,voice,asText},signal) {
-    speech ||= await loadSpeech();
-    try {
-      const response=await target.fetch(voice.url,{credentials:'same-origin',signal});
-      if(!response.ok)throw new Error(text('requestFailed'));
-      const bytes=new Uint8Array(await response.arrayBuffer());
-      const result=await speech.transcribe({audioBase64:base64(bytes),providerId:'droy-sensevoice-local',language:'auto'},signal);
-      if(!result.ok)throw new Error(result.error?.message || text('requestFailed'));
-      const transcript=String(result.value.text || '').replace(/<\|[^|]*\|>/gu,'').trim();
-      if(!transcript)throw new Error(text('recordingUnavailable'));
-      if(asText)return {text:transcript};
-      return {text:transcript,voice:{...voice,transcript,transcriptionState:'ready'}};
-    } catch(error) {error.retainedVoice=voice;error.asText=!!asText;throw error;}
-  }
-  function connectedSpeech(signal) {
-    // The DSH observer is returned before its first catalog frame arrives.
-    signal?.throwIfAborted();
-    return new Promise((resolve,reject)=>{
-      let stop,settled=false;
-      const finish=(error,value)=>{
-        if(settled)return;settled=true;stop?.();signal?.removeEventListener('abort',cancel);
-        if(error)reject(error);else resolve(value);
-      };
-      const cancel=()=>finish(signal.reason);
-      const check=()=>{
-        const value=speech.readiness.getSnapshot();
-        if(value.error)return finish(new Error(text('recordingUnavailable')));
-        const provider=value.catalog?.providers?.find(item=>item.id==='droy-sensevoice-local');
-        if(value.connected&&value.catalog&&provider?.preparation?.phase!=='checking')finish(null,value);
-      };
-      signal?.addEventListener('abort',cancel,{once:true});
-      stop=speech.readiness.subscribe(check);if(settled)stop();else check();
-    });
-  }
   return {
     media:{pick:(kind,{companionId,remaining=10}={})=>['camera','album','avatar','user-avatar','background'].includes(kind)
       ?choosePhoto(kind,companionId,remaining):chooseFile(kind,companionId)},
-    recording:{
-      retry:args=>recognize(args),
-      discard,
-      async retryMessage({companionId,messageId,voice}) {
-        const result=await recognize({companionId,voice});
-        const response=await target.fetch('/droy/companions/'+encodeURIComponent(companionId)+'/messages/'+encodeURIComponent(messageId)+'/transcript',{
-          method:'PATCH',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:result.text}),
-        });
-        const saved=await response.json();
-        if(!response.ok)throw new Error(saved.message || text('requestFailed'));
-        return saved;
-      },
-      async start({companionId,signal}){
-        speech ||= await loadSpeech();
-        const readiness=await connectedSpeech(signal);
-        const provider=readiness.catalog?.providers?.find(item=>item.id==='droy-sensevoice-local');
-        if(!readiness.connected || !provider || !['ready','standby','waking'].includes(provider.preparation?.phase))
-          throw new Error(text('recordingUnavailable'));
-        await target.DroyVoice?.end?.();
-        signal?.throwIfAborted();
-        const capture=speech.createRecording(),abort=new target.AbortController();
-        let ended=false,recordingError;
-        await capture.start(error=>{recordingError=error;abort.abort();});
-        const started=Date.now();
-        return {
-          async cancel(){if(ended)return;ended=true;abort.abort();await capture.dispose();},
-          async finish({asText}={}){
-            if(ended)throw new Error(text('recordingInterrupted'));
-            ended=true;
-            try{
-              if(recordingError)throw recordingError;
-              const audio=await capture.stop(readiness.catalog.maxDurationSeconds);
-              const durationMs=Date.now()-started;
-              const bytes=new Uint8Array(audio);
-              if(bytes.byteLength>readiness.catalog.maxAudioBytes)throw new Error(text('recordingUnavailable'));
-              const saved=await upload(companionId,new target.File([audio],'voice.wav',{type:'audio/wav'}));
-              return await recognize({companionId,asText,voice:{attachmentId:saved.id,url:saved.url,durationMs}},abort.signal);
-            }finally{await capture.dispose();}
-          },
-        };
-      },
-    },
+    // Old draft audio may still be played, sent as-is or discarded explicitly.
+    recording:{discard},
   };
 }

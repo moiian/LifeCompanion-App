@@ -3,11 +3,17 @@ package io.droyagent.app.embedding;
 import android.content.Context;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
+import android.content.res.AssetFileDescriptor;
+import android.os.ParcelFileDescriptor;
+import android.system.Os;
+import android.system.OsConstants;
+import java.io.FileDescriptor;
+import java.io.IOException;
+import java.util.UUID;
+
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
+
 import java.util.Iterator;
 import java.util.Set;
 import org.json.JSONArray;
@@ -35,10 +41,13 @@ public final class EmbeddingRuntime {
         if (operation.equals("status")) {
             fields(input, "operation");
             try {
+                // Status may initialize the model too: use the same bounded, cancellable worker.
+                queue.execute("native-status", UUID.randomUUID().toString(), 120000,
+                    () -> { ensureEngine(); return null; });
                 JSONObject model = modelManifest();
                 return new JSONObject().put("ready", true).put("model", MODEL).put("dimensions", DIMENSIONS)
                     .put("fingerprint", model.getString("fingerprint"));
-            } catch (java.io.FileNotFoundException absent) {
+            } catch (Exception | LinkageError unavailable) {
                 return new JSONObject().put("ready", false).put("model", MODEL).put("dimensions", DIMENSIONS)
                     .put("reason", "EMBEDDING_MODEL_UNAVAILABLE");
             }
@@ -70,7 +79,12 @@ public final class EmbeddingRuntime {
             prepared[i] = (role.equals("query") ? "query: " : "passage: ") + text;
         }
         return queue.execute(space, requestId, remaining, () -> {
-            ensureEngine();
+            try { ensureEngine(); }
+            catch (InterruptedException cancelled) { throw cancelled; }
+            catch (Exception | LinkageError unavailable) {
+                // Companion memory falls back to keyword search on this protocol code.
+                throw new IllegalStateException("EMBEDDING_MODEL_UNAVAILABLE", unavailable);
+            }
             JSONArray vectors = new JSONArray();
             for (String text : prepared) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException("EMBEDDING_CANCELLED");
@@ -97,56 +111,69 @@ public final class EmbeddingRuntime {
             while ((count = stream.read(buffer)) != -1) bytes.write(buffer, 0, count);
             JSONObject value = new JSONObject(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
             if (!MODEL.equals(value.getString("id")) || value.getInt("dimensions") != DIMENSIONS
-                || value.getInt("maxTokens") != 512 || !value.getString("fingerprint").matches("[a-f0-9]{64}"))
+                || value.getInt("maxTokens") != 512 || !NativeEmbeddingEngine.FINGERPRINT.equals(value.getString("fingerprint")))
                 throw new IllegalStateException("EMBEDDING_MODEL_INVALID");
             manifest = value;
             return value;
         }
     }
-    private void ensureEngine() throws Exception {
+    private synchronized void ensureEngine() throws Exception {
         if (engine != null) return;
-        JSONObject model = modelManifest();
-        File root = new File(context.getNoBackupFilesDir().getCanonicalFile(), "embedding-models");
-        File directory = new File(root, model.getString("fingerprint"));
-        if ((!directory.isDirectory() && !directory.mkdirs()) || !directory.getCanonicalFile().equals(directory.getAbsoluteFile()))
-            throw new IllegalStateException("EMBEDDING_MODEL_DIRECTORY");
-        JSONArray files = model.getJSONArray("files");
-        if (files.length() != 2) throw new IllegalStateException("EMBEDDING_MODEL_INVALID");
-        for (int i = 0; i < files.length(); ++i) {
-            JSONObject spec = files.getJSONObject(i);
-            String name = spec.getString("name");
-            if (!Set.of("model.onnx", "sentencepiece.bpe.model").contains(name)) throw new IllegalStateException("EMBEDDING_MODEL_INVALID");
-            File target = new File(directory, name);
-            if (!target.getCanonicalFile().equals(target.getAbsoluteFile())) throw new IllegalStateException("EMBEDDING_MODEL_DIRECTORY");
-            if (matches(target, spec)) continue;
-            File temporary = new File(directory, name + ".part");
-            if (!temporary.getCanonicalFile().equals(temporary.getAbsoluteFile())) throw new IllegalStateException("EMBEDDING_MODEL_DIRECTORY");
-            try (InputStream source = context.getAssets().open("embedding/e5-small/" + name); FileOutputStream out = new FileOutputStream(temporary)) {
-                byte[] buffer = new byte[65536]; int count;
-                while ((count = source.read(buffer)) != -1) {
-                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException("EMBEDDING_CANCELLED");
-                    out.write(buffer, 0, count);
-                }
-                out.getFD().sync();
-            }
-            if (!matches(temporary, spec)) throw new IllegalStateException("EMBEDDING_MODEL_CHECKSUM");
-            if (!temporary.renameTo(target)) throw new IllegalStateException("EMBEDDING_MODEL_INSTALL_FAILED");
+        modelManifest();
+        String dir = "embedding/e5-small/";
+        // openFd is available on STORED assets. Hold both descriptors through synchronous JNI init.
+        AssetFileDescriptor m;
+        try { m = context.getAssets().openFd(dir + "model.onnx"); }
+        catch (IOException notStored) { loadStreamFallback(dir); return; }
+        try (AssetFileDescriptor model = m) {
+            AssetFileDescriptor t;
+            try { t = context.getAssets().openFd(dir + "sentencepiece.bpe.model"); }
+            catch (IOException notStored) { loadStreamFallback(dir); return; }
+            try (AssetFileDescriptor pieces = t) { publish(new NativeEmbeddingEngine(model, pieces)); }
         }
-        engine = new NativeEmbeddingEngine(directory.getAbsolutePath());
+        // Native session and tokenizer exist, with both immutable mapped ranges hash-verified.
+        engine.reclaimVerifiedLegacy(context.getNoBackupFilesDir().getAbsolutePath());
     }
-    private static boolean matches(File file, JSONObject spec) throws Exception {
-        if (!file.isFile() || file.length() != spec.getLong("bytes")) return false;
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        try (InputStream stream = new FileInputStream(file)) {
-            byte[] buffer = new byte[65536]; int count;
-            while ((count = stream.read(buffer)) != -1) {
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedException("EMBEDDING_CANCELLED");
-                digest.update(buffer, 0, count);
-            }
+
+    private void publish(NativeEmbeddingEngine candidate) throws InterruptedException {
+        if (Thread.currentThread().isInterrupted()) {
+            candidate.close();
+            throw new InterruptedException("EMBEDDING_CANCELLED");
         }
-        StringBuilder hex = new StringBuilder();
-        for (byte value : digest.digest()) hex.append(String.format(java.util.Locale.ROOT, "%02x", value & 255));
-        return hex.toString().equals(spec.getString("sha256"));
+        engine = candidate;
+    }
+
+    private void loadStreamFallback(String dir) throws Exception {
+        // A compressed/split-APK fallback is explicit and bounded. No persistent model copy,
+        // no allocation proportional to model size on the Java heap, no legacy reclamation.
+        try (AssetFileDescriptor model = anonymousCopy(dir + "model.onnx", NativeEmbeddingEngine.MODEL_BYTES);
+             AssetFileDescriptor pieces = anonymousCopy(dir + "sentencepiece.bpe.model", NativeEmbeddingEngine.PIECES_BYTES)) {
+            publish(new NativeEmbeddingEngine(model, pieces));
+        }
+    }
+
+    private AssetFileDescriptor anonymousCopy(String asset, long expected) throws Exception {
+        String path = new File(context.getCacheDir(), "e5-" + UUID.randomUUID()).getAbsolutePath();
+        FileDescriptor raw = Os.open(path, OsConstants.O_CREAT | OsConstants.O_EXCL | OsConstants.O_RDWR
+                | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0600);
+        try {
+            Os.remove(path); // no named temporary survives a stream or verification failure
+            try (InputStream input = context.getAssets().open(asset);
+                 ParcelFileDescriptor.AutoCloseOutputStream out =
+                     new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(raw))) {
+                byte[] block = new byte[65536];
+                long left = expected;
+                while (left > 0) {
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException("EMBEDDING_CANCELLED");
+                    int n = input.read(block, 0, (int)Math.min(left, block.length));
+                    if (n <= 0) throw new IOException("EMBEDDING_MODEL_INVALID");
+                    out.write(block, 0, n);
+                    left -= n;
+                }
+                if (input.read() != -1) throw new IOException("EMBEDDING_MODEL_INVALID");
+            }
+            return new AssetFileDescriptor(ParcelFileDescriptor.dup(raw), 0, expected);
+        } finally { Os.close(raw); }
     }
     private static String identity(String value) {
         if (!value.matches("[A-Za-z0-9_-]{1,160}")) throw new IllegalArgumentException("EMBEDDING_INVALID_ID");

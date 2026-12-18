@@ -1,5 +1,5 @@
 function installSetupClient({ ctx, React, h, Input, target, doc, bridge, controller, useState,
-  actionButton, Permissions, BrandMark, PetStudio }) {
+  actionButton, Permissions, BrandMark }) {
   let disposed = false;
   const requests = new Set();
   const style = doc.createElement('style');
@@ -313,9 +313,7 @@ function installSetupClient({ ctx, React, h, Input, target, doc, bridge, control
       h('p', null, droyText("首次安装自带咔咔。可从咔咔、麦麦、大肥鱼和 Claude 大小姐四个预设模板添加伙伴，聊天和记忆各自独立。")),
       h('p', { className: 'droy-setup-description' }, droyText("首次聊天会使用你在前面配置的模型；之后可在各自资料页更换。")),
       h('p', { className: 'droy-setup-description' }, droyText("聊天与记忆无需 Root。手机操作从任务发起，权限可按需开启。")),
-      h(Identity, { snapshot, onDraft: setIdentityDraft, onSaved: () => navigate(5) }),
-      h('details', null, h('summary', null, droyText("选择或定制宠物形象（可选）")),
-        h('p', { className: 'droy-setup-description' }, droyText("宠物是可选的动态形象，可悬浮显示；这里的设置不会修改聊天伙伴。")), h(PetStudio, { snapshot })));
+      h(Identity, { snapshot, onDraft: setIdentityDraft, onSaved: () => navigate(5) }));
     if (step === 5) body = h(React.Fragment, null,
       h('h1', { tabIndex: -1, 'data-droy-setup-title': true }, droyText("确认权限与可用能力")),
       h('p', { className: 'droy-setup-description' }, droyText("完成所选权限，或关闭不需要的功能。")),

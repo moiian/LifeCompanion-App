@@ -14,7 +14,7 @@ Droy is an open-source Android AI assistant for conversation, research and phone
 
 **ARM64** · Chinese / English
 
-[![Droy Tasks, companion presets and on-screen pets](assets/readme/hero-studio.en.png)](assets/readme/hero-studio.en.png)
+[![Droy Tasks, companion presets](assets/readme/hero-studio.en.png)](assets/readme/hero-studio.en.png)
 
 Talk to a companion in Messages, or ask an agent to operate your phone in Tasks. The runtime runs on your phone, so you can disconnect your computer after setup. You choose the model service; cloud models need an internet connection.
 
@@ -43,22 +43,11 @@ Companions can search the web, organize information and work in the background, 
 
 ### Phone tasks
 
-Describe what you want to do in Tasks. The agent plans the steps, uses Android Use to inspect pages, tap, swipe and enter text, then checks the result. You can add attachments, use voice input, and organize work into spaces and conversations.
+Describe what you want to do in Tasks. The agent plans the steps, uses Android Use to inspect pages, tap, swipe and enter text, then checks the result. You can add attachments and organize work into spaces and conversations.
 
 The agent hands sign-in, verification codes and other steps that need your input back to you. You can stop a task at any time.
 
 [![Tasks and permission settings](assets/readme/tasks-studio.en.png)](assets/readme/tasks-studio.en.png)
-
-<a id="pets"></a>
-
-### On-screen pets
-
-Choose a black cat, marmot or alpaca in Pet Studio and preview their animations. During a task, pet bubbles let you check progress, answer questions, pause, resume or stop the task.
-
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/pets.en.png">
-  <img src="assets/readme/pets.en.gif" width="100%" alt="Black cat, marmot and alpaca animations">
-</picture>
 
 <a id="memory"></a>
 
@@ -76,7 +65,7 @@ Companion memory uses MemOS modules for local storage and retrieval. Deleting a 
 
 | Feature | Details |
 | --- | --- |
-| Voice | Hold to speak, voice conversations and reply read-aloud. |
+| Voice | System or configured API read-aloud; existing voice messages remain playable. |
 | Notifications | Set rules for selected apps, filter ads and get reminders about important messages. |
 | Native interface | Kotlin / Compose, Chinese and English, light and dark themes. Portrait only. |
 | Extensions | Skills, plugins, MCP and automation in Tasks through DSH. |
@@ -136,7 +125,7 @@ I will enter the API key on the phone.
 
 ### Setting up permissions
 
-Companion chat, on-screen pets and personal memory work without Root. Basic phone operations use Accessibility; Shizuku and Root provide some additional capabilities. The permissions page shows what is available on your phone.
+Companion chat and personal memory work without Root. Basic phone operations use Accessibility; Shizuku and Root provide some additional capabilities. The permissions page shows what is available on your phone.
 
 You can start permission setup in one place and work through the Android confirmations, or choose to be asked when a feature is first used. Accessibility, Root and Shizuku are authorized separately.
 
@@ -146,7 +135,7 @@ Personal memory and automatic organization are enabled by default. You choose wh
 
 Replies, task planning and memory extraction use your configured model. Depending on the task and your authorization, relevant messages, memories, page text, screenshots and attachments are sent to the selected model service.
 
-- Speech recognition runs on the phone, and the recognized text is used in conversation. Read-aloud uses your chosen speech engine.
+- Read-aloud uses your chosen Android speech engine or configured API; there is no automatic local-to-network fallback.
 - Notification organization sends the notification text and rules that need model analysis to the model.
 
 Memory is stored on your phone, with no cloud sync at present. Model providers set their own fees and data terms.

@@ -158,46 +158,7 @@ def verifyRuntimeRelease = tasks.register('verifyRuntimeRelease', VerifyRuntimeR
     assetManifest.set(rootProject.layout.projectDirectory.file('runtime/generated/assets/dsh-runtime.json'))
     runtimeArchive.set(rootProject.layout.projectDirectory.file('runtime/generated/assets/dsh-runtime.zip'))
 }
-abstract class VerifyBundledAudio extends DefaultTask {
-    @InputFile @PathSensitive(PathSensitivity.NONE)
-    abstract RegularFileProperty getManifest()
-
-    @InputDirectory @PathSensitive(PathSensitivity.RELATIVE)
-    abstract DirectoryProperty getModelsDirectory()
-
-    @TaskAction
-    void verify() {
-        def manifest = new groovy.json.JsonSlurper().parse(getManifest().get().asFile)
-        for (def asset : manifest.files) {
-            File model = new File(modelsDirectory.get().asFile, asset.name as String)
-            if (!model.isFile() || model.length() != asset.bytes)
-                throw new GradleException("Missing bundled speech resource: ${asset.name}. Run python3 tools/prepare_audio.py.")
-            def digest = java.security.MessageDigest.getInstance('SHA-256')
-            model.withInputStream { input ->
-                byte[] buffer = new byte[262144]
-                int count
-                while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count)
-            }
-            if (digest.digest().encodeHex().toString() != asset.sha256)
-                throw new GradleException("Bundled speech resource checksum mismatch: ${asset.name}. Run python3 tools/prepare_audio.py.")
-        }
-    }
-}
-
-def verifyBundledAudio = tasks.register('verifyBundledAudio', VerifyBundledAudio) {
-    manifest.set(layout.projectDirectory.file('src/main/assets/audio-models.json'))
-    modelsDirectory.set(rootProject.layout.projectDirectory.dir('runtime/generated/assets/audio-models/sensevoice-int8'))
-}
-tasks.named('preBuild').configure { dependsOn verifyRuntimeRelease, generateBrandResources, verifyBundledAudio }
-
-def verifyQwenRuntime = tasks.register('verifyQwenRuntime') {
-    def library = rootProject.layout.projectDirectory.file('runtime/generated/jniLibs/arm64-v8a/libdroy_qwen_tts.so')
-    inputs.file(library)
-    doLast {
-        if (!library.asFile.isFile()) throw new GradleException('Missing Qwen3-TTS runtime. Run python3 tools/prepare_qwen_tts.py with the Android NDK and CMake.')
-    }
-}
-tasks.named('preBuild').configure { dependsOn verifyQwenRuntime }
+tasks.named('preBuild').configure { dependsOn verifyRuntimeRelease, generateBrandResources }
 
 def verifyEmbeddingRuntime = tasks.register('verifyEmbeddingRuntime') {
     def library = rootProject.layout.projectDirectory.file('runtime/generated/jniLibs/arm64-v8a/libdroy_embedding.so')
@@ -236,13 +197,17 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+    // A checkout may have H4 outputs left by an incremental local build.
+    androidResources { ignoreAssetsPatterns += ['voice-models.zip', 'audio-models'] }
     sourceSets.main {
         jniLibs.srcDirs += [new File(nodeRuntimeDir, 'jniLibs'), '../runtime/generated/jniLibs']
         assets.srcDirs += [new File(nodeRuntimeDir, 'assets'), '../runtime/generated/assets', '../runtime/mobile/assets']
         assets.srcDirs += [layout.buildDirectory.dir('generated/companion-artwork').get().asFile]
     }
+    // AAPT2 uses suffix matching. Do not disable compression for every .model/.onnx.
+    androidResources { noCompress += ['model.onnx', 'sentencepiece.bpe.model'] }
     packaging {
-        jniLibs { useLegacyPackaging = true; keepDebugSymbols += ['**/*.so'] }
+        jniLibs { useLegacyPackaging = true; keepDebugSymbols += ['**/*.so']; excludes += ['**/libdroy_qwen_tts.so'] }
     }
     buildTypes {
         debug {

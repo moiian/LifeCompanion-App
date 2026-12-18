@@ -64,7 +64,7 @@ async function fixture(t) {
   const home = join(root, 'dsh-home'), workspace = join(home, 'workspace'), runtime = join(root, 'runtime-one');
   await mkdir(workspace, { recursive: true });
   await mkdir(join(workspace, '.git'));
-  await cp(new URL('../skills/', import.meta.url), join(runtime, 'mobile/skills'), { recursive: true });
+  await cp(new URL('../skills/', import.meta.url), join(runtime, 'node_modules/@droyagent/mobile/skills'), { recursive: true });
   await putSkill(join(workspace, '.dsh/skills/project-fixture'), 'project-fixture');
   await putSkill(join(home, 'skills/user-fixture'), 'user-fixture');
   const userSkills = join(root, 'droy-skills');

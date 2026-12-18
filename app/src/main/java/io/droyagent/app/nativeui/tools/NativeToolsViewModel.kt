@@ -178,10 +178,11 @@ class NativeToolsViewModel(application: Application) : AndroidViewModel(applicat
                 }.data
                 is NativeToolSource.Attachment -> repository.attachmentBytes(source)
             }
-            val preview = if (kind in setOf("pdf", "office")) try {
-                val pdf = if (kind == "office") repository.pdf(source) else NativeToolPdf(bytes(), emptyList())
-                val cached = withContext(Dispatchers.IO) { NativeToolsFileHost.cacheBytes(getApplication(), path.substringAfterLast('/').substringBeforeLast('.') + ".pdf", pdf.data) }
-                NativeToolPreview(path, "pdf", pdf.sourceStat ?: stat, privatePdf = cached, missingFonts = pdf.missingFonts)
+            val preview = if (kind == "original") NativeToolPreview(path, kind, stat)
+            else if (kind == "pdf") try {
+                val data = bytes()
+                val cached = withContext(Dispatchers.IO) { NativeToolsFileHost.cacheBytes(getApplication(), path.substringAfterLast('/'), data) }
+                NativeToolPreview(path, kind, stat, privatePdf = cached)
             } catch (error: CancellationException) { throw error }
             catch (_: Exception) { NativeToolPreview(path, "unsupported", stat) }
             else if (kind == "image") NativeToolPreview(path, kind, stat, data = bytes())

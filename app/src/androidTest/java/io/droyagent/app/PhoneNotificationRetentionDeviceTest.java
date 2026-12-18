@@ -105,8 +105,7 @@ public final class PhoneNotificationRetentionDeviceTest {
             screenTimeoutOwned = true;
             shell("settings --user current put system screen_off_timeout 600000");
             wakeAndShowSettings();
-            DeviceUi.await("The external adaptive companion is unavailable", 10000,
-                    () -> PetOverlay.notificationState(context, "").optBoolean("petAvailable"));
+            assertFalse(PetOverlay.notificationState(context, "").optBoolean("petAvailable"));
 
             JSONObject ad = classify("ad", 731);
             assertEquals("The real model did not remove the explicit fictional advertisement", "clear", ad.optString("action"));
@@ -124,10 +123,9 @@ public final class PhoneNotificationRetentionDeviceTest {
             JSONObject important = classify("important", 733);
             assertEquals("The real model did not retain the urgent source in place", "retain", important.optString("action"));
             assertTrue("The real model did not recognize the urgent fictional equipment alert", important.optBoolean("important"));
-            awaitRealReminder("important", 733, "companion", true);
-            captureCompanion();
+            awaitRealReminder("important", 733, "notification", true);
             assertTrue("Reminder delivery removed the important original", sourcePresent(733));
-            assertFalse("Companion delivery also created a system reminder", managedReminder(record("important")));
+            assertTrue("System fallback did not publish the important reminder", managedReminder(record("important")));
             verifyOnceAndCancel("important", 733);
 
             if ("true".equals(arguments.getString("phoneNotificationSystemWait"))) {

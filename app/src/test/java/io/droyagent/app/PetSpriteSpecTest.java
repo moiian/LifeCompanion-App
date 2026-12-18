@@ -10,47 +10,6 @@ import java.nio.file.Path;
 import static org.junit.Assert.*;
 
 public class PetSpriteSpecTest {
-    @Test public void bundledAtlasCoordinatesMatchRealTransparentImages() throws Exception {
-        Path assets = Path.of("src/main/assets/pet");
-        if (!Files.isDirectory(assets)) assets = Path.of("app/src/main/assets/pet");
-        PetSpriteSpec spec = PetSpriteSpec.parse(new JSONObject(new String(Files.readAllBytes(assets.resolve("pet.json")), StandardCharsets.UTF_8)));
-        for (String state : new String[]{"enterPeek", "enterWalk", "enterJump", "exitWalk", "exitHide", "tapTilt", "tapWave", "pet", "petShy", "idleTail", "idleStretch", "blocked", "completed", "stopped"})
-            assertNotNull("Bundled pet is missing the agreed interaction: " + state, spec.animations.get(state));
-        assertEquals(3, spec.variants.get("enter").length);
-        assertEquals(2, spec.variants.get("exit").length);
-        assertEquals(3, spec.variants.get("tap").length);
-        assertEquals(2, spec.variants.get("pet").length);
-        assertEquals(3, spec.variants.get("idle").length);
-        assertTrue("Built-in artwork must use crisp pixel rendering", spec.pixelArt);
-        for (String state : new String[]{"knead", "tailCurl", "sleep"}) {
-            assertTrue(PetInteractionActions.available(spec.animations::containsKey).contains(state));
-            assertNotNull(spec.labels.get(state));
-        }
-        assertTrue("Left-authored body must turn into the screen on the left edge", spec.animations.get("idle").mirrored(false));
-        assertFalse(spec.animations.get("idle").mirrored(true));
-        PetSpriteSpec.Animation blink = spec.animations.get("peekLeft").withTotalDuration(500);
-        assertEquals(2, blink.frameAt(220));
-        assertEquals(500, blink.durationMs);
-        int frameCount = 0;
-        for (PetSpriteSpec.Atlas atlas : spec.atlases.values()) {
-            try (DataInputStream image = new DataInputStream(Files.newInputStream(assets.resolve(atlas.file)))) {
-                assertEquals("Invalid PNG signature", 0x89504E470D0A1A0AL, image.readLong());
-                assertEquals(13, image.readInt());
-                assertEquals("Missing PNG IHDR", 0x49484452, image.readInt());
-                assertEquals(atlas.width, image.readInt());
-                assertEquals(atlas.height, image.readInt());
-                assertEquals(8, image.readUnsignedByte());
-                assertEquals("Pet atlases must keep their RGBA transparency", 6, image.readUnsignedByte());
-            }
-            for (PetSpriteSpec.Frame frame : atlas.frames) {
-                assertTrue(frame.x >= 0 && frame.y >= 0 && frame.width > 0 && frame.height > 0);
-                assertTrue(frame.x + frame.width <= atlas.width && frame.y + frame.height <= atlas.height);
-                frameCount++;
-            }
-        }
-        assertEquals(102, frameCount);
-    }
-
     private JSONObject fixture() throws Exception {
         JSONObject atlas = new JSONObject().put("file", "cat-actions.png").put("width", 100).put("height", 100)
             .put("frames", new JSONArray()

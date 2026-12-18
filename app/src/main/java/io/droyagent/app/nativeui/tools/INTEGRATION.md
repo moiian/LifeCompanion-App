@@ -25,7 +25,6 @@ Direct dependencies, at the existing DSH version:
 - `@deepseek-ai/dsh-client-connection` for its public `Peer`.
 - `@deepseek-ai/dsh-api-workspace-files/typert`.
 - `@deepseek-ai/dsh-api-terminal-controller/typert`.
-- `@deepseek-ai/dsh-office-to-pdf/typert`.
 
 Successful unary responses use `{ok:true,result}`; failures use the shared safe
 `{ok:false,error:{code,message}}` envelope.
@@ -35,10 +34,8 @@ Successful unary responses use `{ok:true,result}`; failures use the shared safe
 | `/files/list`, `/files/stat` | POST `{sessionId,path}` | Original WorkspaceFiles result |
 | `/files/text` | POST `{sessionId,path,range?}` | Original paged text result |
 | `/files/bytes` | POST `{sessionId,path,options?}` | Original metadata with `data` as base64 and `encoding:"base64"`; complete returned window capped at 8 MiB, never truncated |
-| `/files/pdf` | POST `{sessionId,path}` | Authorized foreground Office-to-PDF render; original source metadata plus complete PDF `data` base64, `encoding`, `pdfBytes`, `missingFonts` and `generation` |
 | `/attachments/stat` | POST `{sessionId,seq,attachmentId}` | `{kind,attachmentId,name,mediaType,bytes}` from that durable message's actual reference |
 | `/attachments/bytes` | POST same proof | Metadata plus complete base64 `data` and `encoding`; preview limit 8 MiB |
-| `/attachments/pdf` | POST same proof | Foreground Office conversion after proof authorization; delayed source read rechecks that proof; complete PDF base64 and `pdfBytes` |
 | `/attachments/export` | GET `?sessionId=...&seq=...&attachmentId=...` | Complete raw store stream up to 100 MiB; no Content-Length; EOF integrity failure terminates the transfer without a successful end |
 | `/files/watch` | GET `?sessionId=...&path=...` | Original `ready` / `change` SSE frames |
 | `/content` | POST `{sessionId,beforeSeq?,limit?}` | `{entries,hasMore,nextBefore}`; entries are exact `deliverables/presented` or `workspace/changes` events |
@@ -101,8 +98,7 @@ Local HTML previews use a separate restricted WebView: JavaScript, network and
 file/content access are disabled, a restrictive CSP is added, navigations are
 blocked, and no JavaScript bridge is installed. Other previews are native text
 pages, background-decoded bounded images and Android PdfRenderer pages. Office
-conversion uses the shared public OfficeToPdf service; if conversion is
-unavailable the original file can still be opened externally or saved. Long
+files are not converted or previewed; the original may be opened externally or saved. Long
 diffs render through a LazyColumn. Binary/unsupported files and unavailable
 comparisons have explicit states.
 

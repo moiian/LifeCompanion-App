@@ -160,6 +160,7 @@ window.__ModuleLoader__.load({
       "唤醒词格式无效": "Invalid wake word format.",
       "音色名称格式无效": "Invalid voice name format.",
       "音色 ID格式无效": "Invalid voice ID format.",
+      "选择并保存朗读方式。设置不会自动开始播放。": "Choose and save a speech provider. Saving does not start playback.",
       "朗读服务不支持": "Unsupported readout service."
 };
     const namespace = 'droy.voice';
@@ -201,8 +202,6 @@ window.__ModuleLoader__.load({
     async function apply(ctx) {
       installLocale(ctx);
       const target = window, doc = target.document;
-      const speech = await require('@deepseek-ai/dsh-experimental-client-ui-voice-input').createDroyVoiceInput(ctx);
-      const adapter = createDshVoiceAdapter(ctx);
       async function http(operation, args = {}) {
         const response = await target.fetch('/droy/voice', { credentials: 'same-origin', cache: 'no-store', redirect: 'error',
           ...(operation ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation, ...args }) } : {}) });
@@ -210,123 +209,16 @@ window.__ModuleLoader__.load({
         if (!response.ok || body.ok !== true) throw new Error(body.error?.message || body.error || tr("语音服务未就绪"));
         return body.result;
       }
-      const controller = createVoiceController(adapter, http, {
-        speech, translate: tr, btoa: target.btoa.bind(target), get: () => http(),
-        setTimeout: target.setTimeout.bind(target), clearTimeout: target.clearTimeout.bind(target),
-        openSettings: () => target.dispatchEvent(new target.CustomEvent('droy-mobile-open-settings', { detail: { section: 'droy-voice' } })),
-        native(action, args) {
-          if (typeof target.DroyMobile?.voiceRequest !== 'function') throw new Error(tr("手机语音服务未就绪，请重新打开 Droy"));
-          return target.DroyMobile.voiceRequest(action, args);
-        },
+      const controller = createVoiceController(null, http, {
+        translate: tr, get: () => http(), setTimeout: target.setTimeout.bind(target), clearTimeout: target.clearTimeout.bind(target),
       });
       const useVoice = () => React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
-      const useSpeech = () => React.useSyncExternalStore(speech.readiness.subscribe, speech.readiness.getSnapshot, speech.readiness.getSnapshot);
       const act = promise => { void Promise.resolve(promise).catch(controller.report); };
-      function icon(name) {
-        const paths = {
-          conversation: ['M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-2-2V7a3 3 0 0 1 3-3Z', 'M8 10v2m4-4v6m4-4v2'],
-          hold: ['M6 10a3 3 0 0 1 0 4', 'M10 7a7 7 0 0 1 0 10', 'M14 4a11 11 0 0 1 0 16'],
-          mic: ['M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0V6Z', 'M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8'],
-          muted: ['M9 9v3a3 3 0 0 0 5 2M9 5a3 3 0 0 1 6 1v4M5 10v2a7 7 0 0 0 12 5M19 10v2M12 19v3M8 22h8', 'M3 3l18 18'],
-          speaker: ['M4 9h4l5-4v14l-5-4H4V9Z', 'M17 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14'],
-          silent: ['M4 9h4l5-4v14l-5-4H4V9Z', 'm17 9 5 6m0-6-5 6'],
-          close: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z', 'm8 8 8 8m0-8-8 8'],
-        };
-        return h('svg', { width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7,
-          strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, paths[name].map((d, key) => h('path', { key, d })));
-      }
-      function Wave({ level = 0, sequence = 0, active = true, large = false }) {
-        const [samples, setSamples] = React.useState(() => Array(24).fill(0));
-        React.useEffect(() => {
-          // Silence advances time too; only inactive capture clears the history.
-          setSamples(previous => !active ? Array(24).fill(0)
-            : [...previous.slice(1), Math.min(1, Math.sqrt(Math.max(0, level)) * 3.2)]);
-        }, [level, sequence, active]);
-        return h('div', { className: `droy-voice-wave${large ? ' is-large' : ''}${!active ? ' is-inactive' : ''}`, 'aria-hidden': true },
-          samples.map((sample, key) => h('i', { key, style: { transform: `scaleY(${Math.max(.06, active ? sample : 0)})` } })));
-      }
-      function LoadingDots() {
-        return h('div', { className: 'droy-voice-loading', 'aria-hidden': true }, [0, 1, 2].map(key => h('i', { key })));
-      }
       function Feedback({ state }) {
         return state.error ? h('div', { className: 'droy-voice-feedback', role: 'status', 'data-droy-voice-error': true },
           h('span', null, tr(state.error)), state.pendingTranscript ? h(React.Fragment, null,
             h('p', { className: 'droy-voice-pending' }, state.pendingTranscript),
             h(Button, { variant: 'text', onClick: () => act(controller.insertPending()) }, tr("插入识别结果"))) : null) : null;
-      }
-      function VoiceActivity({ sessionId, inputActions, locked = false }) {
-        useLocale();
-        const state = useVoice(), readiness = useSpeech(), pointer = React.useRef(null);
-        React.useLayoutEffect(() => {
-          if (sessionId && inputActions) return adapter.attachInput(sessionId, inputActions);
-        }, [sessionId, inputActions]);
-        if (!state.config) return null;
-        const running = state.mode === 'standard' && !['idle', 'ended', 'error'].includes(state.status);
-        const holding = state.mode === 'hold' && !['idle', 'ended', 'error'].includes(state.status);
-        const press = event => {
-          if (event.button !== 0 || running || holding) return;
-          event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
-          pointer.current = { id: event.pointerId, y: event.clientY };
-          act(controller.beginHold(sessionId));
-        };
-        const release = (event, cancel = false) => {
-          if (pointer.current?.id !== event.pointerId) return;
-          event.preventDefault(); pointer.current = null;
-          act(controller.finishHold(cancel));
-        };
-        return h('div', { className: 'droy-voice-activity', 'data-droy-voice-activity': true,
-          'data-droy-voice-recognizer-state': controller.inputStatus(readiness).state },
-          state.config.entries.standard ? h('button', { type: 'button', className: `droy-voice-icon${running ? ' is-selected' : ''}`,
-            'aria-label': tr("语音对话"), title: tr("语音对话"), 'data-droy-voice-start': 'standard', disabled: holding || !!state.busy,
-            onMouseDown: event => event.preventDefault(), onClick: () => act(controller.start('standard', sessionId)) }, icon('conversation')) : null,
-          h('button', { type: 'button', className: 'droy-voice-icon droy-voice-hold', 'data-droy-voice-hold': true,
-            'aria-label': tr("按住说话，松开发送"), title: tr("按住说话，松开发送"), disabled: running || locked || state.status === 'transcribing',
-            onPointerDown: press, onPointerMove: event => {
-              if (pointer.current?.id === event.pointerId) controller.moveHold(pointer.current.y - event.clientY > 64);
-            }, onPointerUp: event => release(event), onPointerCancel: event => release(event, true),
-            onLostPointerCapture: event => { if (pointer.current?.id === event.pointerId) release(event, true); },
-            onContextMenu: event => event.preventDefault(), onKeyDown: event => {
-              if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) { event.preventDefault(); act(controller.beginHold(sessionId)); }
-              if (event.key === 'Escape') act(controller.cancelHold());
-            }, onKeyUp: event => { if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); act(controller.finishHold()); } },
-          }, h('span', { className: 'droy-voice-hold-face' }, icon('hold'))));
-      }
-      function VoiceDock() {
-        useLocale();
-        const state = useVoice();
-        const running = state.mode === 'standard' && !['idle', 'ended', 'error'].includes(state.status);
-        if (!running) return h(Feedback, { state });
-        const label = state.muted ? tr("已静音") : state.paused || state.speaking ? tr("朗读中") : state.status === 'active' ? tr("正在听") : tr("准备中");
-        return h('div', { className: 'droy-voice-dock', 'data-droy-voice-dock': true },
-          h('div', { className: 'droy-voice-inline', 'data-droy-voice-inline': true },
-            h('div', { className: 'droy-voice-signal', role: 'status', 'aria-label': label, title: label },
-              h(Wave, { level: state.level, sequence: state.levelSequence, active: state.status === 'active' && !state.muted && !state.paused && !state.speaking })),
-            h('div', { className: 'droy-voice-controls' },
-              h('button', { type: 'button', className: 'droy-voice-icon', 'data-droy-voice-speaker': true, 'aria-pressed': state.readAloud,
-                'aria-label': state.readAloud ? tr("关闭回答朗读") : tr("开启回答朗读"), onClick: () => controller.toggleReadAloud() }, icon(state.readAloud ? 'speaker' : 'silent')),
-              h('button', { type: 'button', className: `droy-voice-icon ${state.muted ? 'is-muted' : state.paused ? 'is-paused' : 'is-listening'}`,
-                'data-droy-voice-mute': true, 'aria-pressed': !state.muted, disabled: state.status !== 'active',
-                'aria-label': state.muted ? tr("开启麦克风") : tr("静音麦克风"), onClick: () => act(controller.mute()) }, icon(state.muted ? 'muted' : 'mic')),
-              h('button', { type: 'button', className: 'droy-voice-icon', 'data-droy-voice-end': true, 'aria-label': tr("退出语音对话"),
-                onClick: () => act(controller.end()) }, icon('close')))), h(Feedback, { state }));
-      }
-      function HoldOverlay() {
-        useLocale();
-        const state = useVoice();
-        if (state.mode !== 'hold' || !['starting', 'recording', 'transcribing'].includes(state.status)) return null;
-        const cancelling = state.holdCancelled && state.status !== 'transcribing';
-        const phase = cancelling ? 'cancelling' : state.status;
-        const label = cancelling ? tr("松开取消") : phase === 'starting' ? tr("准备中") : phase === 'transcribing' ? tr("正在识别") : tr("松开发送");
-        return h('div', { className: `droy-voice-hold-overlay${cancelling ? ' is-cancelling' : ''}`,
-          'data-droy-voice-hold-overlay': true, 'data-droy-voice-hold-state': phase },
-          h('div', { className: 'droy-voice-hold-sheet', role: 'status', 'aria-live': 'polite' },
-            h('div', { className: 'droy-voice-hold-stage' }, cancelling ? h('span', { className: 'droy-voice-cancel-cue', 'aria-hidden': true }, icon('close'))
-              : phase === 'recording' ? h(Wave, { level: state.level, sequence: state.levelSequence, large: true }) : h(LoadingDots)),
-            h('p', { className: 'droy-voice-hold-label' }, label),
-            h('p', { className: 'droy-voice-hold-hint', 'aria-hidden': phase !== 'recording' }, phase === 'recording' ? tr("上滑取消") : '\u00a0')));
-      }
-      function Toggle({ label, checked, onChange, name, disabled = false }) {
-        return h('label', { className: 'droy-voice-toggle', 'data-droy-voice-entry-toggle': name }, h('span', null, label), h(Switch, { label, checked: !!checked, onChange, disabled }));
       }
       function Field({ label, value, onChange, type = 'text', placeholder, children, disabled = false }) {
         return h('div', { className: 'droy-voice-field' }, h('span', null, label), children || h('input', {
@@ -356,48 +248,20 @@ window.__ModuleLoader__.load({
             onClick: event => { onChange(option.value); close(event); },
           }, option.label, String(option.value) === String(value) ? h('span', { 'aria-hidden': true }, '✓') : null))));
       }
-      function VoiceSettings({ renderSlot }) {
+      function VoiceSettings() {
         useLocale();
-        const state = useVoice(), readiness = useSpeech(), config = state.config;
+        const state = useVoice(), config = state.config;
         const [draft, setDraft] = React.useState(null), [notice, setNotice] = React.useState('');
         const [saving, setSaving] = React.useState(false);
         const [preview, setPreview] = React.useState('idle');
-        const [models, setModels] = React.useState(null), [modelError, setModelError] = React.useState('');
-        const [modelAction, setModelAction] = React.useState(false);
-        const mounted = React.useRef(false);
         const previewOwner = React.useRef(null);
         const ttsValue = JSON.stringify(config?.tts);
-        const wakeValue = JSON.stringify([config?.wake?.chinese, config?.wake?.english, config?.wake?.timing, config?.wake?.useCompanionName]);
-        const refreshModels = async () => {
-          try {
-            const result = await controller.request('tts.models');
-            if (mounted.current) { setModels(result.models); setModelError(''); }
-          } catch (error) { if (mounted.current) setModelError(error.message); }
-        };
         React.useEffect(() => {
-          mounted.current = true;
-          controller.openSettings(false); act(controller.loadVoices()); void refreshModels();
+          act(controller.loadVoices());
           return () => {
-            mounted.current = false;
-            controller.closeSettings();
             if (previewOwner.current) { previewOwner.current = null; act(controller.request('stop_speaking')); }
           };
         }, []);
-        const downloading = models?.some(model => ['downloading', 'verifying'].includes(model.state)) || false;
-        React.useEffect(() => {
-          if (!downloading) return;
-          let cancelled = false, timer;
-          const check = async () => {
-            try {
-              const result = await controller.request('tts.models');
-              if (cancelled) return;
-              setModels(result.models); setModelError('');
-              if (!result.models.some(model => ['downloading', 'verifying'].includes(model.state))) await controller.loadVoices();
-            } catch (error) { if (!cancelled) setModelError(error.message); }
-          };
-          timer = target.setTimeout(check, 500);
-          return () => { cancelled = true; target.clearTimeout(timer); };
-        }, [models]);
         React.useEffect(() => {
           if (preview !== 'playing') return;
           const owner = previewOwner.current;
@@ -433,39 +297,15 @@ window.__ModuleLoader__.load({
         React.useEffect(() => {
           if (config) setDraft(previous => ({ ...previous, tts: { ...config.tts, key: '' } }));
         }, [ttsValue]);
-        React.useEffect(() => {
-          if (config) setDraft(previous => ({ ...previous, wake: { ...config.wake } }));
-        }, [wakeValue]);
         if (!config || !draft) return h('div', { className: 'droy-voice-settings' }, h(Feedback, { state }),
           state.error ? h(Button, { variant: 'outline', onClick: () => act(controller.refresh()) }, tr("重新加载"))
             : h('p', { role: 'status' }, tr("正在加载语音设置…")));
         const patch = (section, key, value) => setDraft(previous => ({ ...previous, [section]: { ...previous[section], [key]: value } }));
-        const recognition = controller.inputStatus(readiness), prep = state.wake?.preparation;
-        const localVoice = ['melo', 'qwen3'].includes(draft.tts.provider);
-        const model = models?.find(item => item.provider === draft.tts.provider);
-        const ttsReady = !localVoice || model?.ready === true;
-        const wakeDirty = ['chinese', 'english', 'timing', 'useCompanionName'].some(key => draft.wake[key] !== config.wake[key]);
-        const modelBusy = model && ['downloading', 'verifying'].includes(model.state);
-        const size = bytes => `${(bytes / 1048576).toFixed(bytes >= 1073741824 ? 0 : 1)} MB`;
-        const modelMessage = modelError ? tr("语音资源暂未就绪。") : !models ? tr("正在读取语音资源…") : !model ? tr("当前版本尚未提供此语音资源。")
-          : model.ready ? tr("资源已下载，可离线使用。") : model.state === 'verifying' ? tr("正在校验资源，完成后即可使用。")
-          : model.state === 'downloading' ? tr("正在下载 {v0} / {v1}", {v0: size(model.downloadedBytes || 0), v1: size(model.totalBytes)})
-          : model.state === 'failed' ? tr("资源下载失败，请重试。") : tr("首次使用需下载 {v0} 语音资源，下载完成后可离线使用。", {v0: size(model.totalBytes)});
-        const modelRequest = async operation => {
-          if (modelAction) return;
-          setModelAction(true); setModelError('');
-          try {
-            const result = await controller.request(operation, { provider: draft.tts.provider });
-            if (mounted.current) setModels(result.models);
-          } catch (error) { if (mounted.current) setModelError(error.message); }
-          finally { if (mounted.current) setModelAction(false); }
-        };
         const previewVoice = async () => {
           if (previewOwner.current) {
             previewOwner.current = null; setPreview('idle');
             await controller.request('stop_speaking'); return;
           }
-          if (!ttsReady) return;
           const owner = {}; previewOwner.current = owner; setPreview('preparing');
           try {
             await controller.request('preview_voice', { provider: draft.tts.provider, voiceId: draft.tts.voiceId || '', rate: draft.tts.rate || 1 });
@@ -474,103 +314,42 @@ window.__ModuleLoader__.load({
             if (previewOwner.current === owner) { previewOwner.current = null; setPreview('idle'); throw error; }
           }
         };
-        const save = async (wakeOnly = false) => {
-          if (saving || (!wakeOnly && !ttsReady)) return false;
+        const save = async () => {
+          if (saving) return;
           setSaving(true); setNotice('');
-          try {
-            const wake = { chinese: draft.wake.chinese, english: draft.wake.english,
-              timing: draft.wake.timing || 'screen_on', useCompanionName: false, target: 'standard' };
-            await controller.request('wake.configure', { ...wake, enabled: state.wake?.enabled ?? config.wake.enabled });
-            const saved = await controller.saveConfig(wakeOnly ? { wake } : { tts: draft.tts, wake });
-            if (!saved) return false;
-            setNotice(wakeOnly ? tr("唤醒设置已保存，朗读方式未切换。") : tr("已保存")); return true;
-          } finally { setSaving(false); }
+          try { if (await controller.saveConfig({ tts: draft.tts })) setNotice(tr("已保存")); }
+          finally { setSaving(false); }
         };
         return h('div', { className: 'droy-voice-settings', 'data-droy-voice-settings': true },
           h('h2', { className: 'droy-section-title' }, tr("语音设置")),
           h(Feedback, { state }), notice ? h('p', { className: 'droy-description', role: 'status' }, tr(notice)) : null,
-          h('section', null, h('h3', null, tr("语音输入")),
-            h('p', { className: 'droy-description' }, tr("按住说话，松开识别并发送；语音对话会在一句话结束后自动发送。")),
-            h('p', { className: 'droy-description' }, tr("语音在手机本地识别，自动识别语言，无需配置。")),
-            h('p', { className: recognition.state === 'failed' ? 'droy-voice-error' : 'droy-description', role: 'status',
-              'data-droy-voice-recognizer-state': recognition.state }, tr(recognition.message)),
-            h(Button, { variant: 'text', onClick: () => target.dispatchEvent(new target.CustomEvent('droy-mobile-open-settings', { detail: { section: 'droy-permissions' } })) }, tr("查看麦克风与语音权限"))),
           h('section', null, h('h3', null, tr("回答朗读与声音")),
-            h('p', { className: 'droy-description' }, tr("每次进入语音对话默认关闭朗读，可在输入框上方开启。")),
+            h('p', { className: 'droy-description' }, tr("选择并保存朗读方式。设置不会自动开始播放。")),
             h(Field, { label: tr("发声方式"), children: h(Choice, { label: tr("发声方式"), value: draft.tts.provider, onChange: value => setDraft(previous => ({
-              ...previous, tts: { ...previous.tts, provider: value, voiceId: value === 'qwen3' ? 'Serena' : '',
-                rate: value === 'qwen3' ? 1 : previous.tts.rate },
-            })), options: [{ value: 'system', label: tr("Android 系统声音") }, { value: 'melo', label: tr("MeloTTS 中文") },
-              { value: 'qwen3', label: 'Qwen3-TTS' }, { value: 'openai', label: tr("自定义语音服务") }] }) }),
+              ...previous, tts: { ...previous.tts, provider: value, voiceId: '',
+                rate: previous.tts.rate },
+            })), options: [{ value: 'system', label: tr("Android 系统声音") }, { value: 'openai', label: tr("自定义语音服务") }] }) }),
             h('p', { className: 'droy-description' }, tr("发声方式决定由哪个引擎生成语音；朗读音色决定它使用哪种声音，不是语言设置。")),
-            localVoice ? h('div', { className: 'droy-voice-model', 'data-droy-voice-model': draft.tts.provider,
-              'data-droy-voice-model-state': model?.state || 'unavailable' },
-              h('p', { className: 'droy-description', role: 'status' }, modelMessage),
-              modelBusy ? h('progress', { max: model.totalBytes || 1, value: model.downloadedBytes || 0, 'aria-label': tr("语音资源下载进度") }) : null,
-              model?.error || modelError ? h('p', { className: 'droy-voice-error', role: 'status' }, tr(modelError || model.error)) : null,
-              h('div', { className: 'droy-voice-actions' },
-                modelError ? h(Button, { variant: 'text', onClick: () => { void refreshModels(); } }, tr("刷新资源状态")) : null,
-                model && !model.ready ? h(Button, { variant: 'outline', disabled: modelAction, 'data-droy-voice-download': true,
-                  onClick: () => { void modelRequest(modelBusy ? 'tts.cancel_download' : 'tts.download'); } },
-                  modelBusy ? tr("取消下载") : model.state === 'failed' ? tr("重新下载") : tr("下载资源（{v0}）", {v0: size(model.totalBytes)})) : null)) : null,
             draft.tts.provider === 'openai' ? h(React.Fragment, null,
               h(Field, { label: tr("TTS 地址"), value: draft.tts.url, onChange: value => patch('tts', 'url', value) }),
               h(Field, { label: tr("TTS 模型"), value: draft.tts.model, onChange: value => patch('tts', 'model', value) }),
               h(Field, { label: 'TTS API Key', value: draft.tts.key, type: 'password', placeholder: config.tts.hasKey ? tr("已保存，留空不修改") : 'API Key', onChange: value => patch('tts', 'key', value) })) : null,
-            h(Field, { label: tr("朗读音色"), children: ['system', 'melo', 'qwen3'].includes(draft.tts.provider) ? h(Choice, { label: tr("朗读音色"), value: draft.tts.voiceId || '', onChange: value => patch('tts', 'voiceId', value),
+            h(Field, { label: tr("朗读音色"), children: draft.tts.provider === 'system' ? h(Choice, { label: tr("朗读音色"), value: draft.tts.voiceId || '', onChange: value => patch('tts', 'voiceId', value),
               options: [{ value: '', label: draft.tts.provider === 'system' ? tr("系统默认") : tr("默认音色") },
                 ...state.voices.filter(voice => voice.provider === draft.tts.provider).map(voice => ({ value: voice.voiceId || voice.id, label: voice.name || voice.id }))] })
               : h('input', { value: draft.tts.voiceId || '', 'aria-label': tr("朗读音色"), placeholder: tr("音色 ID"), onChange: event => patch('tts', 'voiceId', event.target.value) }) }),
-            h(Field, { label: tr("语速"), children: h(Choice, { label: tr("语速"), value: draft.tts.provider === 'qwen3' ? 1 : draft.tts.rate || 1, disabled: draft.tts.provider === 'qwen3', onChange: value => patch('tts', 'rate', Number(value)),
+            h(Field, { label: tr("语速"), children: h(Choice, { label: tr("语速"), value: draft.tts.rate || 1, onChange: value => patch('tts', 'rate', Number(value)),
               options: [{ value: .85, label: tr("慢") }, { value: 1, label: tr("标准") }, { value: 1.15, label: tr("快") }] }) }),
-            draft.tts.provider === 'qwen3' ? h('p', { className: 'droy-description' }, tr("Qwen3-TTS 使用标准语速。")) : null,
-            ['system', 'melo', 'qwen3'].includes(draft.tts.provider) || preview !== 'idle' ? h('div', { className: 'droy-voice-actions' },
-              h(Button, { variant: 'outline', 'data-droy-voice-preview': true, 'aria-busy': preview === 'preparing', disabled: preview === 'idle' && !ttsReady,
+            draft.tts.provider === 'system' || preview !== 'idle' ? h('div', { className: 'droy-voice-actions' },
+              h(Button, { variant: 'outline', 'data-droy-voice-preview': true, 'aria-busy': preview === 'preparing',
                 onClick: () => act(previewVoice()) }, preview === 'idle' ? tr("试听") : tr("停止试听")))
               : h('p', { className: 'droy-description' }, tr("自定义语音服务保存后用于回答朗读。"))),
-          h('section', null, h('h3', null, tr("关键词唤醒")),
-            h(Toggle, { name: 'wake', label: tr("语音唤醒"), checked: state.wake?.enabled ?? config.wake.enabled, disabled: saving || !!state.busy, onChange: value => act((async () => {
-              if (!value || await save(true)) await controller.toggleWake(value);
-            })()) }),
-            h('p', { className: 'droy-description' }, tr("唤醒后新建对话，说“我在”并开始语音输入。")),
-            h(Field, { label: tr("唤醒时机"), children: h(Choice, { label: tr("唤醒时机"), value: draft.wake.timing || 'screen_on', 'data-droy-voice-wake-timing': true, onChange: value => patch('wake', 'timing', value),
-              options: [{ value: 'screen_on', label: tr("仅亮屏时") }, { value: 'foreground', label: tr("仅在 Droy 内") }] }) }),
-            h('p', { className: 'droy-description' }, draft.wake.timing === 'foreground' ? tr("仅在 Droy 位于前台且屏幕解锁时监听。") : tr("屏幕亮起且解锁时监听。")),
-            h('h4', null, tr("唤醒关键词")),
-            h(Field, { label: tr("中文唤醒词"), value: draft.wake.chinese, disabled: false, onChange: value => patch('wake', 'chinese', value) }),
-            h(Field, { label: tr("英文唤醒词"), value: draft.wake.english, disabled: false, onChange: value => patch('wake', 'english', value) }),
-            h('p', { className: 'droy-description', role: 'status' }, tr(state.wake?.message) || tr("唤醒默认关闭")),
-            prep?.state === 'preparing' ? h('progress', { max: prep.totalBytes || 1, value: prep.downloadedBytes || 0, 'aria-label': tr("唤醒资源准备进度") }) : null,
-            prep?.error ? h('p', { className: 'droy-voice-error' }, tr(prep.error)) : null,
-            prep?.error ? h(Button, { variant: 'outline', disabled: prep?.state === 'preparing', 'data-droy-voice-wake-prepare': true,
-              onClick: () => act(controller.request('wake.prepare').then(() => setNotice(tr("正在准备唤醒资源")))) }, tr("重试准备")) : null,
-            !ttsReady && wakeDirty ? h('div', { className: 'droy-voice-actions' },
-              h(Button, { variant: 'outline', 'data-droy-voice-save-wake': true, 'aria-busy': saving, disabled: saving || !!state.busy,
-                onClick: () => act(save(true)) }, saving ? tr("保存中…") : tr("保存唤醒设置"))) : null),
-          h('div', { className: 'droy-voice-actions' }, h(Button, { 'data-droy-voice-save': true, 'aria-busy': saving, disabled: saving || !!state.busy || !ttsReady, onClick: () => act(save()) }, saving ? tr("保存中…") : tr("保存设置"))),
-          renderSlot('droy.voice.audio', {}));
+          h('div', { className: 'droy-voice-actions' }, h(Button, { 'data-droy-voice-save': true, 'aria-busy': saving, disabled: saving || !!state.busy, onClick: () => act(save()) }, saving ? tr("保存中…") : tr("保存设置"))));
       }
       const style = doc.createElement('style'); style.id = 'droy-voice-style'; style.textContent = styles; doc.head.appendChild(style);
-      ctx.slots.inject('conversation.input.activity', () => ctx.slots.register({ name: 'conversation.input.activity', id: 'droy-voice' }, VoiceActivity));
-      ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'droy-voice', order: 30 }, VoiceDock));
-      ctx.slots.inject('droy.voice.activity', () => ctx.slots.register({ name: 'droy.voice.activity', id: 'droy-voice' }, VoiceActivity));
-      ctx.slots.inject('droy.voice.hero', () => ctx.slots.register({ name: 'droy.voice.hero', id: 'droy-voice' }, VoiceDock));
-      ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'droy-voice', order: 16, label: () => tr("语音设置"),
-        children: { 'droy.voice.audio': { kind: 'list', scope: 'root' } } }, VoiceSettings));
-      ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'droy-voice' }, HoldOverlay));
-      const previous = target.DroyVoice; target.DroyVoice = controller;
-      const onStop = () => act(controller.end()), onWake = event => act(controller.handleWake(event.detail || {}));
-      const onBlur = () => { if (controller.getSnapshot().mode === 'hold') act(controller.cancelHold()); };
-      const onHidden = () => { if (doc.hidden) onBlur(); };
-      target.addEventListener('droy-voice-stop', onStop); target.addEventListener('droy-voice-wake', onWake);
-      target.addEventListener('blur', onBlur); doc.addEventListener('visibilitychange', onHidden);
-      controller.initialize();
-      ctx.effect(() => () => {
-        style.remove(); target.removeEventListener('droy-voice-stop', onStop); target.removeEventListener('droy-voice-wake', onWake);
-        target.removeEventListener('blur', onBlur); doc.removeEventListener('visibilitychange', onHidden);
-        if (target.DroyVoice === controller) target.DroyVoice = previous;
-        act(controller.dispose());
-      });
+      ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'droy-voice', order: 16, label: () => tr("语音设置") }, VoiceSettings));
+      act(controller.refresh());
+      ctx.effect(() => () => style.remove());
     }
     return { apply, inject: ['locale', 'slots', 'sessions', 'uiWorkspace', 'workspaces', 'conversation', 'remote'], createDshVoiceAdapter, createVoiceController };
   },

@@ -421,7 +421,7 @@ public final class SetupFlowDeviceTest {
         assertFalse("Setup must not redefine a partner through the old pet-name field",
             ui.truth("!!document.querySelector('#droy-setup-name,#droy-setup-personality')"));
         assertTrue("Setup did not introduce both independent companions",ui.truth("(()=>{const t=document.querySelector('[data-droy-setup]').textContent;return /咔咔|Kaka/.test(t)&&/麦麦|Maimai/.test(t)})()"));
-        assertTrue("The optional pet choice disappeared",ui.truth("[...document.querySelectorAll('[data-droy-setup] details summary')].some(e=>/宠物|pet/i.test(e.textContent))"));
+        assertFalse("Retired pet choices should not appear",ui.truth("[...document.querySelectorAll('[data-droy-setup] details summary')].some(e=>/宠物|pet/i.test(e.textContent))"));
         Object petName=product.getAll().get("petName"),personality=product.getAll().get("companionPersonality");
         type("#droy-setup-address", "Friend");
         capture("personalization-keyboard");

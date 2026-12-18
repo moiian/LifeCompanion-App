@@ -10,7 +10,7 @@ import { persona, defaultCompanionPersona, mobilePersonas, companionPersonas } f
 import { responseLanguagePrompts } from '../prompt.mjs';
 import { companionState } from './fixtures/companion-state.mjs';
 import { COMPANION_CONTEXT } from '../companion.mjs';
-const { TOOL_GROUPS } = await import(new URL('../../generated/dsh/mobile/tool-groups.mjs', import.meta.url));
+const { TOOL_GROUPS } = await import(new URL('../../generated/dsh/node_modules/@droyagent/mobile/tool-groups.mjs', import.meta.url));
 const runtime = fileURLToPath(new URL('../../generated/dsh/',import.meta.url));
 const expectedPresets=['cordis','standard'];
 const expectedDsh=JSON.parse(await readFile(new URL('../../dsh/package.json',import.meta.url),'utf8')).dependencies['@deepseek-ai/dsh'];
@@ -32,10 +32,10 @@ const nativeBridge=createServer(async(req,res)=>{
 });
 await new Promise(resolve=>nativeBridge.listen(0,'127.0.0.1',resolve));
 Object.assign(process.env,{DSH_HOME:home,DROY_RUNTIME_DIR:runtime,DROY_LOCALE:'zh',DROY_WEB_TOKEN:token,DROY_BRIDGE_TOKEN:token,DROY_BRIDGE_PORT:String(nativeBridge.address().port),DROY_WEB_PORT:String(port),DSH_TELEMETRY_DISABLED:'1'});
-await import(new URL('../../generated/dsh/mobile/bootstrap.mjs',import.meta.url));
+await import(new URL('../../generated/dsh/node_modules/@droyagent/mobile/bootstrap.mjs',import.meta.url));
 const {runProfile}=await import(new URL('../../generated/dsh/node_modules/@deepseek-ai/dsh/lib/profile-boot.js',import.meta.url));
 const {createLaunchEnvironmentSnapshot}=await import(new URL('../../generated/dsh/node_modules/@deepseek-ai/dsh-launch-environment/lib/index.js',import.meta.url));
-const { mobilePackageManager }=await import(new URL('../../generated/dsh/mobile/package-manager.mjs',import.meta.url));
+const { mobilePackageManager }=await import(new URL('../../generated/dsh/node_modules/@droyagent/mobile/package-manager.mjs',import.meta.url));
 const {ctx,shutdown}=await runProfile({profile:'mobile',patchFiles:[],args:['--no-open'],packageManager:mobilePackageManager(),environment:createLaunchEnvironmentSnapshot([{source:'process',values:process.env}])});
 // DSH's fatal handler abbreviates errors. Keep monitoring through assertions
 // and shutdown, not just the asynchronous create call.
@@ -69,11 +69,11 @@ try {
  assert.deepEqual(presets.map(x=>x.id).sort(),expectedPresets);
  for(const preset of presets)assert.equal(preset.broken,undefined,`${preset.id}: ${preset.broken}`);
  assert.equal(ctx.agentPresets.defaultId,'standard');
- for(const service of ['pluginManager','ptcRuntime','schedule','skills','permissionPresets','sessionController','terminalController','speechToText'])assert.ok(ctx.get(service),`${service} must be active`);
+ for(const service of ['pluginManager','ptcRuntime','schedule','skills','permissionPresets','sessionController','terminalController'])assert.ok(ctx.get(service),`${service} must be active`);
  assert.equal(ctx.get('productAnalytics'),undefined,'upstream desktop analytics must stay inactive in the mobile profile');
  assert.equal(ctx.get('productTelemetry'),undefined,'the desktop analytics sender must stay inactive in the mobile profile');
- assert.ok(ctx.speechToText.listProviders().some(provider=>provider.id==='droy-sensevoice-local'),'Android native speech provider must be registered in the actual profile');
- assert.ok([...ctx.registry.values()].some(runtime=>[...runtime.fibers].some(fiber=>fiber.entry?.options?.name==='@deepseek-ai/dsh-experimental-client-ui-voice-input'&&!fiber.entry.disabled)),'DSH voice plugin must be enabled in the actual profile');
+ assert.ok(!ctx.get('speechToText') && !ctx.get('speechController'),'Retired speech registry and API stay unmounted');
+ assert.ok(!tools.includes('audio_transcribe') && !tools.includes('audio_transcript_read') && !tools.includes('audio_transcription_stop'));
  assert.ok(ctx.get('sessionController'),'chat controller must be active');
  assert.ok(ctx.get('droyInitialization')?.ready);assert.ok(ctx.get('droyLifecycle'));
  const companionDeadline=Date.now()+5000;while(!ctx.get('droyCompanions')&&Date.now()<companionDeadline)await new Promise(resolve=>setTimeout(resolve,10));
@@ -140,7 +140,7 @@ try {
     assert.ok(text.includes(responseLanguagePrompts[language]), `${agentPreset}: current response language ${language}`);
     assert.ok(!text.includes(mobilePersonas[language === 'en' ? 'zh' : 'en']), 'no stale built-in product template');
     const manual = localized.contexts.find(context => context.name === 'droy:loaded-tool-instructions')?.text;
-    assert.ok(manual?.includes(language === 'en' ? 'Choose the sound source' : '涉及声音时按任务选择音源'), 'already loaded manuals follow the current setting');
+    assert.ok(manual?.includes(language === 'en' ? 'Use standalone microphone or playback capture' : '独立录音使用麦克风或应用内录'), 'already loaded manuals follow the current setting');
     if (language === 'en') {
       const checkDescriptions = value => {
         if (Array.isArray(value)) value.forEach(checkDescriptions);
@@ -173,7 +173,7 @@ try {
  console.log('COMPANION_SMOKE_STAGE created');
  assert.equal(ctx.agentPresets.composedPreset(companionAgent.ctx),'standard','low-level companion creation must actually mount Standard');
  console.log('COMPANION_SMOKE_STAGE bound');
- const {resolvePlannerCompactor}=await import(new URL('../../generated/dsh/mobile/companions/context-pressure.mjs',import.meta.url));
+ const {resolvePlannerCompactor}=await import(new URL('../../generated/dsh/node_modules/@droyagent/mobile/companions/context-pressure.mjs',import.meta.url));
  const companionEngine=resolvePlannerCompactor(companions.ctx,companionAgent);
  assert.ok(companionEngine,'owned companion resolves its actual preset compactor from the production host scope');
  // Cordis rebinds tracked services to the caller via a new proxy on each
@@ -226,7 +226,7 @@ try {
  assert.ok(ctx.tools.schemas().some(tool=>tool.name==='android_observe'),'disabling notification plugin retains Android Use');
  assert.equal((await notificationControl()).enabled,false,'host enablement route remains reachable while notification plugin is unloaded');
  const disabledPatch=await readFile(join(home,'profiles/mobile/cordis.patch.yml'),'utf8');
- const disabledBoot=spawnSync(process.execPath,[join(runtime,'mobile/bootstrap.mjs')],{env:process.env});assert.equal(disabledBoot.status,0);
+ const disabledBoot=spawnSync(process.execPath,[join(runtime,'node_modules/@droyagent/mobile/bootstrap.mjs')],{env:process.env});assert.equal(disabledBoot.status,0);
  assert.equal(await readFile(join(home,'profiles/mobile/cordis.patch.yml'),'utf8'),disabledPatch,'bootstrap preserves disabled plugin choice');
  const enabled=await notificationControl(true);assert.equal(enabled.application,'applied');assert.equal(enabled.enabled,true);
  assert.equal((await ctx.get('droyNotifications').channels()).tasksEnabled,false,'plugin reload preserves Android-owned task notification preferences');
@@ -240,7 +240,7 @@ try {
  assert.ok((await readFile(join(home,'profiles/mobile/cordis.patch.yml'),'utf8')).includes('dark'));
  await ctx.settings.mutate('locale',[{op:'set',path:['preference'],value:'en'}]);
  const userPatch=await readFile(join(home,'profiles/mobile/cordis.patch.yml'),'utf8');
- const bootstrap=spawnSync(process.execPath,[join(runtime,'mobile/bootstrap.mjs')],{env:process.env});assert.equal(bootstrap.status,0);
+ const bootstrap=spawnSync(process.execPath,[join(runtime,'node_modules/@droyagent/mobile/bootstrap.mjs')],{env:process.env});assert.equal(bootstrap.status,0);
  assert.equal(await readFile(join(home,'profiles/mobile/cordis.patch.yml'),'utf8'),userPatch,'bootstrap must preserve user settings byte for byte');
  const badOrigin=await fetch(`http://127.0.0.1:${port}/`,{headers:{...authenticated,origin:'https://example.invalid'}});assert.equal(badOrigin.status,401);
  await ctx.workspaceRegistry.delete(initial[0].id);

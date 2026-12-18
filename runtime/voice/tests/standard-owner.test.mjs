@@ -79,118 +79,14 @@ async function fixture(t, options = {}) {
     return { status: response.status, value, result: value.result };
   } };
 }
-test('real HTTP start receipts distinguish two operations on the same session and every control keeps the UUID', async t => {
-  const f = await fixture(t), a = randomUUID(), b = randomUUID();
-  const responses = await Promise.all([f.post('start', a, { sessionId: 'same-r' }), f.post('start', b, { sessionId: 'same-r' })]);
-  assert.equal(responses.filter(row => row.status === 200).length, 1); assert.equal(f.captures(), 1);
-  const winner = f.media.voiceOperationId, other = winner === a ? b : a;
-  const repeated = await f.post('start', winner, { sessionId: 'same-r' });
-  assert.equal(repeated.result.voiceOperationId, winner); assert.equal(f.captures(), 1);
-  for (const [operation, rest] of [['poll', { cursor: 0 }], ['mute', { muted: true }], ['speak', { text: 'Synthetic reply.' }],
-    ['play', { audio: 'AAA=', sampleRate: 24000 }], ['clear_playback', { responseId: 'tts:0' }], ['stop_speaking', {}], ['stop', {}]]) {
-    const refused = await f.post(operation, other, rest);
-    assert.equal(refused.status, 409, operation); assert.equal(refused.value.error.code, 'VOICE_OWNER_MISMATCH', operation);
-    assert.equal((await f.post(operation, undefined, rest)).status, 409, `legacy ${operation}`);
+test('legacy calls and wakes cannot acquire a microphone or a new owner even with valid operation IDs', async t=>{
+  const f=await fixture(t);
+  for(const op of ['start','wake.consume','wake.configure','wake.claim']) {
+    assert.equal((await f.post(op,randomUUID(),{sessionId:'same-r'})).status,410);
   }
-  assert.equal(f.media.state, 'recording');
-  assert.equal((await f.post('poll', winner)).result.voiceOperationId, winner);
-  assert.equal((await f.post('mute', winner, { muted: false })).status, 200);
-  const stopped = await f.post('stop', winner);
-  assert.equal(stopped.result.state, 'ended'); assert.equal(stopped.result.voiceOperationId, winner);
-  assert.deepEqual(f.calls.filter(row => row.operation === 'stop').map(row => row.voiceOperationId), [other, undefined, winner]);
-});
-test('owner scopes cancel late TTS without allowing an old stop to affect the next operation', async t => {
-  const gate = deferred(), entered = deferred();
-  const f = await fixture(t, { remote: true, fetchImpl: async () => { entered.resolve(); await gate.promise; return new Response(Buffer.alloc(480)); } });
-  const a = randomUUID(), b = randomUUID(); await f.post('start', a, { sessionId: 'same-r' });
-  const oldSpeech = f.post('speak', a, { text: 'Synthetic old request.', sessionId: 'same-r' }); await entered.promise;
-  await f.post('stop', a); await f.post('start', b, { sessionId: 'same-r' });
-  assert.equal((await f.post('speak', b, { text: 'Synthetic new reply.', provider: 'system', sessionId: 'same-r' })).status, 200);
-  gate.resolve(); assert.deepEqual((await oldSpeech).result, { cancelled: true });
-  const before = f.calls.filter(row => row.operation === 'stop_speaking' || row.operation === 'clear_playback').length;
-  assert.equal((await f.post('stop_speaking', a)).value.error.code, 'VOICE_OWNER_MISMATCH');
-  assert.equal((await f.post('stop', a)).value.error.code, 'VOICE_OWNER_MISMATCH');
-  assert.equal(f.calls.filter(row => row.operation === 'stop_speaking' || row.operation === 'clear_playback').length, before);
-  assert.equal(f.media.voiceOperationId, b); assert.equal(f.media.state, 'recording'); assert.equal(f.media.speaking, true);
-  assert.equal(f.calls.some(row => row.operation === 'play' && row.voiceOperationId === a), false);
-});
-test('retired and never-started stopped operations cannot capture after the next operation ends', async t => {
-  const f = await fixture(t), a = randomUUID(), b = randomUUID(), neverStarted = randomUUID();
-  await f.post('start', a, { sessionId: 'same-r' }); await f.post('stop', a);
-  assert.equal((await f.post('speak', a, { text: 'Late retired speech.' })).status, 409);
-  assert.equal(f.calls.some(row => row.operation === 'speak'), false);
-  await f.post('start', b, { sessionId: 'same-r' });
-  assert.equal((await f.post('stop', neverStarted)).status, 409);
-  assert.equal(f.media.state, 'recording'); assert.equal(f.media.voiceOperationId, b);
-  await f.post('stop', b);
-  assert.equal((await f.post('start', a, { sessionId: 'same-r' })).status, 409);
-  assert.equal((await f.post('start', neverStarted, { sessionId: 'same-r' })).status, 409);
-  assert.equal(f.captures(), 2); assert.equal(f.media.state, 'ended'); assert.equal(f.media.voiceOperationId, b);
-});
-test('a delayed owner check cannot authorize stale local output after a new operation has started', async t => {
-  const entered = deferred(), gate = deferred(); let waitStatus = false;
-  const f = await fixture(t, { intercept: async (input, media) => {
-    if (waitStatus && input.operation === 'status') { waitStatus = false; const snapshot = { ...media }; entered.resolve(); await gate.promise; return snapshot; }
-  } });
-  const a = randomUUID(), b = randomUUID(); await f.post('start', a, { sessionId: 'same-r' });
-  waitStatus = true; const oldSpeech = f.post('speak', a, { text: 'Synthetic delayed speech.' }); await entered.promise;
-  await f.post('stop', a); await f.post('start', b, { sessionId: 'same-r' }); gate.resolve();
-  assert.equal((await oldSpeech).value.error.code, 'VOICE_OWNER_MISMATCH');
-  assert.equal(f.media.voiceOperationId, b); assert.equal(f.media.speaking, false);
-  assert.ok(f.calls.some(row => row.operation === 'speak' && row.voiceOperationId === a));
-});
-test('a delayed successful start receipt cannot cancel the next owners speech queue', async t => {
-  const a = randomUUID(), b = randomUUID(), started = deferred(), oldReceipt = deferred(), speaking = deferred(), audio = deferred();
-  let speechSignal;
-  const f = await fixture(t, { remote: true, intercept: async (input, media) => {
-    if (input.operation === 'start' && input.voiceOperationId === a) {
-      Object.assign(media, { state: 'recording', voiceOperationId: a, sessionId: input.sessionId, captureId: 'synthetic-old-capture' });
-      const receipt = { ...media }; started.resolve(); await oldReceipt.promise; return receipt;
-    }
-  }, fetchImpl: async (_url, options) => { speechSignal = options.signal; speaking.resolve(); await audio.promise; return new Response(Buffer.alloc(480)); } });
-  const starting = f.post('start', a, { sessionId: 'r' }); await started.promise;
-  await f.post('stop', a); await f.post('start', b, { sessionId: 'r' });
-  const currentSpeech = f.post('speak', b, { text: 'Synthetic current reply.' }); await speaking.promise;
-  oldReceipt.resolve(); assert.equal((await starting).status, 200); assert.equal(speechSignal.aborted, false);
-  audio.resolve(); assert.equal((await currentSpeech).status, 200);
-  assert.ok(f.calls.some(row => row.operation === 'play' && row.voiceOperationId === b));
-  assert.equal(f.media.voiceOperationId, b); assert.equal(f.media.speaking, true);
-});
-test('one operation stopping during another operation configuration read cannot cancel the latter start', async t => {
-  const gate = deferred(), entered = deferred();
-  const f = await fixture(t, { read: async () => { entered.resolve(); return gate.promise; } });
-  const a = randomUUID(), b = randomUUID(); const start = f.post('start', a, { sessionId: 'r' }); await entered.promise;
-  assert.equal((await f.post('stop', b)).status, 409);
-  gate.resolve({ entries: { standard: true } }); const receipt = await start;
-  assert.equal(receipt.result.voiceOperationId, a); assert.equal(f.captures(), 1);
-});
-test('stopping the same pending operation cancels its late start without recording', async t => {
-  const gate = deferred(), entered = deferred();
-  const f = await fixture(t, { read: async () => { entered.resolve(); return gate.promise; } }), a = randomUUID();
-  const starting = f.post('start', a, { sessionId: 'r' }); await entered.promise; await f.post('stop', a);
-  gate.resolve({ entries: { standard: true } }); const result = (await starting).result;
-  assert.equal(result.reason, 'cancelled_start'); assert.equal(result.voiceOperationId, null); assert.equal(f.captures(), 0);
-});
-test('wake consume, claim and release keep operation and event identities through real HTTP', async t => {
-  const f = await fixture(t), a = randomUUID(), b = randomUUID();
-  const consumed = (await f.post('wake.consume', a, { eventId: 17 })).result;
-  assert.equal(consumed.startingEventId, 17); assert.equal(consumed.startingVoiceOperationId, a); assert.equal(consumed.voiceOperationId, null);
-  assert.equal((await f.post('wake.claim', a)).result.voiceOperationId, a);
-  assert.equal((await f.post('wake.release', b)).value.error.code, 'VOICE_OWNER_MISMATCH');
-  assert.equal((await f.post('wake.status')).result.startingVoiceOperationId, a);
-  const released = (await f.post('wake.release', a)).result;
-  assert.equal(released.voiceOperationId, null); assert.equal(released.startingEventId, 0);
-  for (const call of f.calls.filter(row => ['wake.consume', 'wake.claim', 'wake.release'].includes(row.operation)))
-    assert.ok(call.voiceOperationId === a || call.voiceOperationId === b);
-});
-test('invalid operation IDs are rejected before native access and owner failures have paired safe copy', async t => {
-  for (const locale of ['en', 'zh']) {
-    const f = await fixture(t, { locale });
-    for (const value of ['', null, 17, '../../capture']) assert.equal((await f.post('start', value, { sessionId: 'r' })).value.error.code, 'VOICE_OPERATION_INVALID');
-    assert.equal(f.calls.length, 0);
-    const a = randomUUID(); await f.post('start', a, { sessionId: 'r' });
-    const failure = await f.post('poll');
-    assert.equal(failure.value.error.code, 'VOICE_OPERATION_REQUIRED');
-    assert.match(failure.value.error.message, locale === 'zh' ? /语音/u : /voice/u);
-  }
+  assert.equal(f.captures(),0); assert.equal(f.calls.length,0);
+  assert.equal((await f.post('wake.status')).result.enabled,false);
+  assert.equal((await f.post('speak',randomUUID(),{text:'stale owner'})).status,409);
+  assert.equal((await f.post('speak',undefined,{text:'unscoped ordinary readout'})).status,200);
+  assert.equal((await f.post('speak','malformed',{text:'no disclosure'})).status,400);
 });

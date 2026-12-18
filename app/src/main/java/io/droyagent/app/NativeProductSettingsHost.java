@@ -33,7 +33,7 @@ public final class NativeProductSettingsHost {
             if (observing.compareAndSet(true, false)) preferences.unregisterOnSharedPreferenceChangeListener(listener);
         };
     }
-    public JSONArray builtInPets() throws Exception { return BuiltInPets.catalog(context); }
+    public JSONArray builtInPets() throws Exception { return new JSONArray(); }
     public JSONObject snapshot(String section) throws Exception {
         return switch (section) {
             case "browser-network" -> new JSONObject()
@@ -45,7 +45,7 @@ public final class NativeProductSettingsHost {
                 .put("returnToDroyOnCompletion", preferences.getBoolean("returnToDroyOnCompletion", true));
             case "notifications" -> NotificationManagement.get(context).state(true);
             case "proactive" -> ProactiveNotifications.get(context).status(true);
-            case "pet" -> new JSONObject().put("petEnabled", preferences.getBoolean("petEnabled", true))
+            case "pet" -> new JSONObject().put("petEnabled", false)
                 .put("petExternalDisplay", PetOverlay.displayMode(context, false))
                 .put("petInternalDisplay", PetOverlay.displayMode(context, true))
                 .put("petId", preferences.getString("petId", "default"))
@@ -62,6 +62,7 @@ public final class NativeProductSettingsHost {
         throw new IllegalArgumentException("unsupported_preference");
     }
     public void setDisplay(String key, Object value) throws Exception {
+        if (key.startsWith("pet")) throw PetOverlay.unavailable();
         Object checked = checkedDisplay(key, value);
         SharedPreferences.Editor editor = preferences.edit();
         if (checked instanceof Boolean) editor.putBoolean(key, (Boolean) checked);
@@ -125,10 +126,7 @@ public final class NativeProductSettingsHost {
         context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
     }
     public android.view.View createPetPreview() {
-        PetSpriteView preview = new PetSpriteView(context);
-        preview.setContentDescription(NativeLocale.text("宠物形象", "Pet appearance"));
-        preview.showState("idle", true);
-        return preview;
+        throw PetOverlay.unavailable();
     }
     public void selectPet(String id) throws Exception { PetOverlay.select(context, id); }
     /** Call from the Android main thread: preview owns overlay views. */

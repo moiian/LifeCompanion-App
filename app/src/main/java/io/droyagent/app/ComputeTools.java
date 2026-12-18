@@ -51,7 +51,7 @@ final class ComputeTools {
         try {
             writeMetadata(directory, metadata);
             File runtime = RuntimeInstaller.install(context);
-            byte[] runnerBytes = Files.readAllBytes(new File(runtime, "mobile/compute-runner.mjs").toPath());
+            byte[] runnerBytes = Files.readAllBytes(new File(runtime, "node_modules/@droyagent/mobile/compute-runner.mjs").toPath());
             if (runnerBytes.length > 32768) throw new IOException("Invalid compute runner");
             String runner = new String(runnerBytes, StandardCharsets.UTF_8);
             JSONObject request = new JSONObject().put("code", code).put("input", input).put("timeoutMs", timeout);

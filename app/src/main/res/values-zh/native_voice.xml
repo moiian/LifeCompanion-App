@@ -95,4 +95,5 @@
     <string name="native_voice_connection">服务配置</string>
     <string name="native_voice_words">唤醒词</string>
     <string name="native_voice_reset_rate">恢复默认</string>
+    <string name="native_voice_confirm_provider">原音色已停用，请保存朗读方式后再使用。</string>
 </resources>

@@ -26,8 +26,6 @@ internal fun NativeToolsPdfPreview(preview: NativeToolPreview, modifier: Modifie
     var index by remember(file) { mutableIntStateOf(0) }
     var pageCount by remember(file) { mutableIntStateOf(0) }
     Column(modifier) {
-        if (preview.missingFonts.isNotEmpty()) Text(stringResource(R.string.native_tools_missing_fonts, preview.missingFonts.joinToString(", ")),
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val width = with(LocalDensity.current) { maxWidth.roundToPx() }.coerceIn(1, 2048)
             val page by produceState<PdfPreview>(PdfPreview.Loading, file, index, width) {

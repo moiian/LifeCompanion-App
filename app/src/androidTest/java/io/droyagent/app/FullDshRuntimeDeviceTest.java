@@ -177,10 +177,10 @@ public class FullDshRuntimeDeviceTest {
             await new Promise(resolve => reservation.listen(0,'127.0.0.1',resolve));
             process.env.DROY_WEB_PORT = String(reservation.address().port);
             await new Promise(resolve => reservation.close(resolve));
-            await load('mobile/bootstrap.mjs');
+            await load('node_modules/@droyagent/mobile/bootstrap.mjs');
             const { runProfile } = await load('node_modules/@deepseek-ai/dsh/lib/profile-boot.js');
             const { createLaunchEnvironmentSnapshot } = await load('node_modules/@deepseek-ai/dsh-launch-environment/lib/index.js');
-            const { mobilePackageManager } = await load('mobile/package-manager.mjs');
+            const { mobilePackageManager } = await load('node_modules/@droyagent/mobile/package-manager.mjs');
             const {ctx,shutdown} = await runProfile({profile:'mobile',patchFiles:[],args:['--no-open'],
               packageManager:mobilePackageManager(),environment:createLaunchEnvironmentSnapshot([{source:'process',values:process.env}])});
             try {

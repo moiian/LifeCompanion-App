@@ -1021,7 +1021,7 @@ public final class TouchNavigationDeviceTest {
         String script = """
                 import {pathToFileURL} from 'node:url';
                 const base=process.env.DROY_RUNTIME_DIR;
-                await import(pathToFileURL(base+'/mobile/bootstrap.mjs'));
+                await import(pathToFileURL(base+'/node_modules/@droyagent/mobile/bootstrap.mjs'));
                 const {runProfile}=await import(pathToFileURL(base+'/node_modules/@deepseek-ai/dsh/lib/profile-boot.js'));
                 const {createLaunchEnvironmentSnapshot}=await import(pathToFileURL(base+'/node_modules/@deepseek-ai/dsh-launch-environment/lib/index.js'));
                 const {createUserMessage}=await import(pathToFileURL(base+'/node_modules/@deepseek-ai/dsh-llm/lib/index.js'));

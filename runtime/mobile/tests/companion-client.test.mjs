@@ -444,36 +444,19 @@ test('shared outline icons preserve multi-path details and remain decorative wit
   f.ui.state.dispose();
 });
 
-test('queued voice gesture updates survive preparation failure, cancellation and completion in both languages', async () => {
-  for (const language of ['zh', 'en']) for (const terminal of ['failure', 'cancel', 'finish']) {
-    const pending = deferred(); let cancelled = 0, finished = 0;
-    const handle = { async cancel() { cancelled++; }, async finish() { finished++; return { text: 'A fictional transcript' }; } };
+test('companion chat no longer exposes recording, while draft text remains available', async () => {
+  for (const language of ['zh', 'en']) {
     const f = companionUiFixture(path => path === '' ? root() : { messages: [], status: { phase: 'idle' } }, language,
-      { deferUpdates: true, recording: { start: () => pending.promise } });
-    const composer = () => {
-      const node = treeNodes(f.render()).find(node => node.type.name === 'Composer');
-      return f.callComponent(node.type, node.props);
-    };
+      { recording: { start: () => assert.fail('Retired chat recording must never acquire the microphone') } });
     try {
       await f.ui.state.initialize(); f.ui.state.open('kaka'); await tick();
       f.ui.state.setDraft('kaka', { text: 'Keep the existing draft' });
-      treeNodes(composer()).find(node => node.props['aria-label'] === loaded.DROY_COMPANION_COPY[language].voiceMode).props.onClick();
-      f.flushUpdates();
-      const hold = treeNodes(composer()).find(node => node.props.className === 'droy-im-hold');
-      const starting = hold.props.onPointerDown({ clientX: 0, clientY: 0, currentTarget: {}, preventDefault() {} });
-      if (terminal === 'finish') { pending.resolve(handle); await starting; f.flushUpdates(); }
-      hold.props.onPointerMove({ clientX: 90, clientY: 0 });
-      if (terminal === 'failure') { pending.reject(new Error('FICTIONAL_RECORDING_DENIED')); await starting; }
-      if (terminal === 'cancel') { hold.props.onPointerCancel(); pending.resolve(handle); await starting; }
-      if (terminal === 'finish') await hold.props.onPointerUp();
-      assert.doesNotThrow(() => f.flushUpdates(), language + ': queued move after ' + terminal);
-      assert.equal(treeNodes(composer()).some(node => node.props.className?.startsWith('droy-im-recording')), false);
-      assert.equal(f.ui.state.getSnapshot().screen, 'chat');
-      assert.equal(f.calls.some(call => call.method === 'POST'), false, 'These gestures must not send a message');
-      assert.equal(cancelled, terminal === 'cancel' ? 1 : 0);
-      assert.equal(finished, terminal === 'finish' ? 1 : 0);
-      assert.equal(f.ui.state.draft('kaka').text,
-        terminal === 'finish' ? 'Keep the existing draft\nA fictional transcript' : 'Keep the existing draft');
+      const node = treeNodes(f.render()).find(node => node.type.name === 'Composer');
+      const controls = treeNodes(f.callComponent(node.type, node.props));
+      assert.ok(!controls.some(node => node.props['aria-label'] === loaded.DROY_COMPANION_COPY[language].voiceMode
+        || node.props.className === 'droy-im-hold'));
+      assert.equal(f.ui.state.draft('kaka').text, 'Keep the existing draft');
+      assert.equal(f.calls.some(call => call.method === 'POST'), false);
     } finally { f.ui.dispose(); }
   }
 });

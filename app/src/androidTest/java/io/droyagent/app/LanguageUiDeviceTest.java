@@ -131,13 +131,7 @@ public final class LanguageUiDeviceTest {
     }
 
     private static void inspectRelatedSettings(Instrumentation instrumentation, Context context, DeviceUi ui, String language) throws Exception {
-        ui.tap("[data-droy-action=openPetStudio]");
-        DeviceUi.await("The companion editor did not open", 10000,
-            () -> ui.truth("!!document.querySelector('[data-droy-pet-studio]')"));
-        ui.evaluate("document.querySelector('[data-droy-pet-studio]').scrollIntoView({block:'start',behavior:'instant'})");
-        capture(instrumentation, context, ui, language + "-companion");
-        ui.evaluate("document.querySelector('.droy-pet-form').scrollIntoView({block:'start',behavior:'instant'})");
-        capture(instrumentation, context, ui, language + "-companion-form");
+        assertFalse(ui.truth("!!document.querySelector('[data-droy-action=openPetStudio]')"));
         ui.tap("[data-droy-settings-section=droy-permissions]");
         DeviceUi.await("The permission catalog did not load", 10000,
             () -> ui.truth("document.querySelectorAll('[data-droy-preference]').length>20"));

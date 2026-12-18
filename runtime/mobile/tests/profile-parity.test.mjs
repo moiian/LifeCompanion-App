@@ -42,9 +42,7 @@ test('mobile retains upstream capabilities and registers only the two selected b
   assert.equal(byId.get('droy-voice')?.name,'@droyagent/voice');
   assert.equal(byId.get('droy-attachments').config.maxImagesPerMessage,10);
   assert.equal(byId.get('droy-notifications')?.disabled,undefined);
-  assert.equal(byId.get('speech-to-text')?.config.defaultProvider,'droy-sensevoice-local');
-  assert.equal(byId.get('api-speech-to-text')?.disabled,undefined);
-  assert.notEqual(byId.get('ui-voice-input')?.disabled,true);
+  for(const retired of ['speech-to-text','api-speech-to-text','ui-voice-input']) assert.equal(byId.has(retired),false);
   assert.equal(byId.has('speech-to-text-sensevoice'),false,'Android uses the native recognizer rather than desktop Node binaries');
   assert.equal(byId.get('droy-skills')?.name,'@deepseek-ai/dsh-skill-filesystem');
   assert.equal(byId.get('droy-skills').config.providerName,'droy-android');

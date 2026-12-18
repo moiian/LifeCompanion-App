@@ -68,7 +68,7 @@ public class PersistentPluginsDeviceTest {
             const profile = join(home, 'profiles/mobile');
             const modules = join(profile, 'node_modules');
             const load = relative => import(pathToFileURL(join(runtime, relative)).href);
-            const { mobilePackageManager } = await load('mobile/package-manager.mjs');
+            const { mobilePackageManager } = await load('node_modules/@droyagent/mobile/package-manager.mjs');
             const { runProfilePnpm } = await load('node_modules/@deepseek-ai/dsh-plugin-manager/lib/types/operations.js');
             assert.equal(process.platform, 'android');
             function checked(args, selectedRuntime = runtime) {
@@ -81,7 +81,7 @@ public class PersistentPluginsDeviceTest {
               return completed.stdout.trim();
             }
             function bootstrap(selectedRuntime) {
-              checked(['--expose-internals', join(selectedRuntime, 'mobile/bootstrap.mjs')], selectedRuntime);
+              checked(['--expose-internals', join(selectedRuntime, 'node_modules/@droyagent/mobile/bootstrap.mjs')], selectedRuntime);
               assert.equal(lstatSync(modules).isDirectory(), true);
               assert.equal(lstatSync(modules).isSymbolicLink(), false);
             }

@@ -683,7 +683,7 @@ public class AndroidUseDeviceTest {
             try (ZipInputStream archive = new ZipInputStream(context.getAssets().open("dsh-runtime.zip"))) {
                 ZipEntry entry;
                 while ((entry = archive.getNextEntry()) != null) {
-                    if (entry.getName().equals("mobile/png.mjs")) {
+                    if (entry.getName().equals("node_modules/@droyagent/mobile/png.mjs")) {
                         try (FileOutputStream out = new FileOutputStream(decoder)) { RuntimeInstaller.copy(archive, out); }
                         break;
                     }

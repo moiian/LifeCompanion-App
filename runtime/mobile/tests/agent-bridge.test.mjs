@@ -186,12 +186,12 @@ test('partial sequence and unknown submission are returned to the model without 
   assert.deepEqual(f.errors,[]);
 });
 
-test('audio capture survives a normal real-agent idle and native transcription uses its own job endpoint', async t => {
+test('audio capture survives a normal real-agent idle without implicit transcription', async t => {
   let recording = false;
   const fixture = await harness([
     tool('audio-start', 'android_audio_start', { source: 'microphone', saveFile: false }), text('录音已开始。'),
     tool('audio-status', 'android_audio_status', { captureId: 'capture-contract' }),
-    tool('audio-transcribe', 'audio_transcribe', { captureId: 'capture-contract' }), text('已开启实时转写。'),
+    text('已查询录音。'),
   ], async call => {
     if (call.path === '/task/end') return { ok: true, result: {} };
     if (call.path === '/audio') {
@@ -209,9 +209,9 @@ test('audio capture survives a normal real-agent idle and native transcription u
   await fixture.run('开始录音，不保存文件');
   await eventually(() => fixture.requests.some(call => call.path === '/task/end'), 'first audio turn release');
   assert.equal(recording, true);
-  await fixture.run('查询刚才录音，并开启实时转写');
+  await fixture.run('查询刚才录音');
   assert.deepEqual(fixture.requests.filter(call => call.path === '/tool').map(call => call.action), ['audio_start', 'audio_status']);
-  assert.equal(fixture.requests.filter(call => call.path === '/audio').length, 1);
+  assert.equal(fixture.requests.filter(call => call.path === '/audio').length, 0);
   assert.equal(fixture.errors.length, 0);
 });
 
@@ -235,33 +235,6 @@ test('explicit cancellation of a real DSH turn stops only the capture created by
   await eventually(() => fixture.requests.some(call => call.path === '/task/end'), 'cancelled audio release');
   assert.deepEqual(fixture.requests.filter(call => call.path === '/tool').map(call => call.action), ['audio_start', 'audio_stop']);
   assert.equal(recording, false);
-});
-
-test('cancelling a new transcription turn preserves the earlier persistent recording', async t => {
-  const thinking = deferred(); let recording = false, jobStopped = false;
-  const fixture = await harness([
-    tool('old-audio', 'android_audio_start', { source: 'microphone', saveFile: false }), text('录音正在继续。'),
-    tool('new-transcript', 'audio_transcribe', { captureId: 'earlier-capture' }),
-    options => new Promise((_, reject) => {
-      thinking.resolve(); options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
-    }),
-  ], async call => {
-    if (call.path === '/task/end') return { ok: true, result: {} };
-    if (call.path === '/audio') {
-      if (call.operation === 'stop_transcription') jobStopped = true;
-      return { ok: true, result: { transcriptId: 'new-job', state: jobStopped ? 'cancelled' : 'running', finished: jobStopped } };
-    }
-    assert.equal(call.action, 'audio_start', 'the earlier capture must not be stopped with the new turn');
-    recording = true;
-    return { ok: true, result: { captureId: 'earlier-capture', state: 'recording', fileReady: false } };
-  });
-  t.after(() => fixture.close());
-  await fixture.run('开始录音');
-  const running = fixture.run('为刚才录音开启转写，然后继续处理任务');
-  await thinking.promise; fixture.agent.cancel({ kind: 'user' }); await running;
-  await eventually(() => jobStopped, 'new transcription cancelled');
-  assert.equal(recording, true);
-  assert.deepEqual(fixture.requests.filter(call => call.path === '/tool').map(call => call.action), ['audio_start']);
 });
 
 test('repeated model tool-call ids in later turns do not reuse an earlier native audio start', async t => {

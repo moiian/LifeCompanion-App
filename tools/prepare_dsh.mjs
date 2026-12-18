@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { deduplicateZod } from './runtime_dedup.mjs';
 import { patchVision } from "./mobile_vision_patch.mjs";
 import { cp, mkdir, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { join, resolve, dirname } from 'node:path';
@@ -17,7 +18,6 @@ import { patchNativeCompanionMaintenance } from './native_companion_maintenance_
 import { patchNativeMaintenanceWebServer, patchNativeMaintenanceGateway } from './native_maintenance_admission_patch.mjs';
 import { patchNativeScheduleMaintenance } from './native_schedule_maintenance_patch.mjs';
 import { patchMediaCommandMenu } from '../runtime/media-input/upstream-patch.mjs';
-import { patchVoiceInput } from '../runtime/voice/upstream-patch.mjs';
 import { patchPrivacyLlm, patchPrivacyPiAi, patchExecutionMcp, patchExecutionFileMode, patchRequiredLoader, patchRequiredPluginManager, patchRequiredPluginManagerPatch } from '../runtime/privacy/upstream-patch.mjs';
 import { patchConversationBranding, patchSidebarBranding, patchModelsBranding, patchAccountBranding, patchProductCopy, patchEntryCustomizationCopy, patchSpaceCopy, patchPresetCopy, patchShortcutBranding, patchFrontendBranding, patchWebManifestBranding } from './mobile_brand_patch.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,10 +43,11 @@ const mobileClient = composeMobileClient(
   await readFile(join(root, 'runtime/mobile/touch.js'), 'utf8'),
   await readFile(join(root, 'runtime/mobile/token-usage-client.js'), 'utf8'),
 );
-for (const destination of [join(staging, 'mobile'), join(staging, 'node_modules/@droyagent/mobile')]) {
+await rm(join(staging, 'mobile'), { recursive: true, force: true }); // old --refresh-mobile staging
+{
+  const destination = join(staging, 'node_modules/@droyagent/mobile');
   await rm(destination, { recursive: true, force: true });
   await cp(join(root, 'runtime/mobile'), destination, { recursive: true, filter: path => path.split('/').pop() !== 'tests' });
-  await cp(join(root, 'app/src/main/assets/pet'), join(destination, 'assets/pets'), { recursive: true });
   await writeFile(join(destination, 'client.js'), mobileClient);
 }
 const nodeModules = join(staging, 'node_modules');
@@ -161,14 +162,13 @@ await patch('@deepseek-ai/dsh-client-locale/lib/client.js', text => patchSpaceCo
 await patch('@deepseek-ai/dsh-client-ui-directory-picker-browse/lib/client.js', patchSpaceCopy);
 await patch('@deepseek-ai/dsh-client-ui-reference/lib/client.js', patchSpaceCopy);
 await patch('@deepseek-ai/dsh-client-ui-agent-preset/lib/client.js', patchPresetCopy);
-await patch('@deepseek-ai/dsh-experimental-client-ui-voice-input/lib/client.js', patchVoiceInput);
 await patch('@deepseek-ai/dsh-client-ui-input-trigger/lib/client.js', patchInputTrigger);
 await patch('@deepseek-ai/dsh-client-ui-commands/lib/client.js', patchMediaCommandMenu);
 await patch('@deepseek-ai/dsh-client-ui-sidebar/lib/client.js', text => patchSidebarBranding(patchSidebar(text)));
 await patch('@deepseek-ai/dsh-client-ui-settings-account/lib/client.js', patchAccountBranding);
 await patch('@deepseek-ai/dsh-client-ui-entry-customization/lib/client.js', patchEntryCustomizationCopy);
 await patch('@deepseek-ai/dsh-client-ui-plugin-manager/lib/client.js', text => patchProductCopy(text, 2));
-await patch('@deepseek-ai/dsh-client-ui-sidebar-documentpreview/lib/client.js', text => patchProductCopy(text, 2));
+await patch('@deepseek-ai/dsh-client-ui-sidebar-documentpreview/lib/client.js', text => replaceOnce(patchProductCopy(text, 2), 'apply$2(ctx, config.office);', '/* No Office converter in the mobile distribution. */'));
 await patch('@deepseek-ai/dsh-client-ui-shortcuts/lib/client.js', patchShortcutBranding);
 await patch('@deepseek-ai/dsh-web-frontend/dist/index.html', patchFrontendBranding);
 await patch('@deepseek-ai/dsh-web-frontend/dist/manifest.webmanifest', patchWebManifestBranding);
@@ -177,9 +177,20 @@ await patch('@deepseek-ai/dsh-client-ui-sidebar-browser/lib/client.js', patchSid
 await patch('@deepseek-ai/dsh-client-ui-model-selection/lib/client.js', patchModelSelection);
 await patch('@deepseek-ai/dsh-web-frontend/dist/assets/index-BXV-oxvX.js', patchImageLightbox);
 await patch('@deepseek-ai/dsh-client-ui-theme/lib/client.js', patchThemeSettings);
-const overlay = serializeMobileProfile(await readUpstreamProfile(source));
+// Remove the producer, SDK skill and both client registrations as a single unit.
+await patch('@deepseek-ai/dsh-web-app/cordis.patch.yml', text => replaceOnce(text,
+  "    - id: office-to-pdf\n      name: '@deepseek-ai/dsh-office-to-pdf'\n", ''));
+await patch('@deepseek-ai/dsh-sdk-app/cordis.patch.yml', text => text.replace(
+  /^    - id: skill-office\n      name: '@deepseek-ai\/dsh-skill-office'\n(?:      [^\n]+\n?)+/m, ''));
+await patch('@deepseek-ai/dsh-api-remotes/lib/types/client/index.js', text => replaceOnce(replaceOnce(text,
+  "import officeToPdfRemote from '@deepseek-ai/dsh-office-to-pdf/remote';\n", ''), 'officeToPdfRemote, userQuestionsRemote,', 'userQuestionsRemote,'));
+await patch('@deepseek-ai/dsh-api-remotes/lib/client.js', text => replaceOnce(text, '\n\t\t\t\t\tTYPERT_REMOTE$19,', ''));
+for (const name of ['@deepseek-ai/dsh-office-to-pdf', '@deepseek-ai/dsh-skill-office',
+  '@deepseek-ai/libreoffice-kit', '@deepseek-ai/libreoffice-kit-wasm', '.bin/dsoffice']) {
+  await rm(join(nodeModules, name), { recursive: true, force: true });
+}
+const overlay = serializeMobileProfile(await readUpstreamProfile(nodeModules));
 await writeFile(join(nodeModules, '@droyagent/mobile/cordis.patch.yml'), overlay);
-await writeFile(join(staging, 'mobile/cordis.patch.yml'), overlay);
 // Android loads the APK's PTY library; host executables are not runtime inputs.
 await rm(join(nodeModules, 'node-pty/prebuilds'), { recursive: true, force: true });
 // Native packages for other hosts are not loadable on Android and are excluded.
@@ -193,6 +204,7 @@ async function prune(dir) {
   }
 }
 await prune(nodeModules);
+await deduplicateZod(staging, dependencyLock);
 await mkdir(join(generated, 'assets'), { recursive: true });
 const zip = join(generated, 'assets/dsh-runtime.zip');
 const python = `import os,sys,zipfile\nroot,out=sys.argv[1:]\nwith zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:\n for base,dirs,files in os.walk(root):\n  dirs.sort()\n  for name in sorted(files):\n   p=os.path.join(base,name); rel=os.path.relpath(p,root)\n   info=zipfile.ZipInfo(rel,date_time=(2026,1,1,0,0,0)); info.compress_type=zipfile.ZIP_DEFLATED; info.external_attr=0o100600<<16\n   with open(p,'rb') as f: z.writestr(info,f.read())\n`;

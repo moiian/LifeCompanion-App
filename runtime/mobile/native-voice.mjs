@@ -2,7 +2,7 @@ import { TextDecoder } from 'node:util';
 import { resolveMobileLocale } from './locale.mjs';
 
 const base = '/droy/native/voice', limit = 32768;
-const providers = ['system', 'melo', 'qwen3', 'openai'];
+const providers = ['system', 'openai'];
 const copy = {
   invalid: ['语音设置无效，请检查输入。', 'Check the voice settings.'],
   unavailable: ['语音服务尚未就绪。', 'Voice service is not ready.'],
@@ -51,7 +51,7 @@ function progress(value) {
 function config(value) {
   if (!object(value) || !providers.includes(value.tts?.provider)) throw unavailable();
   return { entries: { standard: bool(value.entries.standard) }, tts: {
-    provider: value.tts.provider, voiceId: text(value.tts.voiceId, 256), rate: rate(value.tts.rate),
+    provider: value.tts.provider, voiceId: text(value.tts.voiceId, 256), rate: rate(value.tts.rate), confirmationRequired: value.tts.confirmationRequired === true,
     url: url(value.tts.url, false), model: text(value.tts.model, 256), hasKey: bool(value.tts.hasKey),
   }, wake: wakePatch(value.wake, 80) };
 }
@@ -68,10 +68,6 @@ function wake(value) {
     screenAvailable: bool(value.screenAvailable), suspended: bool(value.suspended), pausedForVoice: bool(value.pausedForVoice),
     voiceClaimed: bool(value.voiceClaimed), companionName: text(value.companionName ?? '', 256),
     failed: Boolean(value.error), preparation: progress(value.preparation) };
-}
-function resources(value) {
-  if (!Array.isArray(value?.models)) throw unavailable();
-  return value.models.filter(row => ['melo', 'qwen3'].includes(row.provider)).map(row => ({ provider: row.provider, ...progress(row) }));
 }
 function voices(value) {
   if (!Array.isArray(value?.voices) || typeof value.systemReady !== 'boolean') throw unavailable();
@@ -108,20 +104,15 @@ export function createNativeVoice(ctx) {
   async function snapshot() {
     const current = voice();
     const saved = config((await current.snapshot()).config);
-    const states = await Promise.allSettled([current.run({ operation: 'status' }), current.run({ operation: 'wake.status' }),
-      current.run({ operation: 'voices' }), current.run({ operation: 'tts.models' }),
-      Promise.resolve().then(async () => {
-        const audio = service(ctx, 'droyAudio', ['refreshPreparation', 'snapshot']);
-        await audio.refreshPreparation(); return audio.snapshot();
-      })]);
+    const states = await Promise.allSettled([current.run({ operation: 'status' }), current.run({ operation: 'voices' })]);
     const currentRuntime = projected(states[0], runtime);
     let preview = { active: false };
     const previewAvailable = currentRuntime.available && typeof current.speech?.previewOwnership === 'function';
     if (previewAvailable)
       preview = current.speech.previewOwnership(states[0].value);
-    return { config: saved, runtime: currentRuntime, wake: projected(states[1], wake), voices: projected(states[2], voices),
-      resources: projected(states[3], value => ({ available: true, items: resources(value) })),
-      asr: projected(states[4], value => ({ ...progress(value.preparation), provider: 'sensevoice-local' })),
+    return { config: saved, runtime: currentRuntime, wake: { available: false }, voices: projected(states[1], voices),
+      resources: { available: true, items: [] },
+      asr: { available: false },
       preview: { available: previewAvailable, active: preview.active === true, ...(preview.active ? { owner: text(preview.owner, 128), phase: machine(preview.phase) } : {}) } };
   }
   async function settings(input) {
@@ -131,7 +122,7 @@ export function createNativeVoice(ctx) {
     if (input.patch.tts) {
       const tts = input.patch.tts;
       fields(tts, ['provider', 'voiceId', 'rate', 'url', 'model']);
-      if (!providers.includes(tts.provider) || tts.provider === 'qwen3' && tts.rate !== 1) throw bad();
+      if (!providers.includes(tts.provider)) throw bad();
       text(tts.voiceId, 256); rate(tts.rate); url(tts.url); text(tts.model, 256);
       if (tts.provider === 'openai' && (!tts.url || !tts.model.trim())) throw bad();
     }
@@ -145,27 +136,6 @@ export function createNativeVoice(ctx) {
     try { return { committed: true, hasKey: bool((await voice().run({ operation: 'save_config', patch: { tts: patch } })).tts.hasKey) }; }
     catch { throw new NativeVoiceError('NATIVE_VOICE_CREDENTIAL_NOT_CONFIRMED', 409, 'credential'); }
   }
-  async function configureWake(input) {
-    fields(input, ['patch', 'commitOnly'], ['patch']);
-    let patch = wakePatch(input.patch);
-    const current = voice();
-    if (input.commitOnly !== undefined) bool(input.commitOnly);
-    if (input.commitOnly) {
-      const actual = wake(await current.run({ operation: 'wake.status' }));
-      if (Object.keys(patch).some(key => actual[key] !== patch[key])) throw new NativeVoiceError('NATIVE_VOICE_WAKE_CONFLICT', 409, 'conflict');
-    } else {
-      const applied = wake(await current.run({ operation: 'wake.configure', ...patch, target: 'standard' }));
-      patch = Object.fromEntries(Object.keys(patch).map(key => [key, applied[key]]));
-    }
-    try { return { committed: true, config: config(await current.run({ operation: 'save_config', patch: { wake: { ...patch, target: 'standard' } } })) }; }
-    catch { throw new NativeVoiceError('NATIVE_VOICE_WAKE_NOT_SAVED', 409, 'wake'); }
-  }
-  async function resource(input) {
-    fields(input, ['provider', 'operation']);
-    if (!['melo', 'qwen3'].includes(input.provider) || !['download', 'cancel'].includes(input.operation)) throw bad();
-    const result = await voice().run({ operation: input.operation === 'download' ? 'tts.download' : 'tts.cancel_download', provider: input.provider });
-    return { items: resources(result) };
-  }
   async function preview(input) {
     fields(input, ['operation', 'owner', 'provider', 'voiceId', 'rate'], ['operation', 'owner']);
     if (!['start', 'stop'].includes(input.operation) || !/^[A-Za-z0-9_-]{1,128}$/u.test(input.owner)) throw bad();
@@ -176,13 +146,11 @@ export function createNativeVoice(ctx) {
       return speech.stopOwned(input.owner);
     }
     if (current.realtime?.active) throw new NativeVoiceError('NATIVE_VOICE_BUSY', 409, 'busy');
-    if (!['system', 'melo', 'qwen3'].includes(input.provider)) throw bad();
+    if (input.provider !== 'system') throw bad();
     text(input.voiceId, 256); rate(input.rate);
-    if (input.provider === 'qwen3' && input.rate !== 1) throw bad();
     return speech.previewOwned(input.owner, undefined, { provider: input.provider, voiceId: input.voiceId, rate: input.rate });
   }
-  const routes = new Map([['/settings', settings], ['/credentials', credentials], ['/wake', configureWake], ['/resources', resource], ['/preview', preview],
-    ['/wake/prepare', async input => { fields(input, []); return { wake: wake(await voice().run({ operation: 'wake.prepare' })) }; }]]);
+  const routes = new Map([['/settings', settings], ['/credentials', credentials], ['/preview', preview]]);
   return { async handle(req, res, signal) {
     try {
       const target = new URL(req.url, `http://${req.headers.host}`);

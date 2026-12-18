@@ -457,6 +457,8 @@ final class ProactiveNotifications {
         for (int i = 0; i < destinations.length(); i++) {
             JSONObject dest = destinations.getJSONObject(i);
             String selected = string(dest, "channel", 40), pkg = "", target = "";
+            // Canonicalize first: a caller asking for both destinations must not notify twice.
+            if (selected.equals("pet")) selected = "system";
             String id = ProactiveNoticeStore.identity(task, turn, key, selected, pkg, target);
             JSONObject record;
             synchronized (store) {
@@ -483,11 +485,6 @@ final class ProactiveNotifications {
                     case "system" -> {
                         checkTask();
                         record.put("status", publish(record, attention, record.optBoolean("update")) ? "published" : "suppressed");
-                    }
-                    case "pet" -> {
-                        if (record.optBoolean("update")) { PetOverlay.updateNotice(context, id, text); record.put("status", "updated"); }
-                        else if (PetOverlay.notify(context, task, id, text, () -> active)) record.put("status", "shown");
-                        else throw new IllegalStateException(io.droyagent.app.NativeLocale.text("当前无法展示伙伴形象提示，请选择其他渠道", "The companion alert cannot be displayed now. Please choose another channel"));
                     }
                     default -> throw new IllegalArgumentException(io.droyagent.app.NativeLocale.text("通知渠道尚未接入", "This notification channel is not connected yet"));
                 }

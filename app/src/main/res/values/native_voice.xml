@@ -95,4 +95,5 @@
     <string name="native_voice_connection">Service configuration</string>
     <string name="native_voice_words">Wake words</string>
     <string name="native_voice_reset_rate">Reset</string>
+    <string name="native_voice_confirm_provider">Your previous voice is no longer available. Save a provider to enable readout.</string>
 </resources>

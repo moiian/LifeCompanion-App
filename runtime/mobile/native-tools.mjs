@@ -3,14 +3,12 @@ import { TextDecoder } from 'node:util';
 import { Peer } from '@deepseek-ai/dsh-client-connection';
 import { TYPERT as FileApi } from '@deepseek-ai/dsh-api-workspace-files/typert';
 import { TYPERT as TerminalApi } from '@deepseek-ai/dsh-api-terminal-controller/typert';
-import { TYPERT as OfficeApi } from '@deepseek-ai/dsh-office-to-pdf/typert';
 import { resolveMobileLocale } from './locale.mjs';
 
 const base = '/droy/native/tools';
 const BODY_LIMIT = 256 * 1024, BYTE_LIMIT = 8 * 1024 * 1024, QUEUE_LIMIT = 256 * 1024;
 const files = new Map(FileApi.invocations.map(row => [row.method, row]));
 const terminals = new Map(TerminalApi.invocations.map(row => [row.method, row]));
-const office = new Map(OfficeApi.invocations.map(row => [row.method, row]));
 const EXPORT_LIMIT = 100 * 1024 * 1024;
 const copy = {
   invalid: ['工具请求格式无效。', 'The tool request is invalid.'],
@@ -222,10 +220,6 @@ async function writeBinary(res, chunk, signal) {
     res.once('drain', done); res.once('close', failed); signal?.addEventListener('abort', abort, { once: true }); if (signal?.aborted) abort();
   });
 }
-function pdfResult(value) {
-  if (!(value?.data instanceof Uint8Array) || value.data.byteLength > BYTE_LIMIT) fail('NATIVE_TOOLS_TOO_LARGE', 413, 'size');
-  return { ...value, data: Buffer.from(value.data).toString('base64'), encoding: 'base64', pdfBytes: value.data.byteLength };
-}
 class InputQueue {
   items = []; waiting; closed = false;
   push(value) { if (this.closed) fail('NATIVE_TOOLS_ATTACHMENT_CLOSED', 409, 'attachment'); if (this.waiting) { const wake = this.waiting; this.waiting = null; wake({ value, done: false }); } else this.items.push(value); }
@@ -343,23 +337,10 @@ export function createNativeTools(ctx) {
         signal?.throwIfAborted();
         if (path.startsWith('/attachments/')) {
           if (download) { if (!/^(?:0|[1-9]\d*)$/u.test(input.seq)) bad(); input.seq = Number(input.seq); }
-          if (!['/attachments/stat', '/attachments/bytes', '/attachments/export', '/attachments/pdf'].includes(path)) fail('NATIVE_TOOLS_NOT_FOUND', 404, 'missing');
+          if (!['/attachments/stat', '/attachments/bytes', '/attachments/export'].includes(path)) fail('NATIVE_TOOLS_NOT_FOUND', 404, 'missing');
           const proof = await attachmentProof(ctx, input, signal);
           if (path === '/attachments/stat') return reply(res, 200, { ok: true, result: attachmentMetadata(proof) });
           if (path === '/attachments/bytes') return reply(res, 200, { ok: true, result: { ...attachmentMetadata(proof), data: (await attachmentBytes(ctx, proof, signal)).toString('base64'), encoding: 'base64' } });
-          if (path === '/attachments/pdf') {
-            const extension = proof.name.split('.').at(-1).toLowerCase();
-            if (proof.kind !== 'file' || !['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'].includes(extension)) fail('NATIVE_TOOLS_PREVIEW_UNAVAILABLE', 422, 'preview');
-            const converted = await service(ctx, 'officeToPdf', 'convert').convert({ extension, priority: 'foreground', source: {
-              key: JSON.stringify(['native-attachment', proof.attachmentId, proof.name]), version: proof.attachmentId, bytes: proof.bytes,
-              async read(upstream, maxBytes) {
-                const current = await attachmentProof(ctx, input, upstream);
-                if (JSON.stringify(current.ref) !== JSON.stringify(proof.ref)) fail('NATIVE_TOOLS_ATTACHMENT_SCOPE', 403, 'scope');
-                return { bytes: await attachmentBytes(ctx, current, upstream, Math.min(maxBytes, EXPORT_LIMIT)), version: current.attachmentId };
-              },
-            } }, signal);
-            return reply(res, 200, { ok: true, result: pdfResult({ ...attachmentMetadata(proof), data: converted.pdf, missingFonts: converted.missingFonts, generation: converted.generation }) });
-          }
           // Chunked framing ends only after the store's EOF integrity check.
           // A late verification failure destroys the transfer, never a complete-looking copy.
           const source = attachmentSource(ctx, proof, signal)[Symbol.asyncIterator]();
@@ -371,12 +352,6 @@ export function createNativeTools(ctx) {
           } catch (error) { if (res.headersSent) { res.destroy(); return; } throw error; }
           finally { await source.return?.(); }
           return;
-        }
-        if (path === '/files/pdf') {
-          fields(input, ['sessionId', 'path']); string(input.sessionId); string(input.path);
-          const args = parse(office.get('render'), { workspaceFileScopeId: input.sessionId, path: input.path, priority: 'foreground' });
-          const value = await invoke('officeToPdf', 'render', args, signal);
-          return reply(res, 200, { ok: true, result: pdfResult(office.get('render').result.create().parse(value)) });
         }
         if (watch) {
           const args = fileInput('changes', input);

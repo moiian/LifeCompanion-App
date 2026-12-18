@@ -149,13 +149,6 @@
       "description": "需系统捕获授权；部分应用禁止内录。"
     },
     {
-      "id": "audioTranscription",
-      "preference": "allowAudioTranscription",
-      "label": "本地音频转写",
-      "section": "音频",
-      "description": "在手机上将录音或实时音频转成文字。"
-    },
-    {
       "id": "memoryRead",
       "preference": "allowMemoryRead",
       "label": "读取应用进程数据",
@@ -1996,103 +1989,6 @@
         }
       },
       "permissions": [],
-      "screen": false
-    },
-    {
-      "action": "audio_transcribe",
-      "name": "audio_transcribe",
-      "description": "使用手机本地识别器转写音频。operation=status查询准备状态，prepare下载并准备模型，start开始文件或实时转写并返回transcriptId。实时转写与录音独立；文字结果用audio_transcript_read读取。",
-      "parameters": {
-        "operation": {
-          "type": "string",
-          "enum": [
-            "start",
-            "status",
-            "prepare"
-          ],
-          "description": "默认start；模型未准备时先prepare，再查询status。"
-        },
-        "audioRef": {
-          "type": "object",
-          "description": "音频工具返回的完整音频附件引用。",
-          "additionalProperties": false,
-          "properties": {
-            "attachmentId": {
-              "type": "string",
-              "description": "完整sha256附件标识。",
-              "required": true
-            },
-            "name": {
-              "type": "string",
-              "description": "附件原名。",
-              "required": true
-            },
-            "bytes": {
-              "type": "integer",
-              "required": true
-            }
-          }
-        },
-        "filePath": {
-          "type": "string",
-          "description": "上传附件描述中的完整只读文件路径；仅接受当前附件库文件。"
-        },
-        "captureId": {
-          "type": "string",
-          "description": "实时转写时使用正在采集的会话标识，与文件输入二选一。"
-        },
-        "language": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "zh",
-            "en",
-            "yue",
-            "ja",
-            "ko"
-          ],
-          "description": "默认auto。"
-        }
-      },
-      "permissions": [
-        "audioTranscription"
-      ],
-      "screen": false
-    },
-    {
-      "action": "audio_transcript_read",
-      "name": "audio_transcript_read",
-      "description": "按游标读取本对话转写作业的新定稿片段及处理进度；保留片段时间和来源。failed/cancelled等状态不能当作完整转写。",
-      "parameters": {
-        "transcriptId": {
-          "type": "string",
-          "description": "已有转写作业标识。",
-          "required": true
-        },
-        "cursor": {
-          "type": "integer",
-          "description": "首次为0，之后使用上一结果nextCursor，避免重复。"
-        }
-      },
-      "permissions": [
-        "audioTranscription"
-      ],
-      "screen": false
-    },
-    {
-      "action": "audio_transcription_stop",
-      "name": "audio_transcription_stop",
-      "description": "停止指定转写作业，保留已经产生的文字；不会自动停止独立录音。",
-      "parameters": {
-        "transcriptId": {
-          "type": "string",
-          "description": "需要停止的转写作业标识。",
-          "required": true
-        }
-      },
-      "permissions": [
-        "audioTranscription"
-      ],
       "screen": false
     },
     {

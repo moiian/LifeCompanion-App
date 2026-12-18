@@ -23,6 +23,7 @@
     <string name="native_tools_load_more">加载更多</string>
     <string name="native_tools_change_counts">+%1$d −%2$d</string>
     <string name="native_tools_change_total">%1$d 个文件</string>
+    <string name="native_tools_original_only">此 Office 文件不支持应用内预览。可用其他应用打开原件，或保存副本。</string>
     <string name="native_tools_unsupported">暂不支持预览</string>
     <string name="native_tools_binary">二进制文件</string>
     <string name="native_tools_oversized">文件过大，无法对比</string>

@@ -23,7 +23,6 @@ internal interface NativeToolsRepository {
     suspend fun detach(attachmentId: String)
     suspend fun attachment(source: NativeToolSource.Attachment): NativeToolAttachmentInfo
     suspend fun attachmentBytes(source: NativeToolSource.Attachment): ByteArray
-    suspend fun pdf(source: NativeToolSource): NativeToolPdf
     suspend fun describeCopy(source: NativeToolSource): NativeToolCopyPlan
     suspend fun copy(plan: NativeToolCopyPlan, append: suspend (ByteArray) -> Unit)
 }

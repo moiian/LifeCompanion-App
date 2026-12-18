@@ -34,6 +34,5 @@ export function apply(ctx) {
     handler: createVoiceHandler({ authorize: requireMobileSession, service,
       reportError: code => ctx.logger.warn('DROY_VOICE_OPERATION_FAILED', code) }) });
   ctx.tools.register(defineTool(createVoiceTool(service)));
-  void native({ operation: 'wake.resume' }).catch(error => ctx.logger.warn('DROY_VOICE_WAKE_RESUME_FAILED', error.code));
   ctx.effect(() => () => service.dispose());
 }

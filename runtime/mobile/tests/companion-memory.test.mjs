@@ -85,7 +85,7 @@ test('shared experiences use the existing note event format and can be corrected
   assert.deepEqual(revised.record.payload, { eventType: 'note', text: 'Corrected fictional shared conversation' });
 });
 
-test('memory resolves its package export from both staged mobile deployment locations', async t => {
+test('memory resolves its package export from the single staged mobile deployment location', async t => {
   const root = await mkdtemp(join(tmpdir(), 'droy-companion-memory-package-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const memoryPackage = join(root, 'node_modules', '@droyagent', 'memory');
@@ -94,7 +94,7 @@ test('memory resolves its package export from both staged mobile deployment loca
     await copyFile(new URL('../../memory/' + name, import.meta.url), join(memoryPackage, name));
   }
   await cp(new URL('../../memory/memos/', import.meta.url), join(memoryPackage, 'memos'), { recursive: true });
-  const layouts = [join(root, 'mobile', 'companions'), join(root, 'node_modules', '@droyagent', 'mobile', 'companions')];
+  const layouts = [join(root, 'node_modules', '@droyagent', 'mobile', 'companions')];
   for (const layout of layouts) {
     await mkdir(layout, { recursive: true });
     for (const name of ['memory.mjs', 'memory-spaces.mjs', 'profiles.mjs']) await copyFile(new URL('../companions/' + name, import.meta.url), join(layout, name));

@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-"""Prepare the pinned Android speech runtime and offline model assets for the APK."""
-import argparse
+"""Prepare the pinned Android ONNX Runtime carrier for the APK."""
 import hashlib
-import json
 import pathlib
 import shutil
 import tempfile
@@ -49,18 +47,9 @@ def prepare(output, url, size, sha256, source=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--model-source', type=pathlib.Path,
-                        help='Reuse a local directory containing all pinned model files, after verification')
-    args = parser.parse_args()
     root = pathlib.Path(__file__).resolve().parent.parent
     prepare(root / 'runtime/generated/audio' / f'sherpa-onnx-{VERSION}.aar', URL, SIZE, SHA256)
-    manifest = json.loads((root / 'app/src/main/assets/audio-models.json').read_text())
-    output = root / 'runtime/generated/assets/audio-models/sensevoice-int8'
-    for asset in manifest['files']:
-        prepare(output / asset['name'], asset['url'], asset['bytes'], asset['sha256'],
-                args.model_source / asset['name'] if args.model_source else None)
-    print(f'Android speech runtime {VERSION} and {len(manifest["files"])} bundled model resources verified')
+    print(f'Pinned E5 ONNX Runtime carrier (sherpa-onnx {VERSION}) verified')
 
 
 if __name__ == '__main__':

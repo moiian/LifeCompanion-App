@@ -14,7 +14,7 @@ const manuals = Object.fromEntries(['memory', 'audio', 'notifications', 'device'
 export const TOOL_GROUPS = {
   hardware: { label: '传感器、定位、红外、蓝牙、NFC、网络诊断与设备数据', names: ['android_sensor', 'android_location', 'android_infrared', 'android_bluetooth', 'android_nfc', 'android_nfc_emulation', 'android_wifi', 'android_cellular', 'android_network_probe', 'android_device_data', 'android_device_shortcut'] },
   memory: { label: '指定应用进程内存查询/扫描/读写', names: ['android_process_memory', 'android_memory_scan', 'android_memory_read', 'android_memory_write'] },
-  audio: { label: '录音、转写及助手音色查询与切换', names: ['android_audio_start', 'android_audio_status', 'android_audio_stop', 'audio_transcribe', 'audio_transcript_read', 'audio_transcription_stop', 'droy_voice'] },
+  audio: { label: '录音及助手音色查询与切换', names: ['android_audio_start', 'android_audio_status', 'android_audio_stop', 'droy_voice'] },
   notifications: { label: '通知查询、管理规则及主动通知', names: ['android_notifications_query', 'droy_notification_rules', 'droy_notification_channels', 'droy_notify'] },
   device: { label: '设置、应用诊断、日历、联系人、授权文件', names: ['android_settings_get', 'android_settings_set', 'android_settings_restore', 'android_app_info', 'android_app_exit_info', 'android_battery_usage', 'android_network_usage', 'android_privacy_usage', 'android_usage_query', 'android_calendar_query', 'android_contacts_query', 'android_file_list', 'android_file_read'] },
   browser: { label: 'Droy 内置浏览器页面交互', names: ['droy_browser_status', 'droy_browser_open', 'droy_browser_observe', 'droy_browser_click', 'droy_browser_input', 'droy_browser_back', 'droy_browser_wait'] },
@@ -28,7 +28,7 @@ export const TOOL_GROUPS = {
 export const TOOL_GROUP_LABELS_EN = {
   hardware: 'Sensors, location, infrared, Bluetooth, NFC, network diagnostics and saved device data',
   memory: 'Query, scan, read, and write a specified app process memory',
-  audio: 'Record, transcribe, query, and select assistant voices',
+  audio: 'Record audio, and query or select assistant readout voices',
   notifications: 'Query notifications, manage rules, and notify proactively',
   device: 'Settings, app diagnostics, calendar, contacts, and granted files',
   browser: 'Interact with Droy built-in browser pages',

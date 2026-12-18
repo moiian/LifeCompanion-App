@@ -55,12 +55,7 @@ public final class NativeVoiceInputHost {
             .put("runtimeReady", NativeRuntimeHost.inspect(context).ready);
     }
     private static void checkStart(Context context) throws Exception {
-        JSONObject facts = permissions(context);
-        if (facts.getBoolean("paused")) throw fail("native_voice_paused");
-        if (!facts.getBoolean("microphone") || !facts.getBoolean("microphoneAllowed"))
-            throw fail("native_voice_permission");
-        if (!facts.getBoolean("runtimeReady") || BackgroundRuntime.explicitlyStopped(context)) throw fail("runtime_unavailable");
-        if (!BackgroundRuntime.visible()) throw fail("native_voice_foreground");
+        throw fail("native_voice_unavailable");
     }
 
     public static synchronized JSONObject prepare(Context context, String id, JSONObject target, long durationMs) throws Exception {

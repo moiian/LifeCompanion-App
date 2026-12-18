@@ -29,7 +29,7 @@ class NativeStandardVoiceClient(
         val config = call().getJSONObject("config")
         val tone = config.getJSONObject("tts")
         val provider = tone.string("provider", 32)
-        if (provider !in setOf("system", "melo", "qwen3", "openai")) invalidVoice()
+        if (provider !in setOf("system", "openai")) invalidVoice()
         val rate = tone.get("rate") as? Number ?: invalidVoice()
         if (!rate.toDouble().isFinite() || rate.toDouble() !in 0.5..2.0) invalidVoice()
         NativeStandardVoiceConfig(config.getJSONObject("entries").boolean("standard"), NativeStandardVoiceTone(

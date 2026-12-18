@@ -22,7 +22,6 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CancellationException;
 
 /** Owns system speech and the small PCM playback queue for one voice conversation. */
 final class VoiceSpeechOutput {
@@ -34,14 +33,6 @@ final class VoiceSpeechOutput {
         final long generation;
         Chunk(byte[] bytes, int rate, long generation) { this.bytes = bytes; this.rate = rate; this.generation = generation; }
     }
-    private static final class LocalSpeech {
-        final String text, id, provider, voiceId;
-        final float rate;
-        LocalSpeech(String text, String id, String provider, String voiceId, float rate) {
-            this.text = text; this.id = id; this.provider = provider; this.voiceId = voiceId; this.rate = rate;
-        }
-    }
-
     private final Context context;
     private final AudioManager audioManager;
     private final TextToSpeech tts;
@@ -49,17 +40,12 @@ final class VoiceSpeechOutput {
     private final ArrayDeque<Chunk> queue = new ArrayDeque<>();
     private final Set<String> pendingSpeech = new HashSet<>();
     private final Set<String> rejectedResponses = new HashSet<>();
-    private final ArrayDeque<LocalSpeech> localQueue = new ArrayDeque<>();
-    private final Set<String> localPending = new HashSet<>();
     private AudioTrack track;
     private Thread player;
-    private Thread localWorker;
-    private TtsModels models;
     private AudioFocusRequest focus;
     private int previousMode, trackRate, queuedBytes, playerRate;
     private boolean previousSpeaker, communicating, ttsReady, closed;
     private long generation, writtenFrames, playerGeneration = -1;
-    private long localEpoch;
     private String responseId = "", error = "";
     private String systemError = "";
     private Voice systemDefaultVoice;
@@ -91,9 +77,7 @@ final class VoiceSpeechOutput {
     }
 
     synchronized JSONObject voices() throws Exception {
-        JSONArray rows = MeloTts.voices();
-        JSONArray qwen = QwenTts.voices();
-        for (int index = 0; index < qwen.length(); index++) rows.put(qwen.getJSONObject(index));
+        JSONArray rows = new JSONArray();
         Voice selected = systemDefaultVoice;
         if (ttsReady) {
             Set<Voice> available = tts.getVoices();
@@ -106,16 +90,14 @@ final class VoiceSpeechOutput {
             });
         }
         return new JSONObject().put("ready", true).put("systemReady", ttsReady).put("voices", rows)
-            .put("models", models().status().getJSONArray("models"))
             .put("systemError", systemError.isEmpty() ? JSONObject.NULL : systemError)
             .put("defaultVoiceId", selected == null ? "" : selected.getName()).put("error", error.isEmpty() ? JSONObject.NULL : error);
     }
 
     synchronized JSONObject speak(JSONObject args) throws Exception {
         String provider = args.optString("provider", "system");
-        if (provider.equals("melo") || provider.equals("qwen3")) return speakLocal(args);
         if (!provider.equals("system")) throw new IllegalArgumentException(io.droyagent.app.NativeLocale.text("朗读服务无效", "Invalid speech service"));
-        if (!localPending.isEmpty() || pcmPlaying()) throw new IllegalStateException(io.droyagent.app.NativeLocale.text("请先停止当前朗读再切换声音", "Please stop current speech before switching voices"));
+        if (pcmPlaying()) throw new IllegalStateException(io.droyagent.app.NativeLocale.text("请先停止当前朗读再切换声音", "Please stop current speech before switching voices"));
         requireTts();
         String text = args.getString("text");
         if (text.isBlank() || text.length() > TextToSpeech.getMaxSpeechInputLength())
@@ -144,7 +126,6 @@ final class VoiceSpeechOutput {
         if (id.isEmpty() || id.length() > 256) throw new IllegalArgumentException(io.droyagent.app.NativeLocale.text("朗读标识无效", "Invalid speech ID"));
         String queuedId = generation + ":" + id;
         if (pendingSpeech.contains(queuedId)) return new JSONObject().put("utteranceId", id).put("state", "queued");
-        if (localWorker != null) { localEpoch++; notifyAll(); }
         pendingSpeech.add(queuedId); error = "";
         if (tts.speak(text, TextToSpeech.QUEUE_ADD, new Bundle(), queuedId) != TextToSpeech.SUCCESS) {
             pendingSpeech.remove(queuedId);
@@ -153,131 +134,8 @@ final class VoiceSpeechOutput {
         return new JSONObject().put("utteranceId", id).put("state", "queued");
     }
 
-    synchronized JSONObject modelRequest(JSONObject args) throws Exception {
-        return switch (args.getString("operation")) {
-            case "tts.models" -> models().status();
-            case "tts.download" -> models().download(args.getString("provider"));
-            case "tts.cancel_download" -> models().cancel(args.getString("provider"));
-            default -> throw new IllegalArgumentException(io.droyagent.app.NativeLocale.text("未知朗读资源操作", "Unknown speech resource operation"));
-        };
-    }
-
-    private synchronized TtsModels models() throws Exception {
-        if (models == null) models = new TtsModels(context);
-        return models;
-    }
-
     private void requireTts() {
         if (!ttsReady) throw new IllegalStateException(systemError.isEmpty() ? io.droyagent.app.NativeLocale.text("系统朗读正在准备，请稍后重试", "System text-to-speech is preparing. Please retry shortly") : systemError);
-    }
-
-    private JSONObject speakLocal(JSONObject args) throws Exception {
-        if (closed) throw new IllegalStateException(io.droyagent.app.NativeLocale.text("语音输出已关闭", "Speech output is disabled"));
-        if (!pendingSpeech.isEmpty()) throw new IllegalStateException(io.droyagent.app.NativeLocale.text("请先停止当前朗读再切换声音", "Please stop current speech before switching voices"));
-        String text = args.getString("text"), id = args.optString("utteranceId", UUID.randomUUID().toString());
-        if (text.isBlank() || text.length() > 4000) throw new IllegalArgumentException(io.droyagent.app.NativeLocale.text("朗读内容为空或过长，请分句播放", "The text is empty or too long. Please play it in smaller sentences"));
-        if (id.isEmpty() || id.length() > 256) throw new IllegalArgumentException(io.droyagent.app.NativeLocale.text("朗读标识无效", "Invalid speech ID"));
-        double rate = args.optDouble("rate", 1);
-        if (!Double.isFinite(rate) || rate < .5 || rate > 2) throw new IllegalArgumentException(io.droyagent.app.NativeLocale.text("语速无效", "Invalid speech speed"));
-        String provider = args.getString("provider"), voiceId = args.optString("voiceId");
-        if (provider.equals("melo")) MeloTts.validateVoice(voiceId);
-        else {
-            QwenTts.validateVoice(voiceId);
-            if (rate != 1) throw new IllegalArgumentException(io.droyagent.app.NativeLocale.text("Qwen3-TTS 暂仅支持标准语速", "Qwen3-TTS currently supports only normal speed"));
-        }
-        models().requireReady(provider);
-        if (localPending.add(id)) {
-            localQueue.add(new LocalSpeech(text, id, provider, voiceId, (float) rate)); error = "";
-            startLocalWorker(); notifyAll();
-        }
-        return new JSONObject().put("utteranceId", id).put("state", "queued");
-    }
-
-    private void startLocalWorker() {
-        if (localWorker != null || localQueue.isEmpty() || closed) return;
-        long epoch = localEpoch;
-        localWorker = new Thread(() -> synthesizeQueued(epoch), "droy-local-tts-output");
-        localWorker.setDaemon(true); localWorker.start();
-    }
-
-    private synchronized boolean localCancelled(long epoch) { return closed || epoch != localEpoch; }
-
-    private void synthesizeQueued(long epoch) {
-        LocalTts engine = null;
-        String engineProvider = "";
-        try {
-            while (true) {
-                LocalSpeech speech;
-                synchronized (this) {
-                    while (!localCancelled(epoch) && localQueue.isEmpty() && communicating) wait();
-                    if (localCancelled(epoch) || localQueue.isEmpty()) return;
-                    speech = localQueue.remove();
-                }
-                if (engine == null || !engineProvider.equals(speech.provider)) {
-                    if (engine != null) { engine.close(); engine = null; }
-                    java.io.File directory = models().requireReady(speech.provider);
-                    engine = speech.provider.equals("melo") ? new MeloTts(directory, () -> localCancelled(epoch))
-                        : new QwenTts(directory, () -> localCancelled(epoch));
-                    engineProvider = speech.provider;
-                }
-                int sampleRate = engine.sampleRate();
-                awaitSampleRate(sampleRate, epoch);
-                RuntimeException[] callbackFailure = {null};
-                engine.generate(speech.text, speech.voiceId, speech.rate, () -> localCancelled(epoch), samples -> {
-                    try { return enqueueLocal(samples, epoch, sampleRate); }
-                    catch (RuntimeException failure) { callbackFailure[0] = failure; return false; }
-                });
-                if (callbackFailure[0] != null) throw callbackFailure[0];
-                synchronized (this) { if (epoch == localEpoch) localPending.remove(speech.id); }
-            }
-        } catch (CancellationException cancelled) {
-            // stop() has already cleared pending identities and flushed playback.
-        } catch (Exception | LinkageError failure) {
-            synchronized (this) {
-                if (!localCancelled(epoch)) {
-                    error = io.droyagent.app.NativeLocale.text("内置朗读失败：", "Built-in speech failed: ") + (failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage());
-                    localEpoch++; localQueue.clear(); localPending.clear(); clearTrack();
-                }
-            }
-        } finally {
-            try { if (engine != null) engine.close(); }
-            finally {
-                synchronized (this) { localWorker = null; startLocalWorker(); notifyAll(); }
-            }
-        }
-    }
-
-    private synchronized void awaitSampleRate(int rate, long epoch) throws InterruptedException {
-        boolean changingRate = (trackRate != 0 && trackRate != rate)
-            || (player != null && playerGeneration == generation && playerRate != rate)
-            || queue.stream().anyMatch(chunk -> chunk.rate != rate);
-        if (!changingRate) return;
-        // Switching local engines must play the old tail before changing AudioTrack's format.
-        while (!localCancelled(epoch) && (!queue.isEmpty() || (player != null && playerGeneration == generation)
-            || (track != null && Integer.toUnsignedLong(track.getPlaybackHeadPosition()) < writtenFrames))) wait(20);
-        if (!localCancelled(epoch)) clearTrack();
-    }
-
-    private boolean enqueueLocal(float[] samples, long epoch, int sampleRate) {
-        for (int offset = 0; offset < samples.length; offset += 4800) {
-            int count = Math.min(4800, samples.length - offset);
-            byte[] bytes = new byte[count * 2];
-            for (int index = 0; index < count; index++) {
-                float value = samples[offset + index];
-                if (!Float.isFinite(value)) throw new IllegalStateException(io.droyagent.app.NativeLocale.text("内置朗读返回了无效采样", "Built-in speech returned invalid samples"));
-                int pcm = Math.round(Math.max(-1, Math.min(1, value)) * 32767);
-                bytes[index * 2] = (byte) pcm; bytes[index * 2 + 1] = (byte) (pcm >> 8);
-            }
-            synchronized (this) {
-                while (!localCancelled(epoch) && queuedBytes + bytes.length > sampleRate * 4) {
-                    try { wait(20); }
-                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new IllegalStateException(io.droyagent.app.NativeLocale.text("内置朗读已中断", "Built-in speech was interrupted"), interrupted); }
-                }
-                if (localCancelled(epoch)) return false;
-                play(bytes, sampleRate, "local:" + epoch);
-            }
-        }
-        return !localCancelled(epoch);
     }
 
     synchronized void beginCommunication() {
@@ -358,7 +216,6 @@ final class VoiceSpeechOutput {
                 synchronized (this) {
                     if (chunk.generation != generation) continue;
                     error = failure.getMessage() == null ? io.droyagent.app.NativeLocale.text("音频播放失败", "Audio playback failed") : failure.getMessage();
-                    if (responseId.startsWith("local:")) { localEpoch++; localQueue.clear(); localPending.clear(); }
                     clearTrack(); player = null; return;
                 }
             }
@@ -389,7 +246,7 @@ final class VoiceSpeechOutput {
     }
 
     synchronized void stop() {
-        localEpoch++; localQueue.clear(); localPending.clear(); notifyAll();
+        notifyAll();
         pendingSpeech.clear();
         tts.stop();
         clearTrack(); responseId = "";
@@ -406,7 +263,7 @@ final class VoiceSpeechOutput {
     }
 
     synchronized boolean speaking() {
-        return !localPending.isEmpty() || !pendingSpeech.isEmpty() || pcmPlaying();
+        return !pendingSpeech.isEmpty() || pcmPlaying();
     }
 
     private boolean pcmPlaying() {
@@ -420,7 +277,6 @@ final class VoiceSpeechOutput {
     synchronized void close() {
         if (closed) return;
         closed = true;
-        if (models != null) models.cancelAll();
         try { endCommunication(); }
         finally { ttsReady = false; tts.shutdown(); }
     }

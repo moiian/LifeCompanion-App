@@ -500,8 +500,8 @@ public class RuntimeLifecycleDeviceTest {
 
     @Test public void bootstrapFailureReleasesServiceAndPreservesReasonAfterDestroy() throws Exception {
         File runtime = RuntimeInstaller.install(context);
-        Path bootstrap = new File(runtime, "mobile/bootstrap.mjs").toPath();
-        Path backup = new File(runtime, "mobile/bootstrap.lifecycle-test-" + java.util.UUID.randomUUID()).toPath();
+        Path bootstrap = new File(runtime, "node_modules/@droyagent/mobile/bootstrap.mjs").toPath();
+        Path backup = new File(runtime, "node_modules/@droyagent/mobile/bootstrap.lifecycle-test-" + java.util.UUID.randomUUID()).toPath();
         assertTrue("Bundled bootstrap is missing before fault injection", Files.isRegularFile(bootstrap));
         // Only the bundled executable fixture is moved; session and user files
         // remain untouched. The original bootstrap is restored before restart.
