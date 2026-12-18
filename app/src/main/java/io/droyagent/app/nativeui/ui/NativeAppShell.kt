@@ -896,7 +896,7 @@ fun NativeAppShell(
             }
             composable("persona-stage/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { current ->
                 val id = current.arguments!!.getString("id")!!
-                PersonaStageRoute(id, companions, onBack = ::back,
+                PersonaStageRoute(id, companions, onBack = ::back, cache = companionModel.stageCache,
                     avatar = { person, size -> CompanionAvatar(person.name, person.avatarUrl.orEmpty(), companionModel::loadImage, size = size) },
                     animationAllowed = android.animation.ValueAnimator.areAnimatorsEnabled())
             }

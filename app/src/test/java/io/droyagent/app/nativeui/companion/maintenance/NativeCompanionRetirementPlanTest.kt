@@ -13,6 +13,14 @@ class NativeCompanionRetirementPlanTest {
     private fun manifest(id: String) = JSONObject().put("id", id).put("source", "native-picker").put("consumer", "work").put("items", JSONArray())
     private fun changes(plan: JSONObject) = plan.getJSONArray("changes").let { rows -> (0 until rows.length()).map(rows::getJSONObject) }
 
+    @Test fun deletionDropsStartupRowsAndIconsWithoutJournalingPreviewText() {
+        val result = plan(mapOf("native_companions" to mapOf("conversation-preview-v1" to "[{}]",
+            "conversation-icon:/avatar" to "synthetic-thumbnail", "draft:other" to "{}")))
+        assertEquals(setOf("conversation-preview-v1", "conversation-icon:/avatar"),
+            changes(result).map { it.getString("key") }.toSet())
+        assertFalse(result.toString().contains("synthetic-thumbnail"))
+    }
+
     @Test fun retiresOnlyDeletedCompanionsBackgroundHintIncludingPrivateAttachmentReference() {
         val background = JSONObject().put("type", "upload").put("id", "image")
             .put("url", "/droy/companions/target/attachments/image").toString()

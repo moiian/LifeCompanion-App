@@ -12,7 +12,7 @@
     <string name="native_start_conversation">开始新的对话</string>
     <string name="native_start_engine">启动引擎</string>
     <string name="native_engine_unavailable">引擎未运行</string>
-    <string name="native_engine_starting">正在启动引擎…</string>
+    <string name="native_engine_starting">加载中…</string>
     <string name="native_retry">重试</string>
     <string name="native_dismiss">关闭</string>
     <string name="native_loading">正在加载…</string>

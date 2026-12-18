@@ -192,6 +192,7 @@ export async function runOfflineCompanionMemorySessionPurge({ home, operationId,
   const store = await CompanionStore.open({ directory: root });
   try {
     const scope = await productScope(store, companionId);
+    if (scope.profile && space.purgePreviousState === 'retained') fail('PRODUCT_STATE_CHANGED');
     const audit = async () => {
       await guard(); const opened = await provider({ root: sessionRoot, compression });
       try { const value = await opened.audit(); if (value.complete !== true || !Array.isArray(value.entries)) fail('AUDIT_REQUIRED'); return value; }

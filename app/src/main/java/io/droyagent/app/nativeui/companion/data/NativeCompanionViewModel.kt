@@ -1,6 +1,8 @@
 package io.droyagent.app.nativeui.companion.data
 
 import io.droyagent.app.nativeui.companion.maintenance.NativeCompanionWriteBarrier
+import io.droyagent.app.nativeui.personastage.StageCache
+import io.droyagent.app.nativeui.personastage.StageReader
 import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -34,6 +36,23 @@ import org.json.JSONObject
 /** Companion messages remain owned by the existing product service and SQLite store. */
 class NativeCompanionViewModel(application: Application) : AndroidViewModel(application) {
     private val api = NativeCompanionClient(application.assets)
+    internal val stageCache = StageCache { endpoint?.isCurrent() == true && !NativeCompanionWriteBarrier.frozen }
+    private var warming: Job? = null
+    private fun warmStage() {
+        val id = _state.value.selectedCompanionId ?: return
+        val connection = endpoint ?: return
+        if (!connection.isCurrent() || stageCache.peek(id) != null ||
+            _state.value.companions.none { it.id == id }) return
+        warming?.cancel()
+        warming = viewModelScope.launch {
+            val ticket = stageCache.begin(id)
+            try {
+                val view = StageReader(api).read(id)
+                if (isActive && connection.isCurrent()) stageCache.put(ticket, view)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* optional read, route retries on entry */ }
+        }
+    }
     private val preferences = application.getSharedPreferences("native_companions", 0)
     private val localMedia = NativeDraftMediaStore(application)
     private val histories = mutableMapOf<String, NativeCompanionHistory>()
@@ -50,6 +69,45 @@ class NativeCompanionViewModel(application: Application) : AndroidViewModel(appl
     private var rootJob: Job? = null
     private var rootAgain = false
     private var rootLoaded = false
+    @Volatile private var configured = false
+
+    internal fun setupState(required: Boolean?) {
+        configured = required == false
+        if (required == true) ConversationSnapshot.clear(getApplication())
+        if (configured && rootLoaded) saveSnapshot()
+    }
+
+    internal fun startupRows(): List<NativeCompanion> =
+        if (rootLoaded || NativeCompanionWriteBarrier.frozen) emptyList()
+        else ConversationSnapshot.decode(preferences.getString(ConversationSnapshot.KEY, null))
+
+    private fun saveSnapshot() {
+        if (!configured || NativeCompanionWriteBarrier.frozen) return
+        val rows = _state.value.conversations.take(ConversationSnapshot.LIMIT)
+        val encoded = ConversationSnapshot.encode(rows)
+        if (preferences.getString(ConversationSnapshot.KEY, null) == encoded) return
+        val editor = preferences.edit().putString(ConversationSnapshot.KEY, encoded)
+        val icons = rows.map { ConversationSnapshot.ICON + it.avatarUrl.substringBefore('?') }.toSet()
+        preferences.all.keys.filter { it.startsWith(ConversationSnapshot.ICON) && it !in icons }.forEach { editor.remove(it) }
+        editor.apply()
+    }
+
+    internal suspend fun avatar(url: String, preview: Boolean, load: suspend (String) -> ByteArray): ByteArray {
+        if (bundledCompanionAsset(url) != null) return load(url)
+        val key = ConversationSnapshot.ICON + url.substringBefore('?')
+        if (preview) return java.util.Base64.getDecoder().decode(preferences.getString(key, "").orEmpty())
+        val epoch = ConversationSnapshot.generation
+        val bytes = load(url)
+        if (configured && !preferences.contains(key)) {
+            val icon = withContext(Dispatchers.IO) { ConversationSnapshot.thumbnail(bytes) }
+            withContext(Dispatchers.Main) {
+                if (icon != null && configured && epoch == ConversationSnapshot.generation && !NativeCompanionWriteBarrier.frozen &&
+                    _state.value.conversations.take(ConversationSnapshot.LIMIT).any { it.avatarUrl == url })
+                    preferences.edit().putString(key, icon).apply()
+            }
+        }
+        return bytes
+    }
     private var userProfileRevision = 0L
     private var observing: Job? = null
     private var events: Job? = null
@@ -71,6 +129,7 @@ class NativeCompanionViewModel(application: Application) : AndroidViewModel(appl
         awaitDraftPersistence()
     }
     internal fun retireCompanionLocal(id: String) {
+        stageCache.invalidate(id)
         histories.remove(id); statuses.remove(id); statusEpochs.remove(id); drafts.remove(id)
         stops.remove(id); readThrough.remove(id); invalidPending.remove(id); retrying.remove(id)
         _state.update { current ->
@@ -94,21 +153,24 @@ class NativeCompanionViewModel(application: Application) : AndroidViewModel(appl
                 val localeChanged = value.locale != _state.value.runtime.locale
                 _state.update { it.copy(runtime = NativeRuntimeState(value.ready, value.active, value.canStart, value.status, value.locale)) }
                 if (value.ready && endpoint?.isCurrent() != true) {
+                    stageCache.invalidate()
                     endpoint = NativeRuntimeHost.connection()
                     startEvents(); refresh()
                 } else if (!value.ready) {
+                    stageCache.invalidate()
                     endpoint = null; events?.cancel(); events = null
                     rootJob?.cancel(); rootJob = null
                     historyJobs.values.toList().forEach { it.cancel() }; historyJobs.clear(); refreshAgain.clear()
                     _state.update { it.copy(loading = false, loadingOlder = false) }
                 }
-                if (value.ready && localeChanged) refresh()
+                if (value.ready && localeChanged) { stageCache.invalidate(); refresh() }
                 delay(750)
             }
         }
     }
 
     fun stopObserving() {
+        warming?.cancel(); stageCache.invalidate()
         observing?.cancel(); observing = null
         events?.cancel(); events = null; endpoint = null
         rootJob?.cancel(); rootJob = null; rootAgain = false
@@ -136,7 +198,7 @@ class NativeCompanionViewModel(application: Application) : AndroidViewModel(appl
         _state.update { it.copy(selectedCompanionId = id, draft = id?.let(::draft) ?: NativeCompanionDraft(),
             readingAnchor = null, loading = id != null && histories[id]?.loaded != true, error = null) }
         publish()
-        if (id != null && _state.value.runtime.ready) refreshHistory(id)
+        if (id != null && _state.value.runtime.ready) { refreshHistory(id); warmStage() }
     }
 
     fun setDraft(text: String) {
@@ -425,9 +487,13 @@ class NativeCompanionViewModel(application: Application) : AndroidViewModel(appl
     fun setPinned(id: String, pinned: Boolean) = conversation(id, if (pinned) "pin" else "unpin")
     fun hideConversation(id: String) = conversation(id, "hide")
     fun markConversationRead(id: String) = conversation(id, "read")
-    private fun conversation(id: String, operation: String) = action { api.conversation(id, operation); refreshRoot() }
+    private fun conversation(id: String, operation: String) = action {
+        if (operation == "hide") ConversationSnapshot.clear(getApplication())
+        api.conversation(id, operation); refreshRoot()
+    }
 
     fun deleteMessage(messageId: String) {
+        ConversationSnapshot.clear(getApplication())
         if (NativeCompanionWriteBarrier.frozen) return
         val id = _state.value.selectedCompanionId ?: return
         val local = pending(id)?.takeIf { it.clientId == messageId } ?: failedSubmissions(id).firstOrNull { it.clientId == messageId }
@@ -590,6 +656,7 @@ class NativeCompanionViewModel(application: Application) : AndroidViewModel(appl
                 val epochs = statusEpochs.toMap()
                 val userRevision = userProfileRevision
                 try {
+                    val snapshotEpoch = ConversationSnapshot.generation
                     val value = api.root()
                     val companions = value.getJSONArray("companions").objects().map(NativeCompanionJson::profile).map { profile ->
                         if (epochs[profile.id] == statusEpochs[profile.id]) statuses[profile.id] = profile.status
@@ -604,11 +671,13 @@ class NativeCompanionViewModel(application: Application) : AndroidViewModel(appl
                     val user = NativeCompanionJson.user(value.getJSONObject("userProfile"))
                     val backgrounds = NativeCompanionAppearance.snapshot(companions)
                     NativeCompanionAppearance.save(preferences, backgrounds)
-                    _state.update { it.copy(companions = companions, backgroundChoices = backgrounds, userProfile = if (userRevision == userProfileRevision) user else it.userProfile,
+                    _state.update { it.copy(companions = companions, receivedRoot = true, backgroundChoices = backgrounds, userProfile = if (userRevision == userProfileRevision) user else it.userProfile,
                         models = models, defaultModel = value.optJSONObject("defaultModel")?.let(NativeCompanionJson::model)?.let { route -> models.firstOrNull { it.provider == route.provider && it.id == route.id } ?: route }, stickers = stickers, stickerPacks = stickerPacks, loading = it.selectedCompanionId != null && histories[it.selectedCompanionId]?.loaded != true,
                         draftsByCompanion = companions.associate { profile -> profile.id to draft(profile.id) },
                         error = if (it.error in transientErrors) null else it.error) }
                     publish()
+                    if (snapshotEpoch == ConversationSnapshot.generation) saveSnapshot()
+                    warmStage()
                     trace(TracePoint.REFRESH)
                 } catch (error: Exception) { if (error is CancellationException) throw error; trace(TracePoint.REFRESH_FAILED); fail(code(error)) }
             } while (rootAgain && isActive)
@@ -657,11 +726,15 @@ class NativeCompanionViewModel(application: Application) : AndroidViewModel(appl
                 try {
                     api.events().collect { event ->
                         when (event) {
-                            NativeTransportEvent.Opened -> { refreshRoot(); _state.value.selectedCompanionId?.let(::refreshHistory) }
+                            NativeTransportEvent.Opened -> { stageCache.invalidate(); refreshRoot(); _state.value.selectedCompanionId?.let(::refreshHistory) }
                             is NativeTransportEvent.Frame -> {
                                 val value = event.value
                                 val id = value.stringOrNull("companionId")
                                 val kind = value.getString("kind")
+                                if (kind in setOf("deleted", "restore", "purge", "cleared", "message-deleted"))
+                                    ConversationSnapshot.clear(getApplication())
+                                if (kind in setOf("affect", "persona-life", "profile", "restore", "purge", "memory", "deleted"))
+                                    stageCache.invalidate(id)
                                 if (id != null && value.optJSONObject("status") != null) {
                                     statusEpochs[id] = (statusEpochs[id] ?: 0) + 1
                                     statuses[id] = NativeCompanionJson.status(value.getJSONObject("status")); publish()
@@ -673,8 +746,11 @@ class NativeCompanionViewModel(application: Application) : AndroidViewModel(appl
                             }
                         }
                     }
+                    stageCache.invalidate()
+                    delay(1000)
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
+                    stageCache.invalidate()
                     fail(code(error))
                     if (code(error) !in transientErrors) break
                     delay(1000)

@@ -87,4 +87,6 @@
     <string name="stage_firm">坚定</string>
     <string name="stage_mood_history_short">心情记录</string>
     <string name="stage_mood_history_desc">情绪与状态历史</string>
+    <string name="stage_dynamic_posted">发表了动态</string>
+    <string name="stage_feedback_group">%1$d 条生活反馈</string>
 </resources>

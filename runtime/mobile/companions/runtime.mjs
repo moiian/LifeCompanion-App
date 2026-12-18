@@ -3026,16 +3026,24 @@ export class CompanionRuntime {
     const grant=consumeCompanionMemoryAuthorization(authorization,{operation:'purge',...input});
     const space=await this.memorySpaces.get(input.memorySpaceId);
     if(!space||space.epoch!==grant.epoch)fail('COMPANION_MEMORY_REVISION_CONFLICT');
+    return this.#startPurge(space,input);
+  }
+  async purgeRetainedArchive(space) {
+    if(space.state!=='retained'||!this.options.requestMemoryPurge)fail('COMPANION_MEMORY_OPERATION_CONFLICT');
+    return this.#startPurge(space,{operationId:'memory-management:'+randomUUID(),expectedRevision:space.revision});
+  }
+  async #startPurge(space,input) {
     const active=space.state==='active',id=space.companionId;
     if(this.memoryManagement.has(id))fail('COMPANION_MEMORY_MANAGEMENT_IN_PROGRESS');
     this.memoryManagement.add(id);
     try {
+    if(!active&&(await this.store.profiles()).some(p=>p.id===id))fail('COMPANION_MEMORY_OPERATION_CONFLICT');
     this.learningSignals.get(id)?.abort();
     await this.cancelReminders(id,{reason:'blocked'});
     await this.cancel(id).catch(error=>{if(active||error.code!=='COMPANION_NOT_FOUND')throw error;});
     await this.maintenance.drainMemorySpace(id);
     const boundary=active?(await this.store.listMessages(id,{limit:1})).nextAfter:space.sourceCaptureBoundary;
-    await this.memorySpaces.beginPurge(space.memorySpaceId,{expectedRevision:input.expectedRevision,operationId:input.operationId,sourceCaptureBoundary:boundary});
+    await this.memorySpaces.beginPurge(space.memorySpaceId,{retainedOwner:active?undefined:id,expectedRevision:input.expectedRevision,operationId:input.operationId,sourceCaptureBoundary:boundary});
     return await this.finishMemoryPurge(await this.memorySpaces.get(space.memorySpaceId));
     } finally {if((await this.memorySpaces.get(space.memorySpaceId))?.state!=='purging')this.memoryManagement.delete(id);}
   }
@@ -3043,6 +3051,7 @@ export class CompanionRuntime {
     const id=space.companionId;this.memoryManagement.add(id);
     try {
       const profile=(await this.store.profiles()).find(item=>item.id===id);
+      if(profile&&space.purgePreviousState==='retained')fail('COMPANION_MEMORY_OPERATION_CONFLICT');
       if(profile) {
         await this.cancel(id);
         await this.clearMemoryContext(id,space.sourceCaptureBoundary??'seq:0');

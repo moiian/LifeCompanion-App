@@ -12,7 +12,7 @@
     <string name="native_start_conversation">Start a conversation</string>
     <string name="native_start_engine">Start engine</string>
     <string name="native_engine_unavailable">Engine is not running</string>
-    <string name="native_engine_starting">Starting engine…</string>
+    <string name="native_engine_starting">Loading…</string>
     <string name="native_retry">Retry</string>
     <string name="native_dismiss">Dismiss</string>
     <string name="native_loading">Loading…</string>

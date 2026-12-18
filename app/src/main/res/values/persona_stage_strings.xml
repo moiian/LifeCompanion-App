@@ -87,4 +87,6 @@
     <string name="stage_firm">Firm</string>
     <string name="stage_mood_history_short">Mood history</string>
     <string name="stage_mood_history_desc">Emotion and state history</string>
+    <string name="stage_dynamic_posted">Posted an update</string>
+    <string name="stage_feedback_group">%1$d activity updates</string>
 </resources>

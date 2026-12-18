@@ -51,4 +51,9 @@
     <string name="native_memory_sync_reconnect_needed">数据仓库授权需要重新连接，请前往“设置 → 数据仓库”。</string>
     <string name="native_memory_sync_connected_repo">已连接共享数据仓库：%1$s</string>
     <string name="native_memory_sync_refresh">刷新</string>
+    <string name="archive_heading">本地保留归档</string>
+    <string name="archive_delete">删除本地残留数据</string>
+    <string name="archive_warning">永久删除 %1$s（%2$s）的本地保留归档？此操作无法撤销，清理将在运行时停止后执行。其他伙伴和 GitHub 备份不受影响。</string>
+    <string name="archive_confirm">确认永久删除</string>
+    <string name="archive_pending">清理已排队，请重启应用完成清理后刷新。</string>
 </resources>

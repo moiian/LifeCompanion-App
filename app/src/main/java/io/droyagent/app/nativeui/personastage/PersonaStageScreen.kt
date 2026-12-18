@@ -199,14 +199,20 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
         }
     }
 }
-@Composable private fun Dayline(events:List<StageEvent>,zone:ZoneId,onEvent:(StageEvent)->Unit){
+@Composable private fun Dayline(events:List<StageEvent>,zone:ZoneId,onGroup:()->Unit,onEvent:(StageEvent)->Unit){
     if(events.isEmpty()){Empty(word(R.string.stage_no_timeline));return}
-    val items=StagePolicy.ordered(events);val scroll=rememberScrollState();val tail=items.lastOrNull()?.id
+    val items=StagePolicy.dayline(events);val scroll=rememberScrollState();val tail=items.lastOrNull()?.last()?.id
     LaunchedEffect(tail){scroll.scrollTo(scroll.maxValue)}
     Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(vertical=8.dp)){
-        items.forEachIndexed{i,e->
+        items.forEachIndexed{i,group->
+            val e=group.last()
+            val title=when {
+                group.size>1 -> stringResource(R.string.stage_feedback_group,group.size)
+                e.kind=="dynamic" -> word(R.string.stage_dynamic_posted)
+                else -> e.title
+            }
             val p=LocalStage.current
-            Column(Modifier.width(90.dp).clickable(role=Role.Button){onEvent(e)}.padding(bottom=6.dp),horizontalAlignment=Alignment.CenterHorizontally){
+            Column(Modifier.width(90.dp).clickable(role=Role.Button){if(group.size>1)onGroup() else onEvent(e)}.padding(bottom=6.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 Box(Modifier.size(47.dp).shadow(if(p.dark)0.dp else 2.dp,RoundedCornerShape(17.dp)).background(p.paper,RoundedCornerShape(17.dp)),contentAlignment=Alignment.Center){Text(e.emoji.ifBlank{"✨"},fontSize=25.sp)}
                 Spacer(Modifier.height(14.dp))
                 Box(Modifier.fillMaxWidth().height(12.dp),contentAlignment=Alignment.Center){
@@ -218,7 +224,7 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
                         drawCircle(p.accent,4.5.dp.toPx(),Offset(mid,y),style=Stroke(2.dp.toPx()))
                     }
                 }
-                Small(stamp(e.at,zone,"MM-dd HH:mm"),Modifier.padding(top=3.dp));Text(e.title,Modifier.padding(horizontal=4.dp),fontSize=11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center)
+                Small(stamp(e.at,zone,"MM-dd HH:mm"),Modifier.padding(top=3.dp));Text(title,Modifier.padding(horizontal=4.dp),fontSize=11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center)
             }
         }
     }
@@ -344,7 +350,9 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
                     if(loading)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp,color=p.accent)
                     else if(view==null||view.valid=="unavailable")TextButton(onClick=onRefresh){Text(word(R.string.stage_retry),color=p.accent)}
                 }
-                key(page){
+                if(view==null && loading) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+                    Text(word(R.string.native_loading))
+                } else key(page){
                     Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(18.dp)){
                         if(page==StagePage.HOME){
                             StagePortrait(person,view,zone,animationAllowed&&lifeState.value.isAtLeast(Lifecycle.State.RESUMED),avatar,{choose=true},::go)
@@ -353,7 +361,7 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
                                 view?.dynamic?.let{d->
                                     Column{Section(pageTitle(StagePage.DYNAMIC));Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.paper).border(1.dp,p.line,RoundedCornerShape(16.dp)).clickable(role=Role.Button){go(StagePage.DYNAMIC)}.padding(14.dp),horizontalArrangement=Arrangement.spacedBy(11.dp),verticalAlignment=Alignment.CenterVertically){Mini("♡");Column(Modifier.weight(1f)){Text("“"+d.body+"”",fontSize=14.sp);Small(stamp(d.at,zone))};Text("›",color=p.muted)}}
                                 }
-                                Column{Section(word(R.string.stage_life),word(R.string.stage_all_records)){go(StagePage.HISTORY)};Small(listOfNotNull(view?.computedAt?.let{stamp(it,zone,"MM-dd")},word(R.string.stage_swipe)).joinToString(" · "));Dayline(view?.timeline?.items.orEmpty(),zone){eventId=it.id}}
+                                Column{Section(word(R.string.stage_life),word(R.string.stage_all_records)){go(StagePage.HISTORY)};Small(listOfNotNull(view?.computedAt?.let{stamp(it,zone,"MM-dd")},word(R.string.stage_swipe)).joinToString(" · "));Dayline(view?.timeline?.items.orEmpty(),zone,{go(StagePage.HISTORY)}){eventId=it.id}}
                                 Column(verticalArrangement=Arrangement.spacedBy(9.dp)){
                                     Section(word(R.string.stage_detail))
                                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp)){

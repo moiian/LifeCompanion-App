@@ -143,7 +143,13 @@ fun CompanionChatScreen(
         onDispose { NativeRuntimeHost.presentCompanion(notificationOwner, companion.id, false) }
     }
     val active = state.status.processing
-    val friendly = rememberSaveable(companion.id) { kotlin.random.Random.nextBoolean() }
+    val friendly by produceState(idlePresence(companion.id, System.currentTimeMillis()).first, companion.id) {
+        while (true) {
+            val (next, remaining) = idlePresence(companion.id, System.currentTimeMillis())
+            value = next
+            kotlinx.coroutines.delay(remaining)
+        }
+    }
     val presence = chatPresence(state.status, state.stopRequested, friendly)
     val needsModel = companionNeedsModel(state.status.error)
 
@@ -445,6 +451,13 @@ private fun BoxScope.CompanionChatBackground(raw: String?, loader: CompanionImag
         Modifier.matchParentSize().testTag("native-companion-chat-background"), alignment = background.second, decodeSize = LocalWindowInfo.current.containerSize)
 }
 
+// A stable per-companion offset keeps re-entry and process restarts in the same slot.
+internal fun idlePresence(id: String, now: Long): Pair<Boolean, Long> {
+    val interval = 3 * 60 * 60 * 1000L
+    val shifted = now + Math.floorMod(id.hashCode().toLong() * 2654435761L, 2 * interval)
+    return (Math.floorDiv(shifted, interval) % 2L != 0L) to (interval - Math.floorMod(shifted, interval))
+}
+
 internal enum class ChatPresence(val label: Int) {
     Online(R.string.chat_presence_online), Friendly(R.string.chat_presence_friendly),
     Busy(R.string.chat_presence_busy), Away(R.string.chat_presence_away),
@@ -455,7 +468,7 @@ internal fun chatPresence(status: NativeCompanionStatus, stopping: Boolean, frie
     stopping || status.phase == "stopping" || status.phase == "stop_pending" -> ChatPresence.Dnd
     status.phase == "error" || status.error != null -> ChatPresence.Away
     status.phase == "waiting" -> ChatPresence.Busy
-    status.phase in setOf("thinking", "typing", "working") || status.chatExecution?.quiescent == false -> ChatPresence.Typing
+    status.phase == "thinking" || status.phase == "typing" -> ChatPresence.Typing
     friendly -> ChatPresence.Friendly
     else -> ChatPresence.Online
 }

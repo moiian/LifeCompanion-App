@@ -287,10 +287,12 @@ export class CompanionMemorySpaces {
       }, { write: true });
     });
   }
-  beginPurge(memorySpaceId, { expectedRevision, operationId, sourceCaptureBoundary = null } = {}) {
+  beginPurge(memorySpaceId, { retainedOwner, expectedRevision, operationId, sourceCaptureBoundary = null } = {}) {
     return serial(this.vault, () => this.#db(db => {
       if (!identifier(operationId)) fail('INVALID_INPUT');
       const value = this.#get(db, memorySpaceId); if (!value) fail('SPACE_NOT_FOUND');
+      if (retainedOwner !== undefined && (value.state !== 'retained' || value.companionId !== retainedOwner ||
+          this.#current(db, retainedOwner)?.memorySpaceId !== memorySpaceId)) fail('OPERATION_CONFLICT');
       if (['purging','purged'].includes(value.state) && value.purgeOperation === operationId) return this.#binding(value);
       if (!['active','retained'].includes(value.state) || value.cloudRestore) fail('OPERATION_CONFLICT');
       if (value.state === 'retained' && value.restoreOperation) fail('OPERATION_CONFLICT');
@@ -332,6 +334,11 @@ export class CompanionMemorySpaces {
             profile: value.purgePersona ? { ...value.purgePersona, workspaceId: value.workspaceId } : undefined }); replacement.migration = 'complete';
           replacement.displayName = value.displayName; replacement.workspaceId = value.workspaceId; replacement.originalWorkspaceId = value.originalWorkspaceId;
           this.#save(db, replacement);
+        }
+        // Preserve the purge fence and journal identity without the archived name.
+        if (value.purgePreviousState === 'retained') {
+          delete value.displayName;
+          delete value.archiveFence;
         }
         delete value.purgePersona; this.#save(db, value);
         return { purged: true, memorySpaceId, replacement: this.#binding(replacement) };

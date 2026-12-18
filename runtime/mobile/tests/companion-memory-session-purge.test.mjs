@@ -15,10 +15,11 @@ const patched = await realpath(await mkdtemp(join(tmpdir(), 'droy-memory-purge-s
 await writeFile(join(patched, 'index.mjs'), patchNativeCompanionMaintenance(await readFile(providerPath, 'utf8')));
 await copyFile(join(dirname(providerPath), 'worker.cjs'), join(patched, 'worker.cjs'));
 await symlink(new URL('../../dsh/node_modules', import.meta.url), join(patched, 'node_modules'), 'dir');
-const hooks = registerHooks({ resolve(s, c, n) { if (s.startsWith('@deepseek-ai/')) return { url: pathToFileURL(installed.resolve(s)).href, shortCircuit: true }; return n(s, c); } });
+const hooks = registerHooks({ resolve(s, c, n) { if (s === '@droyagent/memory/schema' || s === '@droyagent/memory/memos') return {url:new URL(s.endsWith('/schema')?'../../memory/schema.mjs':'../../memory/memos/store.mjs',import.meta.url).href,shortCircuit:true}; if (s.startsWith('@deepseek-ai/')) return { url: pathToFileURL(installed.resolve(s)).href, shortCircuit: true }; return n(s, c); } });
 const [{ runOfflineCompanionMemorySessionPurge: run, purgeCompanionMemorySessions: online }, { createOfflineJsonlProvider }, Jsonl, { createUserMessage }, { CompanionStore }] = await Promise.all([
   import('../companions/memory-session-purge.mjs'), import('../companions/maintenance-sessions.mjs'), import(pathToFileURL(join(patched, 'index.mjs')).href),
   import('@deepseek-ai/dsh-llm'), import('../companions/store.mjs')]);
+const {createNativeMemorySync}=await import('../memory-sync/controller.mjs');
 hooks.deregister(); after(() => rm(patched, { recursive: true, force: true }));
 const provider = createOfflineJsonlProvider(Jsonl);
 const event = text => ({ type: 'user/message', seq: 0, time: 1, surfaceOp: 'append', data: createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }) });
@@ -128,16 +129,36 @@ test('native home alias supports Android canonical paths and cannot be changed d
 test('retained memory without a live companion profile purges without recreating a profile or space', async t => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'droy-retained-purge-'))); t.after(() => rm(home, { recursive: true, force: true }));
   const root = join(home, 'droy-companions'), store = await CompanionStore.open({ directory: root }), profiles = await store.profiles(); await store.close();
-  const companionId = 'archived-companion', profile = { ...profiles[0], id: companionId, name: 'Synthetic archived' };
+  const companionId = 'archived-companion', profile = { ...profiles[0], id: companionId, name: null, displayName:{zh:'测试伙伴',en:'Synthetic archived'} };
   const spaces = await CompanionMemorySpaces.open({ directory: root }); await spaces.ensureActiveSpace(companionId, { profile });
-  const retained = await spaces.retain(companionId, { profile, operationId: 'synthetic-retain' }), operationId = 'memory-management:retained';
-  await spaces.beginPurge(retained.memorySpaceId, { expectedRevision: retained.revision, operationId });
+  const retained = await spaces.retain(companionId, { profile, operationId: 'synthetic-retain' });
+  let locale='en',operationId;
+  const runtime={store:{profiles:async()=>profiles},memorySpaces:spaces,locale:()=>locale,
+    async purgeRetainedArchive(space){
+      operationId='memory-management:retained';
+      await spaces.beginPurge(space.memorySpaceId,{expectedRevision:space.revision,operationId,retainedOwner:companionId});
+      return {pending:true};
+    }};
+  const sync=createNativeMemorySync({get:k=>k==='droyCompanions'?runtime:null},{clientFactory:()=>assert.fail('no network')});
+  const archives=async()=>(await sync({operation:'archives'})).items;
+  const [row]=await archives();
+  assert.equal(row.name,'Synthetic archived');
+  locale='zh';assert.equal((await archives())[0].name,'测试伙伴');
+  const request={operation:'purge-retained',id:companionId,choice:row.choice,confirmed:true};
+  for(const change of [{confirmed:false},{id:profiles[0].id},{choice:'stale'},{token:'unexpected'}])
+    await assert.rejects(sync({...request,...change}),/SYNC_INVALID/);
+  await assert.rejects(spaces.beginPurge(retained.memorySpaceId,{expectedRevision:retained.revision,operationId:'test',retainedOwner:'another'}));
+  assert.equal((await sync(request)).pending,true);
+  await assert.rejects(sync(request));
+  assert.deepEqual(await archives(),[]);
   const keepRoot = join(root, profiles[0].id, 'work'); await mkdir(keepRoot, { recursive: true });
   await session(join(home, 'sessions'), { version: 4, id: 'retained-keep', cwd: keepRoot, createdAt: 1, isSeeded: false, delegationDepth: 0 }, 'SYNTHETIC_KEEP');
   const result = await run({ home, companionId, memorySpaceId: retained.memorySpaceId, operationId, admissionEpoch: 'retained-epoch', compression: 'none', provider,
     authority: { async assertHeld(request) { return { ...request, hostStopped: true, admissionsClosed: true }; } } });
   assert.equal(result.completed, true); assert.equal(result.replacementSpaceId, null); assert.deepEqual(result.removedSessionIds, []);
   assert.equal((await spaces.get(retained.memorySpaceId)).state, 'purged');
+  assert.equal((await spaces.get(retained.memorySpaceId)).displayName, undefined);
+  await assert.rejects(lstat(dirname(retained.directory)), {code:'ENOENT'});
   const after = await CompanionStore.open({ directory: root }); try { assert.deepEqual(await after.profiles(), profiles); } finally { await after.close(); }
 });
 test('native runner challenges the live authority channel and returns a complete scoped receipt', async t => {

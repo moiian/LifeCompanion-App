@@ -118,7 +118,7 @@ test('packaged companions run isolated Planner and Replyer conversations without
         if(reference){
           assert.ok(!reference.startsWith('{"intent"'));
           const body=reference.includes('FIXTURE_WORK_RESULT')?'Fictional work completed with its verified result.':
-            reference.includes('FIXTURE_AFTER_WAIT')?'I finished waiting.':reference.includes('FIXTURE_NEW_MESSAGE')?'I saw your new message.':options.model+' 收到。\n\n我们继续聊。';
+            reference.includes('FIXTURE_AFTER_WAIT')?'I finished waiting.':reference.includes('FIXTURE_NEW_MESSAGE')?'I saw your new message.':(restartPhase?options.model:options.model+' 收到。\n\n我们继续聊。');
           yield* textChunks(body);
         }else if(/emoji_index/u.test(options.system??''))yield* textChunks('{"emoji_index":1,"reason":"Fictional acknowledgement"}');
         else {
@@ -264,8 +264,9 @@ test('packaged companions run isolated Planner and Replyer conversations without
   assert.deepEqual(toolFailures,[],'Every action in the real DSH loop must succeed');
   assert.ok(kakaReplies.some(item=>item.type==='sticker'&&item.stickerId==='test-sticker-ok'));
   const greeting=kakaReplies.filter(item=>item.type==='text'&&item.text.includes('kaka-model'));
-  assert.equal(greeting.length,1,'A paragraph break does not create a second bubble');
-  assert.equal(greeting[0].text,'kaka-model 收到。\n\n我们继续聊。');
+  assert.equal(greeting.length,1,'The first greeting occurs once');
+  assert.equal(greeting[0].text,'kaka-model 收到。');
+  assert.equal(kakaReplies[kakaReplies.indexOf(greeting[0])+1].text,'我们继续聊。');
   assert.equal(greeting[0].quoteReply,false);
   assert.equal(kakaReplies.find(item=>item.type==='sticker').quoteReply,false);
   assert.equal(kakaReplies.find(item=>item.text==='I finished waiting.').quoteReply,true);
