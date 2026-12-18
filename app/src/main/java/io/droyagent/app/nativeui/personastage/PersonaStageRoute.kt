@@ -17,6 +17,7 @@ import io.droyagent.app.NativeRuntimeHost
 import io.droyagent.app.R
 import io.droyagent.app.nativeui.companion.data.NativeCompanionClient
 import io.droyagent.app.nativeui.companion.data.NativeCompanionState
+import io.droyagent.app.nativeui.companion.maintenance.NativeCompanionWriteBarrier
 import io.droyagent.app.nativeui.data.NativeTransportEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -44,9 +45,13 @@ import java.time.ZoneId
     val person=people.firstOrNull{it.id==selected}
     val life=LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val resumed=life.value.isAtLeast(Lifecycle.State.RESUMED)
+    val guard by NativeCompanionWriteBarrier.imageAccess.collectAsState()
+    val access=StagePolicy.access(state.runtime.ready,person!=null,guard.frozen,resumed)
+    val available=access!=StageAccess.Unavailable
+    val ready=access==StageAccess.Observing
     var generation by remember(selected){mutableLongStateOf(0)}
     var connected by remember(selected){mutableStateOf(false)}
-    var raw by remember(selected){mutableStateOf(cache?.peek(selected)?.takeIf{state.runtime.ready && resumed})}
+    var raw by remember(selected){mutableStateOf(if(available)cache?.peek(selected) else null)}
     var loading by remember(selected){mutableStateOf(true)}
     var now by remember{mutableStateOf(Instant.now())}
     var kind by remember(selected){mutableStateOf<String?>(null)}
@@ -60,15 +65,23 @@ import java.time.ZoneId
     var timelineRequest by remember(selected){mutableIntStateOf(0)}
     var timelineLoading by remember(selected){mutableStateOf(false)}
     val zone=ZoneId.systemDefault()
-    val ready=state.runtime.ready&&person!=null&&resumed
+    fun clearSnapshot(){
+        loading=true;raw=null;changes=null;cursor=null;timelinePage=null;timelineCursor=null;generation+=1
+    }
+    DisposableEffect(selected,cache) {
+        val unsubscribe=cache?.onInvalidation(selected){clearSnapshot()}
+        onDispose { unsubscribe?.invoke() }
+    }
     fun invalidate(){
-        cache?.invalidate(selected);loading=true
-        raw=null;changes=null;cursor=null;timelinePage=null;timelineCursor=null;generation+=1
+        if(cache==null)clearSnapshot() else cache.invalidate(selected)
+    }
+    LaunchedEffect(selected,available){
+        if(!available)invalidate()
     }
     // UI only ticks for expiry and freshness; this never triggers IO or simulation.
     LaunchedEffect(resumed){while(resumed){now=Instant.now();delay(1000)}}
     LaunchedEffect(selected,ready){
-        if(!ready){connected=false;invalidate();loading=false;return@LaunchedEffect}
+        if(!ready){connected=false;return@LaunchedEffect}
         // Follow the existing authenticated companion SSE; no independent heartbeat.
         var reconnect = false
         while(ready){
@@ -95,23 +108,23 @@ import java.time.ZoneId
         }
     }
     LaunchedEffect(selected,ready,generation){
-        if(!ready){loading=false;return@LaunchedEffect}
+        if(!ready)return@LaunchedEffect
         loading=true
         val request=StageRequest(selected,generation)
         val connection=NativeRuntimeHost.connection()
+        val ticket=cache?.begin(request.personaId)
         try{
-            val ticket=cache?.begin(request.personaId)
             val result=reader.read(request.personaId)
             if(isActive&&connection!=null&&connection.isCurrent()&&StagePolicy.accepts(request,StageRequest(selected,generation),result)
                 && (raw?.incarnation!=result.incarnation || result.revision >= (raw?.revision ?: 0))){
-                if(ticket!=null)cache.put(ticket,result)
+                if(ticket!=null && !cache.put(ticket,result))return@LaunchedEffect
                 if(raw?.incarnation!=result.incarnation || raw?.revision!=result.revision){changes=null;timelinePage=null}
                 raw=result;now=Instant.now()
                 if(kind!=null){cursor=null;pageRequest++}
                 if(timelineKind!=null){timelineCursor=null;timelineRequest++}
-            } else if(isActive&&request==StageRequest(selected,generation)){raw=null;cache?.invalidate(selected)}
+            } else if(isActive&&request==StageRequest(selected,generation)){raw=null;if(ticket!=null)cache.discard(ticket)}
         }catch(e:CancellationException){throw e}
-        catch(_:Exception){if(request==StageRequest(selected,generation)){raw=null;changes=null;cache?.invalidate(selected)}}
+        catch(_:Exception){if(request==StageRequest(selected,generation)){raw=null;changes=null;if(ticket!=null)cache.discard(ticket)}}
         finally{if(isActive&&request==StageRequest(selected,generation))loading=false}
     }
     LaunchedEffect(selected,ready,connected,generation,kind,pageRequest){
@@ -154,11 +167,11 @@ import java.time.ZoneId
             Text(stringResource(R.string.stage_unavailable))
         }
     }else{
-        val view=raw?.takeIf{ready&&it.personaId==selected}?.let{StagePolicy.safe(it,now)}
+        val view=raw?.takeIf{available&&it.personaId==selected}?.let{StagePolicy.safe(it,now)}
         PersonaStageScreen(person,people,view,zone,avatar,
             onSelect={if(it!=selected&&people.any{p->p.id==it}){selected=it;kind=null;timelineKind=null}},
             onBack=onBack,changes=changes.takeIf{view?.valid=="valid"&&view.freshness=="live"&&!view.clockUncertain},
-            loading=loading||paging||timelineLoading,
+            loading=(available && view==null && loading)||paging||timelineLoading,
             detailTimeline=timelinePage.takeIf{view?.valid=="valid"&&view.freshness=="live"&&!view.clockUncertain},
             onTimelineFilter={timelineKind=it;timelineCursor=null;timelinePage=null;timelineRequest++},
             onMoreTimeline={(timelinePage?:view?.timeline)?.nextCursor?.let{timelineCursor=it;timelineRequest++}},

@@ -145,15 +145,35 @@ const REAL_RECEIPT_LABELS = Object.freeze({
 const CHANGE_LABELS = Object.freeze({
   zh: {
     appraisal: '即时感受出现波动',
-    direct: '即时感受出现波动',
-    reappraisal: '重新理解后情绪有所缓和',
-    growth_review: '基于长期互动形成了新的小变化',
+    eased: '紧绷的情绪渐渐缓和',
+    growth: '在长期互动中有了细微变化',
+    closer: '感觉彼此更亲近了',
+    distant: '感觉彼此有些疏远',
+    relation: '相处时的感受有了些变化',
+    joy: '心情轻快了一些',
+    warmth: '心里觉得暖暖的',
+    sadness: '心情有些低落',
+    selfBlame: '有些委屈，也有些自责',
+    irritation: '心里有些烦躁',
+    anxiety: '心里有些担心',
+    shyness: '一下子有些害羞',
+    mixed: '心里一时百感交集',
   },
   en: {
     appraisal: 'Emotional response shifted',
-    direct: 'Emotional response shifted',
-    reappraisal: 'Feelings eased after reappraisal',
-    growth_review: 'A small long-term trait shift formed',
+    eased: 'Some of the tension eased',
+    growth: 'A small change took shape over time',
+    closer: 'Felt a little closer',
+    distant: 'Felt a little more distant',
+    relation: 'Something shifted in how it felt to be together',
+    joy: 'Felt a little brighter',
+    warmth: 'Felt a warmth inside',
+    sadness: 'Felt a little down',
+    selfBlame: 'Felt hurt and a little self-critical',
+    irritation: 'Felt a little irritated',
+    anxiety: 'Felt a little worried',
+    shyness: 'Felt a little shy',
+    mixed: 'Felt several things at once',
   },
 });
 
@@ -319,8 +339,27 @@ function formatRecentChange(item, index, lang) {
   const atMs = Number.isFinite(item?.at) ? item.at : Date.parse(item?.at ?? '');
   const kind = PUBLIC_CHANGE_KIND(item?.kind);
   const labels = CHANGE_LABELS[lang] ?? CHANGE_LABELS.zh;
-  const rawLabel = typeof item?.publicLabel === 'string' ? item.publicLabel.trim().slice(0, 100) : '';
-  const publicLabel = rawLabel && !rawLabel.includes(':') ? rawLabel : (labels[item?.kind] ?? labels.appraisal);
+  const eventKind = item?.eventKind ?? item?.kind;
+  const relation = RELATION_AXES.map(axis => item?.relationDelta?.[axis]).filter(Number.isFinite);
+  const relationDirection = relation.reduce((sum, value) => sum + value, 0);
+  const ranked = EMOTION_AXES
+    .map(axis => [axis, item?.pulses?.[axis]])
+    .filter(([, value]) => Number.isFinite(value) && value >= 0.1)
+    .sort((a, b) => b[1] - a[1]);
+  const [dominant, strength] = ranked[0] ?? [];
+  const positive = axis => axis === 'joy' || axis === 'warmth';
+  // Keep a near-tied positive/negative pulse from being flattened to one feeling.
+  const mixed = dominant && dominant !== 'shyness' && ranked.some(([axis, value]) =>
+    axis !== 'shyness' && positive(axis) !== positive(dominant) && value >= strength * 0.8);
+
+  let labelKey = 'appraisal';
+  if (kind === 'growth') labelKey = 'growth';
+  else if (kind === 'relation' || eventKind === 'relation_receipt') {
+    labelKey = relationDirection > 0 ? 'closer' : relationDirection < 0 ? 'distant' : 'relation';
+  } else if (eventKind === 'reappraisal' || eventKind === 'regulation') labelKey = 'eased';
+  else if (dominant) labelKey = mixed ? 'mixed' : dominant;
+  else if (relationDirection) labelKey = relationDirection > 0 ? 'closer' : 'distant';
+  const publicLabel = labels[labelKey];
   return {
     id: item?.id ? String(item.id) : `chg:${Number.isFinite(atMs) ? atMs : 0}:${index}`,
     kind,

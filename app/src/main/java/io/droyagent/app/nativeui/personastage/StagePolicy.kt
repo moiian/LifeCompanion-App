@@ -24,7 +24,14 @@ internal data class StageView(
     val timeline:StageHistory=StageHistory(),val changes:StageHistory=StageHistory()
 )
 internal data class StageRequest(val personaId:String,val generation:Long)
+// A navigation transition suspends IO but does not revoke permission to show this owner.
+internal enum class StageAccess { Unavailable, DisplayOnly, Observing }
 internal object StagePolicy {
+    fun access(runtimeReady:Boolean,ownerPresent:Boolean,frozen:Boolean,resumed:Boolean) = when {
+        !runtimeReady || !ownerPresent || frozen -> StageAccess.Unavailable
+        resumed -> StageAccess.Observing
+        else -> StageAccess.DisplayOnly
+    }
     fun time(s:String?):Instant?=try { s?.let(Instant::parse) } catch(_:Exception){null}
     fun accepts(request:StageRequest,current:StageRequest,view:StageView):Boolean =
         request==current && view.personaId==current.personaId && view.incarnation.isNotBlank()

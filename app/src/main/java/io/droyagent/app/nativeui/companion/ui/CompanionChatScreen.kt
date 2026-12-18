@@ -468,7 +468,7 @@ internal fun chatPresence(status: NativeCompanionStatus, stopping: Boolean, frie
     stopping || status.phase == "stopping" || status.phase == "stop_pending" -> ChatPresence.Dnd
     status.phase == "error" || status.error != null -> ChatPresence.Away
     status.phase == "waiting" -> ChatPresence.Busy
-    status.phase == "thinking" || status.phase == "typing" -> ChatPresence.Typing
+    status.phase == "typing" -> ChatPresence.Typing
     friendly -> ChatPresence.Friendly
     else -> ChatPresence.Online
 }

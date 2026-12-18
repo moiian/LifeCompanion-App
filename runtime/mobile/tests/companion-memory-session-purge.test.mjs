@@ -134,8 +134,8 @@ test('retained memory without a live companion profile purges without recreating
   const retained = await spaces.retain(companionId, { profile, operationId: 'synthetic-retain' });
   let locale='en',operationId;
   const runtime={store:{profiles:async()=>profiles},memorySpaces:spaces,locale:()=>locale,
-    async purgeRetainedArchive(space){
-      operationId='memory-management:retained';
+    async purgeRetainedArchive(space, requestOperationId){
+      operationId=requestOperationId;
       await spaces.beginPurge(space.memorySpaceId,{expectedRevision:space.revision,operationId,retainedOwner:companionId});
       return {pending:true};
     }};
@@ -144,11 +144,13 @@ test('retained memory without a live companion profile purges without recreating
   const [row]=await archives();
   assert.equal(row.name,'Synthetic archived');
   locale='zh';assert.equal((await archives())[0].name,'测试伙伴');
-  const request={operation:'purge-retained',id:companionId,choice:row.choice,confirmed:true};
-  for(const change of [{confirmed:false},{id:profiles[0].id},{choice:'stale'},{token:'unexpected'}])
+  const requestedOperation='memory-management-00000000-0000-4000-8000-000000000001';
+  const request={operation:'purge-retained',id:companionId,choice:row.choice,confirmed:true,operationId:requestedOperation};
+  for(const change of [{confirmed:false},{id:profiles[0].id},{choice:'stale'},{token:'unexpected'},{operationId:'wrong-operation-format'}])
     await assert.rejects(sync({...request,...change}),/SYNC_INVALID/);
   await assert.rejects(spaces.beginPurge(retained.memorySpaceId,{expectedRevision:retained.revision,operationId:'test',retainedOwner:'another'}));
   assert.equal((await sync(request)).pending,true);
+  assert.equal(operationId, requestedOperation);
   await assert.rejects(sync(request));
   assert.deepEqual(await archives(),[]);
   const keepRoot = join(root, profiles[0].id, 'work'); await mkdir(keepRoot, { recursive: true });

@@ -19,7 +19,12 @@ class ChatPresenceTest {
         val active = NativeCompanionStatus(chatExecution = NativeCompanionExecution(false, false))
         assertEquals(ChatPresence.Online, chatPresence(active, false, false))
         assertEquals(ChatPresence.Friendly, chatPresence(active.copy(phase = "working"), false, true))
-        for (phase in listOf("typing", "thinking")) assertEquals(ChatPresence.Typing, chatPresence(active.copy(phase = phase), false, false))
+        for (friendly in listOf(false, true)) {
+            val idle = if (friendly) ChatPresence.Friendly else ChatPresence.Online
+            assertEquals(idle, chatPresence(active.copy(phase = "thinking"), false, friendly))
+            assertEquals(ChatPresence.Typing, chatPresence(active.copy(phase = "typing"), false, friendly))
+            assertEquals(idle, chatPresence(active.copy(phase = "idle"), false, friendly))
+        }
         assertEquals(ChatPresence.Busy, chatPresence(active.copy(phase = "waiting"), false, false))
         assertEquals(ChatPresence.Away, chatPresence(active.copy(error = "failure"), false, true))
         assertFalse(active.canRetryChat)

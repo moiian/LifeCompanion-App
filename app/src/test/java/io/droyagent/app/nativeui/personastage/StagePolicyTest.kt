@@ -24,6 +24,31 @@ class StagePolicyTest {
         assertEquals(listOf(2,1,1,1),groups.map{it.size})
         assertEquals(original,groups.flatten())
     }
+    @Test fun navigationPausesObservationWithoutEvictingOwnerSnapshot() {
+        val cache=StageCache()
+        assertTrue(cache.put(cache.begin("p"),base))
+        for (resumed in listOf(false,true,false)) {
+            val access=StagePolicy.access(true,true,false,resumed)
+            assertEquals(if(resumed)StageAccess.Observing else StageAccess.DisplayOnly,access)
+            assertEquals(base,cache.peek("p"))
+        }
+        var invalidations=0
+        val unsubscribe=cache.onInvalidation("p"){invalidations++}
+        cache.invalidate("other")
+        assertEquals(0,invalidations)
+        cache.invalidate("p")
+        assertNull(cache.peek("p"))
+        assertEquals(1,invalidations)
+        cache.invalidate()
+        assertEquals(2,invalidations)
+        unsubscribe();cache.invalidate()
+        assertEquals(2,invalidations)
+        for (resumed in listOf(false,true)) {
+            assertEquals(StageAccess.Unavailable,StagePolicy.access(true,false,false,resumed))
+            assertEquals(StageAccess.Unavailable,StagePolicy.access(false,true,false,resumed))
+            assertEquals(StageAccess.Unavailable,StagePolicy.access(true,true,true,resumed))
+        }
+    }
     @Test fun cacheFences() {
         var live=true
         val cache=StageCache { live }

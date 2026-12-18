@@ -1,6 +1,7 @@
 package io.droyagent.app.nativeui.personastage
 
 import io.droyagent.app.nativeui.companion.data.NativeCompanionObservationJson
+import io.droyagent.app.nativeui.companion.data.NativePersonaChangeItem
 import io.droyagent.app.nativeui.companion.data.NativePersonaTimelinePage
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,6 +18,16 @@ class StageReaderTest {
     private val t0 = Instant.parse("2026-12-16T10:00:00Z")
     private val tStart = t0.minusSeconds(60).toString()
     private val tEnd = t0.plusSeconds(840).toString()
+
+    @Test
+    fun affectHistoryDetailDoesNotRenderInternalReasonCode() {
+        val event = change(NativePersonaChangeItem(
+            id = "ev:1", kind = "emotion", at = t0.toString(),
+            publicLabel = "Felt a little down", reasonCode = "appraisal",
+        ))
+        assertEquals("Felt a little down", event?.title)
+        assertNull(event?.detail)
+    }
 
     private fun baseJson(virtualActivity: JSONObject? = null): JSONObject = JSONObject().apply {
         put("version", 1)

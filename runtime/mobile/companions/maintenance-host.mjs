@@ -1,3 +1,4 @@
+import { waitForRetainedPurgeResponse } from '../memory-sync/retained-purge-response.mjs';
 import { randomUUID } from 'node:crypto';
 import { createHostMaintenanceExecution } from './maintenance-host-execution.mjs';
 import * as Web from '@deepseek-ai/dsh-host-webserver';
@@ -59,7 +60,11 @@ export function createCompanionMaintenanceHandler({ runtime, windows, lifecycle,
       }
       if (input.action === 'shutdown') {
         if (!current || !current.window.status().quiet) fail('COMPANION_MAINTENANCE_BUSY');
-        if (current.memorySpaceId) await purgeAuthorization(current.memorySpaceId, current.operationId);
+        if (current.memorySpaceId) {
+          await purgeAuthorization(current.memorySpaceId, current.operationId);
+          await waitForRetainedPurgeResponse(current.operationId);
+          await purgeAuthorization(current.memorySpaceId, current.operationId);
+        }
         await lifecycle.prepareMaintenanceExit(() => current.window.status().quiet);
         current.phase = 'exiting';
         res.once('finish', () => exit(0)); return send(200, view(current));

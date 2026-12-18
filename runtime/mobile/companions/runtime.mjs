@@ -3028,9 +3028,9 @@ export class CompanionRuntime {
     if(!space||space.epoch!==grant.epoch)fail('COMPANION_MEMORY_REVISION_CONFLICT');
     return this.#startPurge(space,input);
   }
-  async purgeRetainedArchive(space) {
+  async purgeRetainedArchive(space, operationId = 'memory-management-'+randomUUID()) {
     if(space.state!=='retained'||!this.options.requestMemoryPurge)fail('COMPANION_MEMORY_OPERATION_CONFLICT');
-    return this.#startPurge(space,{operationId:'memory-management:'+randomUUID(),expectedRevision:space.revision});
+    return this.#startPurge(space,{operationId,expectedRevision:space.revision});
   }
   async #startPurge(space,input) {
     const active=space.state==='active',id=space.companionId;

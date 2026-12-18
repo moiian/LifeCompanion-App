@@ -224,7 +224,7 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
                         drawCircle(p.accent,4.5.dp.toPx(),Offset(mid,y),style=Stroke(2.dp.toPx()))
                     }
                 }
-                Small(stamp(e.at,zone,"MM-dd HH:mm"),Modifier.padding(top=3.dp));Text(title,Modifier.padding(horizontal=4.dp),fontSize=11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center)
+                Small(stamp(e.at,zone,"MM-dd HH:mm"),Modifier.padding(top=3.dp));Text(title,Modifier.padding(horizontal=4.dp),fontSize=11.sp,lineHeight=14.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center)
             }
         }
     }
