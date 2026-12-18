@@ -3,7 +3,6 @@
 // runtime or any user plugins. Only fixed retired buckets are addressable.
 const fs = require('node:fs');
 const {createHash} = require('node:crypto');
-const {gunzipSync} = require('node:zlib');
 const {O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK} = fs.constants;
 const sha = b => createHash('sha256').update(b).digest('hex');
 const stamp = s => [Buffer.byteLength(s), sha(s)];
@@ -99,12 +98,6 @@ const stable = (a,b) => same(a,b) && a.size === b.size && a.ctimeNs === b.ctimeN
 function specFromObject(obj) {
   return new Map(Object.entries(obj));
 }
-function runtimeSpec(buf) {
-  const [roots, rows] = JSON.parse(gunzipSync(buf,{maxOutputLength:32*1024*1024}));
-  const list = [];
-  for(const row of rows) list.push(typeof row[0] === 'number' ? row : new Map(row.map(([k,i])=>[k,list[i]])));
-  return roots.map(i => list[i]);
-}
 // A name already absent is success (process death/retry). Unknown siblings,
 // non-directories, size/hash drift, external links or changed identity veto
 // this entire bucket before any deletion. Never descend into an unknown name.
@@ -160,8 +153,83 @@ function removeVerified(parent, name, spec, ctx, afterUnlink = ()=>{}) {
   hook(walk,false); hook(walk,true);
 }
 function optional(fn) { try { fn(); } catch(e) { if(e.code !== 'ENOENT') return false; } return true; }
-function sweep(files, archiveSpec, ready, hooks={}) {
+const OWNER = '.droy-runtime-staging-v1';
+const INSTALLED = '.installed-sha256';
+function readMarker(dir,n,ctx,valid) {
+  const p=child(dir,n), st=fs.lstatSync(p,{bigint:true});
+  if(!st.isFile() || st.nlink!==1n || st.size>64n || st.uid!==ctx.uid || st.dev!==ctx.dev) changed();
+  const fd=fs.openSync(p,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+  try {
+    if(!stable(st,fs.fstatSync(fd,{bigint:true})) || mount(fd)!==ctx.m) changed();
+    const buf=Buffer.alloc(65), count=fs.readSync(fd,buf);
+    if(BigInt(count)!==st.size || !valid(buf.subarray(0,count).toString('latin1')) ||
+      !stable(st,fs.fstatSync(fd,{bigint:true}))) changed();
+    return st;
+  } finally {fs.closeSync(fd);}
+}
+function removeSlot(root,n,ctx,staging) {
+  const p=child(root,n);
+  directory(p,ctx,dir=>{
+    const start=fs.fstatSync(dir,{bigint:true});
+    const check=n=>readMarker(dir,n,ctx,s=>n===OWNER?s==='droy-runtime-staging-v1':/^[0-9a-f]{64}$/.test(s));
+    let marker=INSTALLED, owned;
+    if(staging) {
+      try { owned=check(OWNER);marker=OWNER; }
+      catch(e){if(e.code!=='ENOENT')throw e;}
+    }
+    try { owned ??= check(marker); }
+    catch(e) {
+      // No marker means no recursive authority; an empty slot is safe,
+      // including death after unlinking marker and before the final rmdir.
+      if(e.code!=='ENOENT' || fs.readdirSync(anchor(dir)).length) changed();
+    }
+    const original=new Map();
+    function walk(fd,erase,rel='') {
+      for(const name of fs.readdirSync(anchor(fd))) {
+        if(!rel && name===marker) continue;
+        const q=child(fd,name), key=rel+'/'+name, at=fs.lstatSync(q,{bigint:true});
+        if(at.dev!==ctx.dev || at.uid!==ctx.uid || (erase && !(at.isDirectory() ? same : stable)(at,original.get(key)??{}))) changed();
+        if(!erase) original.set(key,at);
+        if(at.isDirectory()) {
+          directory(q,ctx,d=>{
+            if(!same(at,fs.fstatSync(d,{bigint:true}))) changed();
+            walk(d,erase,key);
+          });
+          if(erase) {
+            if(!same(at,fs.lstatSync(q,{bigint:true}))) changed();
+            fs.rmdirSync(q);
+          }
+        } else {
+          if(at.isFile()) {
+            if(at.nlink!==1n) changed();
+            const f=fs.openSync(q,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+            try {if(!stable(at,fs.fstatSync(f,{bigint:true})) || mount(f)!==ctx.m) changed();}
+            finally {fs.closeSync(f);}
+          } else if(!at.isSymbolicLink()) changed();
+          if(erase) {
+            if(!stable(at,fs.lstatSync(q,{bigint:true}))) changed();
+            fs.unlinkSync(q);
+          }
+        }
+      }
+    }
+    walk(dir,false);
+    walk(dir,true);
+    if(owned) {
+      if(!stable(owned,check(marker)) || fs.readdirSync(anchor(dir)).length!==1) changed();
+      fs.unlinkSync(child(dir,marker));
+    }
+    if(!same(start,fs.lstatSync(p,{bigint:true}))) changed();
+    fs.rmdirSync(p);
+  });
+}
+function sweep(files, ready, hooks={}, expected) {
   return directory(files,null,(root,ctx)=>{
+    if(ready && expected!==undefined) {
+      if(!/^[0-9a-f]{64}$/.test(expected)) changed();
+      directory(child(root,'runtime'),ctx,d=>readMarker(d,INSTALLED,ctx,s=>s===expected));
+      readMarker(root,'.runtime-ready-'+expected,ctx,s=>s==='');
+    }
     let ok = true;
     function bucket(fd,n,spec){ if(!optional(()=>removeVerified(fd,n,spec,ctx,hooks.afterUnlink))) ok=false; }
     if(!optional(()=>directory(child(root,'audio-models'),ctx,audio=>{
@@ -170,40 +238,41 @@ function sweep(files, archiveSpec, ready, hooks={}) {
         for(const [n,spec] of Object.entries(ttsFiles)) bucket(tts,n,specFromObject(spec));
       }))) ok=false;
     }))) ok=false;
-    if(archiveSpec) {
-      function oldTree(n) {
-        // A missing file after interruption is already reclaimed. A genuinely
-        // foreign file, plug-in, link or differing checksum preserves the tree.
-        if(!archiveSpec.some(spec=>optional(()=>removeVerified(root,n,spec,ctx,hooks.afterUnlink)))) ok = false;
-      }
-      oldTree('runtime-staging');
-      oldTree('runtime-staging.h5');
-      if(ready) { oldTree('runtime-previous'); oldTree('runtime-previous.h5'); }
+    for(const name of ['runtime-staging','runtime-staging.h5',...(ready?['runtime-previous','runtime-previous.h5']:[])]) {
+      if(!optional(()=>removeSlot(root,name,ctx,name.startsWith('runtime-staging')))) ok=false;
     }
     return ok;
   });
 }
-// Check literally the app UID. No cmdlines, fds or other private process
-// content. Old orphaned native children refuse maintenance; an unreadable
-// same-UID executable also refuses. B removed all retired Java-side writers.
-function idle() {
-  const uid = BigInt(process.getuid());
-  for (const name of fs.readdirSync('/proc')) {
-    if(!/^\d+$/.test(name) || Number(name)===process.pid || Number(name)===process.ppid) continue;
+function idle(proc=fs, uid=BigInt(process.getuid()), self=process.pid, parent=process.ppid) {
+  let names;
+  try { names=proc.readdirSync('/proc'); }
+  catch(e) { return ['EACCES','EPERM'].includes(e.code) ? 75 : 74; }
+  for(const name of names) {
+    if(!/^\d+$/.test(name) || Number(name)===self || Number(name)===parent) continue;
+    let st;
+    try {st=proc.statSync('/proc/'+name,{bigint:true});}
+    catch(e) {
+      // Android hides other UIDs here. A known same-UID process whose exe
+      // is hidden is different: it may be a native host and must veto.
+      if(['ENOENT','ESRCH','EACCES','EPERM'].includes(e.code)) continue;
+      return 74;
+    }
+    if(st.uid!==uid) continue;
     try {
-      if(fs.statSync('/proc/'+name,{bigint:true}).uid !== uid) continue;
-      const exe = fs.readlinkSync('/proc/'+name+'/exe');
-      if(!/^\/(?:apex\/[^/]+\/bin|system\/bin)\/app_process(?:32|64)?$/.test(exe)) return false;
-    } catch(e){ if(e.code!=='ENOENT' && e.code!=='ESRCH') return false; }
+      if(!/^\/(?:apex\/[^/]+\/bin|system\/bin)\/app_process(?:32|64)?$/.test(proc.readlinkSync('/proc/'+name+'/exe'))) return 73;
+    } catch { return 73; }
   }
-  return true;
+  return 0;
 }
-module.exports = {sweep,removeVerified,directory,runtimeSpec,modelFiles,ttsFiles,idle};
+module.exports={sweep,idle,modelFiles,ttsFiles};
 if(process.argv[1] === '--retired-maintenance') {
   try {
-    const input = fs.readFileSync(0);
-    if(!idle()) process.exitCode=73;
-    else if(process.argv[3]!=='probe' &&
-      !sweep(process.argv[2], input.length?runtimeSpec(input):null,process.argv[3]==='healthy')) process.exitCode=74;
+    const mode=process.argv[3];
+    if(!['probe','staging','healthy'].includes(mode)) process.exitCode=74;
+    else {
+      process.exitCode=idle();
+      if(process.exitCode===0 && mode!=='probe' && !sweep(process.argv[2],mode==='healthy',{},process.argv[4]??'')) process.exitCode=74;
+    }
   } catch { process.exitCode=74; }
 }

@@ -113,10 +113,22 @@ class NativeVoiceCoordinatorTest {
         model.onAction(NativeVoiceAction.SelectProvider("openai"))
         val custom = model.state.value.ttsDraft!!.copy(url = "https://voice.example.test/v1", model = "test-voice", voiceId = "calm")
         model.onAction(NativeVoiceAction.EditTts(custom))
-        model.onAction(NativeVoiceAction.SelectProvider("qwen3"))
-        assertEquals(1.0, model.state.value.ttsDraft!!.rate, 0.0)
+        for (retired in listOf("melo", "qwen3")) {
+            model.onAction(NativeVoiceAction.SelectProvider(retired))
+            assertEquals(custom, model.state.value.ttsDraft)
+        }
+        model.onAction(NativeVoiceAction.SelectProvider("system"))
+        assertEquals(saved, model.state.value.ttsDraft)
+        val system = saved.copy(voiceId = "system-fixture")
+        model.onAction(NativeVoiceAction.EditTts(system))
+        for (retired in listOf("melo", "qwen3")) {
+            model.onAction(NativeVoiceAction.SelectProvider(retired))
+            assertEquals(system, model.state.value.ttsDraft)
+        }
         model.onAction(NativeVoiceAction.SelectProvider("openai"))
         assertEquals(custom, model.state.value.ttsDraft)
+        model.onAction(NativeVoiceAction.SelectProvider("system"))
+        assertEquals(system, model.state.value.ttsDraft)
         model.onAction(NativeVoiceAction.DiscardEdits)
         assertEquals(saved, model.state.value.ttsDraft)
     }

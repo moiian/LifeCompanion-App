@@ -24,8 +24,12 @@ public class BuiltInPetsTest {
         assertFalse(PetOverlay.notify(null, "t", "id", "notice"));
     }
 
+    @Test public void retiredCatalogIsEmptyWithoutOpeningAssets() {
+        assertEquals(0, BuiltInPets.catalog(null).length());
+    }
+
     @Test public void unknownAndUntrustedIdsCannotBecomeAssetDirectories() {
-        for (String id : new String[]{null, "", "../default", "default/..", "marmot", "a00b0000-0000-4000-8000-000000000001"}) {
+        for (String id : new String[]{null, "", "default", "../default", "default/..", "marmot", "a00b0000-0000-4000-8000-000000000001"}) {
             assertFalse(BuiltInPets.contains(id)); assertNull(BuiltInPets.directory(id));
         }
     }

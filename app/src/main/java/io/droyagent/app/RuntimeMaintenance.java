@@ -52,23 +52,51 @@ final class RuntimeMaintenance {
     static Lease acquire(Context context) throws IOException { return new Lease(context.getFilesDir().toPath()); }
     static boolean exists(Path path) { return Files.exists(path, LinkOption.NOFOLLOW_LINKS); }
     static boolean marker(Path path) { return Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS); }
-    private static Path ready(Context context, RuntimeRelease release) {
-        return context.getFilesDir().toPath().resolve(".runtime-ready-" + release.sha256);
-    }
+    static final int QUIET = 0, BUSY = 73, NOT_SAFE = 74, PROC_HIDDEN = 75;
+    private static final String INSTALL_MARKER = ".installed-sha256";
+    private static final String STAGING_MARKER = ".droy-runtime-staging-v1";
+    private static final byte[] STAGING_PROOF = "droy-runtime-staging-v1".getBytes(StandardCharsets.US_ASCII);
+    private static Path ready(Path files, String hash) { return files.resolve(".runtime-ready-" + hash); }
     static void healthy(Context context, RuntimeRelease release) {
-        try { Files.createFile(ready(context,release)); }
+        try { Files.createFile(ready(context.getFilesDir().toPath(),release.sha256)); }
         catch (IOException ignored) { /* No durable proof: retain rollback copy. */ }
     }
     static void invalidateHealth(Context context, RuntimeRelease release) throws IOException {
-        Path stamp=ready(context,release);
+        Path stamp=ready(context.getFilesDir().toPath(),release.sha256);
         if(exists(stamp) && (!marker(stamp) || Files.size(stamp)!=0)) throw new IOException("Unknown health marker");
         Files.deleteIfExists(stamp);
     }
-    static boolean healthyBefore(Context context, RuntimeRelease release) { return marker(ready(context,release)); }
+    static String installedHash(Path files) throws IOException {
+        Path current=files.resolve("runtime"), stamp=current.resolve(INSTALL_MARKER);
+        if(!Files.isDirectory(current,LinkOption.NOFOLLOW_LINKS) || !marker(stamp)) return null;
+        byte[] bytes=new byte[64];
+        try (InputStream in=Files.newInputStream(stamp,LinkOption.NOFOLLOW_LINKS)) {
+            for(int at=0;at<bytes.length;) {
+                int count=in.read(bytes,at,bytes.length-at);
+                if(count<=0) return null;
+                at+=count;
+            }
+            if(in.read()!=-1) return null;
+        }
+        String hash=new String(bytes,StandardCharsets.US_ASCII);
+        return hash.matches("[0-9a-f]{64}") ? hash : null;
+    }
+    static String healthyHash(Path files) throws IOException {
+        String hash=installedHash(files);
+        if(hash==null) return null;
+        Path stamp=ready(files,hash);
+        return marker(stamp) && Files.size(stamp)==0 ? hash : null;
+    }
+    // Restricted procfs is not evidence of a stale process. Under the held
+    // lease allow only non-destructive moves into free slots. Cleanup has a
+    // separate gate and retains old content if the listing is unavailable.
+    static boolean permitsNonDestructiveSwap(int result) {
+        return result==QUIET || result==PROC_HIDDEN;
+    }
 
     // The helper is read directly from the signed APK, not from writable runtime/
     // or dsh-home. No working-directory module resolution or inherited Node flags.
-    static int run(Context context, String mode, boolean inventory) throws Exception {
+    static int run(Context context, String mode, String healthyHash) throws Exception {
         String script;
         try (InputStream in=context.getAssets().open("retired-install.cjs"); ByteArrayOutputStream bytes=new ByteArrayOutputStream()) {
             RuntimeInstaller.copy(in,bytes);
@@ -77,14 +105,12 @@ final class RuntimeMaintenance {
         }
         String lib=context.getApplicationInfo().nativeLibraryDir;
         ProcessBuilder builder=new ProcessBuilder(new File(lib,"libdroy_node.so").getPath(),"--input-type=commonjs","--eval",script,
-            "--","--retired-maintenance",context.getFilesDir().getAbsolutePath(),mode);
+            "--","--retired-maintenance",context.getFilesDir().getAbsolutePath(),mode,healthyHash==null?"":healthyHash);
         builder.directory(context.getCacheDir()).redirectOutput(new File("/dev/null")).redirectError(new File("/dev/null"));
         builder.environment().clear(); builder.environment().put("LD_LIBRARY_PATH",lib);
         Process process=builder.start();
         try {
-            try (OutputStream out=process.getOutputStream()) {
-                if (inventory) try (InputStream in=context.getAssets().open("retired-runtime-v9.gz")) { RuntimeInstaller.copy(in,out); }
-            }
+            process.getOutputStream().close();
             if (!process.waitFor(300,TimeUnit.SECONDS)) throw new IOException("Runtime maintenance timed out");
             return process.exitValue();
         } finally {
@@ -108,54 +134,69 @@ final class RuntimeMaintenance {
         return exists(f.resolve("runtime-staging")) || exists(f.resolve("runtime-staging.h5")) ||
             ready && (exists(f.resolve("runtime-previous")) || exists(f.resolve("runtime-previous.h5")));
     }
-    static void cleanup(Context context, RuntimeRelease release, boolean validCurrent) throws Exception {
+    static void cleanup(Context context, RuntimeRelease release) throws Exception {
         Path files=context.getFilesDir().toPath();
-        boolean ready=validCurrent && healthyBefore(context,release);
+        // A previous release can be healthy even if its SHA differs from
+        // the ZIP embedded in this APK (e.g. H6 starting over healthy H5).
+        String hash;
+        try { hash=healthyHash(files); }
+        catch(IOException unreadable) { hash=null; }
+        boolean ready=hash!=null;
         Path done=files.resolve(".retired-maintenance-"+release.sha256);
-        boolean stale = stale(files,ready);
-        // Never infer a ready/healthy release from a cleanup stamp.
-        if((!stale && marker(done)) || !targets(context,ready)) return;
-        Path retry=files.resolve(".retired-retry-"+(ready?"healthy-":"models-")+release.sha256);
-        final long now=System.currentTimeMillis(), day=TimeUnit.DAYS.toMillis(1);
-        if(marker(retry)) {
-            long last=Files.getLastModifiedTime(retry,LinkOption.NOFOLLOW_LINKS).toMillis();
-            if(now>=last && now-last<day) return;
-        }
+        if((!stale(files,ready) && marker(done)) || !targets(context,ready)) return;
+        // A stale slot is important to this install; never defer its retry
+        // because an unrelated audio bucket was rejected on an earlier run.
         int result;
-        try { result=run(context,ready?"healthy":"models",stale); }
+        try { result=run(context,ready?"healthy":"staging",hash); }
         catch(InterruptedIOException cancelled) { throw cancelled; }
         catch(IOException unavailable) { return; } // Optional recovery must not block a healthy cache hit.
-        if(result==74) {
-            // Unknown content is retained. Do not rehash a large foreign
-            // rollback on every engine restart. Interrupted workers have no
-            // completion stamp and can be retried immediately.
-            try { Files.createFile(retry); } catch(FileAlreadyExistsException ignored) { }
-            if(marker(retry) && Files.size(retry)==0)
-                Files.getFileAttributeView(retry,java.nio.file.attribute.BasicFileAttributeView.class,LinkOption.NOFOLLOW_LINKS)
-                    .setTimes(java.nio.file.attribute.FileTime.fromMillis(now),null,null);
+        if(result==QUIET && !marker(done)) {
+            try { Files.createFile(done); } catch(IOException ignored) { /* Cleanup is already complete. */ }
         }
-        if(result==0 && !marker(done)) {
-            try { Files.createFile(done); } catch(FileAlreadyExistsException ignored) { }
-        }
-        // A modified file, unknown folder, active/orphan host or unreadable proc
-        // entry only defers recovery. Do not fail normal read-only cache hits.
+    }
+    private static File createStage(Path slot) throws IOException {
+        Files.createDirectory(slot);
+        // Written before extracting any entries. An incomplete extraction may
+        // then be reclaimed without guessing the contents of an unknown tree.
+        writeMarker(slot.resolve(STAGING_MARKER),STAGING_PROOF);
+        return slot.toFile();
     }
     static File stage(Path files,String preferred) throws IOException {
         if(!"runtime-staging".equals(preferred)) throw new IOException("Invalid staging slot");
         Path slot=files.resolve(preferred);
-        try { return Files.createDirectory(slot).toFile(); }
-        catch(FileAlreadyExistsException retained) {
-            // Never displace a bucket of unknown origin. A fresh unpublished slot
-            // keeps a signed update possible without changing that old object.
-            return Files.createDirectory(files.resolve(preferred+".h5")).toFile();
+        // An occupied fixed name (even a dangling symlink) is never reused.
+        if(exists(slot)) slot=files.resolve(preferred+".h5");
+        return createStage(slot);
+    }
+    static void sealStage(Path staging, String hash) throws IOException {
+        if(!hash.matches("[0-9a-f]{64}")) throw new IOException("Invalid runtime archive checksum");
+        // Never leave extracted content unmarked across interruption.
+        writeMarker(staging.resolve(INSTALL_MARKER),hash.getBytes(StandardCharsets.US_ASCII));
+        Files.delete(staging.resolve(STAGING_MARKER));
+    }
+    private static void writeMarker(Path marker, byte[] bytes) throws IOException {
+        try(FileChannel out=FileChannel.open(marker,StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)) {
+            java.nio.ByteBuffer data=java.nio.ByteBuffer.wrap(bytes);
+            while(data.hasRemaining()) out.write(data);
+            out.force(true);
         }
     }
+    static void moveIntoFreeSlot(Path from, Path to) throws IOException {
+        // All app writers are serialized by Lease. Fail explicitly if an
+        // existing slot was retained rather than allowing rename to replace it.
+        if(exists(to)) throw new FileAlreadyExistsException(to.toString());
+        Files.move(from,to,StandardCopyOption.ATOMIC_MOVE);
+    }
+
     static File previous(Path files) throws IOException {
         Path candidate=files.resolve("runtime-previous");
         if(!exists(candidate)) return candidate.toFile();
         // No recursive deletion of an existing rollback or opaque user content.
         candidate=files.resolve("runtime-previous.h5");
-        if(exists(candidate)) throw new IOException("Both rollback slots are retained");
+        if(exists(candidate)) throw new IOException(NativeLocale.text(
+            "两个回滚槽均受保护；请强行停止 Droy 后重开，勿清除数据",
+            "Both rollback slots are protected. Force-stop Droy and reopen; do not clear data"));
         return candidate.toFile();
     }
 
@@ -199,7 +240,7 @@ final class RuntimeMaintenance {
         Path old=files.resolve(name), current=files.resolve("runtime");
         if(!exists(current) && exists(old)) {
             if(!Files.isDirectory(old, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Unsafe rollback slot");
-            Files.move(old,current, StandardCopyOption.ATOMIC_MOVE);
+            moveIntoFreeSlot(old,current);
         }
         endSwap(files);
     }

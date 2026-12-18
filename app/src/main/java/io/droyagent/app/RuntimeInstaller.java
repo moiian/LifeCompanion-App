@@ -35,21 +35,26 @@ final class RuntimeInstaller {
         Path files = context.getFilesDir().toPath();
         File root = files.resolve("runtime").toFile();
         if(RuntimeMaintenance.transaction(files)!=null) {
-            if(RuntimeMaintenance.run(context,"probe",false)!=0) throw new IOException("Old runtime not idle; retained pending swap");
+            if(!RuntimeMaintenance.permitsNonDestructiveSwap(RuntimeMaintenance.run(context,"probe",null)))
+                throw new IOException("Old runtime not idle; retained pending swap");
             RuntimeMaintenance.recoverSwap(files);
         }
         String expected = release.sha256;
         boolean valid = current(root,release);
-        if (coldStart) RuntimeMaintenance.cleanup(context,release,valid);
+        if (coldStart || !valid || forceVerifiedReplacement) RuntimeMaintenance.cleanup(context,release);
         if (!forceVerifiedReplacement && valid) return root;
         // Nothing is being replaced on a clean first install: a restricted
         // procfs must never prevent creation of a brand-new signed runtime.
-        // Where old state exists, ambiguity leaves it intact.
+        // Where old state exists, hidden procfs permits preservation-only
+        // activation under the lease, never deleting retained rollback data.
         boolean replacing = RuntimeMaintenance.exists(root.toPath()) || RuntimeMaintenance.stale(files,true);
-        if (replacing && RuntimeMaintenance.run(context,"probe",false) != 0)
+        if (replacing && !RuntimeMaintenance.permitsNonDestructiveSwap(RuntimeMaintenance.run(context,"probe",null)))
             throw new IOException(io.droyagent.app.NativeLocale.text("旧引擎未确认退出；请强行停止 Droy 后重开，勿清除数据", "Cannot confirm old engine has stopped. Force-stop Droy and reopen; do not clear data"));
         if (RuntimeMaintenance.exists(root.toPath()) && !Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS))
             throw new IOException("Unsafe runtime slot");
+        // Reserve a name logically before any extraction. If there is no
+        // room to preserve the current release, leave all slots untouched.
+        File previous = RuntimeMaintenance.previous(files);
         File staging = RuntimeMaintenance.stage(files,"runtime-staging");
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (InputStream input = context.getAssets().open("dsh-runtime.zip");
@@ -80,18 +85,20 @@ final class RuntimeInstaller {
             new File(context.getApplicationInfo().nativeLibraryDir, "libdroy_node.so").getAbsolutePath(),
             context.getApplicationInfo().nativeLibraryDir);
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException(io.droyagent.app.NativeLocale.text("运行环境准备已停止", "Runtime preparation stopped"));
-        Files.write(new File(staging, ".installed-sha256").toPath(), expected.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        File previous = RuntimeMaintenance.previous(files);
+        RuntimeMaintenance.sealStage(staging.toPath(),expected);
         RuntimeMaintenance.invalidateHealth(context,release);
         RuntimeMaintenance.beginSwap(files,previous);
-        if (root.exists() && !root.renameTo(previous)) throw new IOException("Cannot preserve previous runtime");
-        if (!staging.renameTo(root)) {
-            if (previous.exists() && !previous.renameTo(root)) throw new IOException("Runtime activation and recovery failed");
-            throw new IOException("Runtime activation failed");
+        if (RuntimeMaintenance.exists(root.toPath()))
+            RuntimeMaintenance.moveIntoFreeSlot(root.toPath(),previous.toPath());
+        try { RuntimeMaintenance.moveIntoFreeSlot(staging.toPath(),root.toPath()); }
+        catch (IOException activation) {
+            try { RuntimeMaintenance.recoverSwap(files); }
+            catch (IOException recovery) { activation.addSuppressed(recovery); }
+            throw activation;
         }
         RuntimeMaintenance.endSwap(files);
         // Preserve rollback through bootstrap/health; a later cold maintenance
-        // window only recovers files present in the signed old allowlist.
+        // window only recovers explicitly owned runtime slots.
         return root;
     }
 

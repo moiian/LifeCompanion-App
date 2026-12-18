@@ -67,4 +67,41 @@ public class RuntimeMaintenanceTest {
         assertThrows(IOException.class,()->RuntimeMaintenance.recoverSwap(files));
         assertEquals("safe",new String(Files.readAllBytes(asset.resolve("keep")),StandardCharsets.UTF_8));
     }
+    @Test public void hiddenProcPermitsPreservationOnlyAndNeverOverwrites() throws Exception {
+        assertTrue(RuntimeMaintenance.permitsNonDestructiveSwap(RuntimeMaintenance.QUIET));
+        assertTrue(RuntimeMaintenance.permitsNonDestructiveSwap(RuntimeMaintenance.PROC_HIDDEN));
+        assertFalse(RuntimeMaintenance.permitsNonDestructiveSwap(RuntimeMaintenance.BUSY));
+        assertFalse(RuntimeMaintenance.permitsNonDestructiveSwap(RuntimeMaintenance.NOT_SAFE));
+        Path from=Files.createDirectory(files.resolve("runtime")), occupied=Files.createDirectory(files.resolve("runtime-previous"));
+        Files.write(occupied.resolve("keep"),new byte[]{44});
+        assertThrows(FileAlreadyExistsException.class,()->RuntimeMaintenance.moveIntoFreeSlot(from,occupied));
+        RuntimeMaintenance.moveIntoFreeSlot(from,RuntimeMaintenance.previous(files).toPath());
+        assertFalse(Files.exists(from)); assertArrayEquals(new byte[]{44},Files.readAllBytes(occupied.resolve("keep")));
+    }
+    @Test public void stageIsOwnedBeforeUnzipAndSealedBeforeItsOwnerProofGoesAway() throws Exception {
+        String hash="53e0eb32ac79b8c022952c9d0d34b2491b81ad836bc7a51f5c9df3a1f5b3d425";
+        Path stage=RuntimeMaintenance.stage(files,"runtime-staging").toPath();
+        Path owner=stage.resolve(".droy-runtime-staging-v1"), installed=stage.resolve(".installed-sha256");
+        assertArrayEquals("droy-runtime-staging-v1".getBytes(StandardCharsets.US_ASCII),Files.readAllBytes(owner));
+        assertThrows(IOException.class,()->RuntimeMaintenance.sealStage(stage,"not-a-digest"));
+        assertTrue(Files.exists(owner)); assertFalse(Files.exists(installed));
+        RuntimeMaintenance.sealStage(stage,hash);
+        assertFalse(Files.exists(owner)); assertArrayEquals(hash.getBytes(StandardCharsets.US_ASCII),Files.readAllBytes(installed));
+        RuntimeMaintenance.moveIntoFreeSlot(stage,files.resolve("runtime"));
+        assertEquals(hash,RuntimeMaintenance.installedHash(files));
+    }
+    @Test public void onlyTheCurrentInstallsOwnHealthStampQualifies() throws Exception {
+        Path runtime=Files.createDirectory(files.resolve("runtime")), installed=runtime.resolve(".installed-sha256");
+        String old="5".repeat(64), current="6".repeat(64);
+        Files.write(installed,current.getBytes(StandardCharsets.US_ASCII));
+        Files.createFile(files.resolve(".runtime-ready-"+old));
+        assertNull(RuntimeMaintenance.healthyHash(files));
+        Path stamp=files.resolve(".runtime-ready-"+current);
+        Files.createSymbolicLink(stamp,files.resolve(".runtime-ready-"+old));
+        assertNull(RuntimeMaintenance.healthyHash(files));
+        Files.delete(stamp); Files.write(stamp,new byte[]{1});
+        assertNull(RuntimeMaintenance.healthyHash(files));
+        Files.delete(stamp); Files.createFile(stamp);
+        assertEquals(current,RuntimeMaintenance.healthyHash(files));
+    }
 }
