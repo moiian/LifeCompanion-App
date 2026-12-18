@@ -20,6 +20,7 @@ export const COGNITION_PRIORITIES = Object.freeze({
   compaction: 32,
   'affect-growth': 25,
   'persona-dynamic': 24,
+  'circle-cognition': 18,
   title: 10,
   unknown: 20,
 });
@@ -29,6 +30,7 @@ const CANCELABLE_MAINTENANCE = new Set([
   'conversation-summary',
   'affect-growth',
   'persona-dynamic',
+  'circle-cognition',
   'title',
 ]);
 
@@ -55,6 +57,7 @@ export function activityKindFor(jobKind) {
     case 'memory-learning':
     case 'conversation-summary':
     case 'compaction':
+    case 'circle-cognition':
     case 'persona-dynamic':
     case 'affect-growth':
     case 'title':

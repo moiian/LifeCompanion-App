@@ -276,3 +276,17 @@ export function timelinePage({fence,revision,now,moods=[],virtual=[],publicEvent
   const n=Number.isSafeInteger(limit)?clamp(limit,1,25):10,items=rows.slice(start,start+n),moreLocal=start+items.length<rows.length;
   return {items,nextCursor:moreLocal?JSON.stringify([fence.personaId,fence.incarnation,revision,filter,now,items.at(-1).eventId]):null,hasMore:moreLocal||moreBefore===true,cursorInvalid:false,reason:'ok',needsOlderQuery:!moreLocal&&moreBefore===true};
 }
+
+// Migration-only projection: the expiry bounded the old UI view, not the
+// authorization granted when the record was committed. Never use this for GET.
+export function archivedPublicDynamics(state,{fence,now,sourceUsable,candidatesOnly=false}={}) {
+  if(!validPublic(state)||!sameFence(state.fence,fence)||!time(now)||now<state.lastAt) return [];
+  const records=new Map();
+  for(const record of [...state.history,...state.dynamics]){
+    if(record.type!=='dynamic'||record.createdAt>now)continue;
+    if(!candidatesOnly && (!usableAll(record.sourceIds,sourceUsable) ||
+      !record.sourceIds.length&&!/^dynamic:\d{4}-\d{2}-\d{2}:(?:startup|mood):\d+$/u.test(record.root))) continue;
+    records.set(record.id,record);
+  }
+  return [...records.values()].map(({id,root,body,createdAt,sourceIds})=>({id,root,body,createdAt,sourceIds:[...sourceIds]}));
+}

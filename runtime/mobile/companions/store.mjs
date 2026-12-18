@@ -550,6 +550,26 @@ export class CompanionStore {
     const selected=rows.slice(0,limit),hasMore=rows.length>limit;
     return {uploads:selected.map(row=>JSON.parse(row.data)),hasMore,nextBefore:hasMore?'seq:'+selected.at(-1).seq:null};
   }
+  // Circle identities intentionally do not use profiles(): that query loads the
+  // last private message, unread counters and the complete persona profile.
+  circleDirectory(locale = 'zh') {
+    this.#ready();
+    const rows = this.#db.prepare(`SELECT p.id, json_extract(p.data,'$.name') name,
+      json_extract(p.data,'$.nameCustomized') custom, json_extract(p.data,'$.displayName.zh') zh,
+      json_extract(p.data,'$.displayName.en') en, json_extract(p.data,'$.avatar') avatar,
+      COALESCE(c.hidden,0) hidden FROM profiles p LEFT JOIN conversation_state c ON c.companion_id=p.id
+      ORDER BY p.rowid`).all();
+    return rows.map(row => ({id:row.id, nickname: row.name && (row.custom || ![row.zh,row.en].includes(row.name)) ? row.name
+      : ((locale === 'en' ? row.en : row.zh) || row.zh || row.id), avatar:row.avatar ?? null, hidden:Boolean(row.hidden)}));
+  }
+  circleDynamicSourceIds(id) {
+    this.#ready(); assertCompanionId(id);
+    return this.#db.prepare(`SELECT message_id FROM (SELECT seq,message_id,
+      json_extract(data,'$.type') type,json_extract(data,'$.role') role,json_extract(data,'$.status') status,
+      json_extract(data,'$.contextExcluded') excluded FROM messages WHERE companion_id=? ORDER BY seq DESC LIMIT 8)
+      WHERE type='text' AND role='user' AND COALESCE(status,'')!='failed' AND COALESCE(excluded,0)=0 ORDER BY seq DESC LIMIT 3`)
+      .all(id).reverse().map(row=>row.message_id);
+  }
   async profiles() {
     this.#ready();
     return this.#db.prepare('SELECT data FROM profiles ORDER BY rowid').all().map(row => {

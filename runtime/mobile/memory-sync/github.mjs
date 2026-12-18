@@ -9,6 +9,7 @@ const sha=value=>typeof value==='string'&&/^[a-f0-9]{40}$/.test(value);
 const digest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 export const fileFor=id=>{if(!validId(id))fail('SYNC_INVALID_ID');return 'Memory/Companions/'+id+'/snapshot.json';};
 const manifestPath='Memory/manifest.json';
+const circlePath='Circle/snapshot.json';
 const empty=()=>({version:1,companions:[]});
 
 export function validateManifest(value) {
@@ -52,7 +53,7 @@ export function githubClient({repository,repositoryId,token,signal,request=fetch
     if(actual!==objectSha)fail('SYNC_REMOTE_INVALID');
     try{return JSON.parse(bytes.toString('utf8'));}catch{fail('SYNC_REMOTE_INVALID');}
   }
-  async function inspect(){
+  async function inspect({circleOnly=false}={}){
     const meta=await call('');
     if(meta.private!==true||meta.visibility!=='private'||String(meta.full_name).toLowerCase()!==repository.toLowerCase()||meta.default_branch!=='main')fail('SYNC_PRIVATE_MAIN_REQUIRED');
     if(!Number.isSafeInteger(meta.id)||meta.id<1)fail('SYNC_REMOTE_INVALID');
@@ -64,6 +65,7 @@ export function githubClient({repository,repositoryId,token,signal,request=fetch
     const listing=await call('/git/trees/'+tree+'?recursive=1');
     if(listing.truncated!==false||!Array.isArray(listing.tree))fail('SYNC_TREE_LIMIT');
     const entries=new Map(listing.tree.map(row=>[row.path,row]));
+    if(circleOnly)return {head,tree,entries,repositoryId:meta.id};
     for(const path of ['Memory','Memory/Companions'])if(entries.has(path)&&entries.get(path).type!=='tree')fail('SYNC_REMOTE_INVALID');
     const at=entries.get(manifestPath);
     if(at&&(at.type!=='blob'||at.mode!=='100644'))fail('SYNC_REMOTE_INVALID');
@@ -97,9 +99,12 @@ export function githubClient({repository,repositoryId,token,signal,request=fetch
       await add(fileFor(s.id),s.value);
     }
     await add(manifestPath,{version:1,companions:[...rows.values()].sort((a,b)=>a.id.localeCompare(b.id))});
+    return publishTree(remote,tree,'Update selected companion memory snapshots');
+  }
+  async function publishTree(remote,tree,message){
     const t=await call('/git/trees','POST',{base_tree:remote.tree,tree});
     if(!sha(t.sha))fail('SYNC_REMOTE_INVALID');
-    const c=await call('/git/commits','POST',{message:'Update selected companion memory snapshots',tree:t.sha,parents:[remote.head]});
+    const c=await call('/git/commits','POST',{message,tree:t.sha,parents:[remote.head]});
     if(!sha(c.sha))fail('SYNC_REMOTE_INVALID');
     // Check the ref immediately before a non-forced update. A competing sibling
     // commit is rejected by GitHub even if it arrives after this check.
@@ -111,7 +116,25 @@ export function githubClient({repository,repositoryId,token,signal,request=fetch
     if(after.object?.sha!==c.sha)fail('SYNC_COMMIT_UNCONFIRMED');
     return c.sha;
   }
-  return {inspect,read,publish};
+  function circleEntry(remote){
+    const directory=remote.entries.get('Circle'),entry=remote.entries.get(circlePath);
+    if((directory&&(directory.type!=='tree'||directory.mode!=='040000'))||
+      (entry&&(!directory||entry.type!=='blob'||entry.mode!=='100644'||!sha(entry.sha))))fail('SYNC_REMOTE_INVALID');
+    return entry;
+  }
+  async function readCircle(remote){
+    const entry=circleEntry(remote);
+    return entry?blob(entry.sha):null;
+  }
+  async function publishCircle(remote,value){
+    circleEntry(remote);
+    const content=canonical(value)+'\n';
+    if(Buffer.byteLength(content)>LIMIT)fail('SYNC_LIMIT');
+    const result=await call('/git/blobs','POST',{content,encoding:'utf-8'});
+    if(!sha(result.sha))fail('SYNC_REMOTE_INVALID');
+    return publishTree(remote,[{path:circlePath,mode:'100644',type:'blob',sha:result.sha}],'Update companion circle text snapshot');
+  }
+  return {inspect,read,publish,readCircle,publishCircle};
 }
 
 export function syncDirection({localHash,remoteHash,receipt}){

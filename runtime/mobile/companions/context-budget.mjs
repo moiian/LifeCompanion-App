@@ -120,6 +120,8 @@ export function fitPlannerSnapshot(context,limit,protectedIds=[],locale='zh') {
   const view={...context};
   const full=plannerContextText(view);
   if(textEstimate(full)<=limit)return full;
+  // Optional public Circle context is never more important than the current chat.
+  delete view.circleBrief;
   const keep=new Set([...(protectedIds??[]),view.messages?.findLast(m=>m.role==='user')?.id,
     ...(view.explicitTargets??[]).map(m=>m.id)]);
   for(const m of view.messages??[])if(keep.has(m.id)&&m.replyTo)keep.add(m.replyTo);

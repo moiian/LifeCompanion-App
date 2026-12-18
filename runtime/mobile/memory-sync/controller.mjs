@@ -1,3 +1,4 @@
+import {validateCircleSyncInput,runCircleSync} from '../circle/sync.mjs';
 import {existsSync,readFileSync,writeFileSync,renameSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -101,7 +102,9 @@ export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=c
   let busy=false;
   return async function run(input,signal){
     const localOnly=['archives','purge-retained'].includes(input?.operation);
-    if(!localOnly)validateInput(input);
+    const circleOnly=['circle-inspect','circle-sync'].includes(input?.operation);
+    if(circleOnly)validateCircleSyncInput(input);
+    else if(!localOnly)validateInput(input);
     if(busy)fail('SYNC_ALREADY_RUNNING');
     const runtime=ctx.get('droyCompanions');
     if(!runtime||runtime.closed||!runtime.memorySpaces||ctx.get('droyLifecycle')?.stopping)fail('SYNC_NOT_READY');
@@ -109,6 +112,7 @@ export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=c
     try{
       if(localOnly)return await localArchives(runtime,input);
       const github=clientFactory({repository:input.repository,...(input.repositoryId!==undefined?{repositoryId:input.repositoryId}:{}),token:input.token,signal});
+      if(circleOnly)return await runCircleSync({store:runtime.circleStore,github,input,signal});
       await recoverCloudRestores(runtime,{resumeRuntime:true});
       const remote=await github.inspect(),known=receipts(runtime);
       if(!Number.isSafeInteger(remote.repositoryId)||remote.repositoryId<1)fail('SYNC_REMOTE_INVALID');

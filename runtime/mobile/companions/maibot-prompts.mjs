@@ -389,6 +389,7 @@ export function buildReplyerRequest({ profile, locale = 'zh', context = {}, args
       keywords_reaction_prompt: '', reply_style: style || p.replyStyle,
     });
     const split = prompt.indexOf(historyMarker), content = [{ type: 'text', text: prompt.slice(0, split) }];
+    if (!work && context.circleBrief) content.push({ type:'text', text:context.circleBrief });
     for (const message of historyMessages(history, locale, options)) {
       content.push({ type: 'text', text: (message.role === 'assistant' ? p.name : userName || c.user) + ':\n' }, ...message.content);
     }
@@ -403,6 +404,7 @@ export function buildReplyerRequest({ profile, locale = 'zh', context = {}, args
     buildAttentionDriftPrompt(locale, options.attentionDrift), ...common].filter(Boolean).join('\n\n');
   const messages = historyMessages(history, locale, options);
   const add = text => { if (text) messages.push({ role: 'user', content: [{ type: 'text', text }] }); };
+  if (!work && context.circleBrief) messages.unshift({role:'user',content:[{type:'text',text:context.circleBrief}]});
   const referenceContext = contextReference(context, locale);
   if (referenceContext) messages.unshift({ role: 'user', content: [{ type: 'text', text: referenceContext }] });
   const habits = typeof expressions === 'string' ? expressions : expressions.map(record => typeof record === 'string' ? record : record.expression).filter(Boolean).join('\n');

@@ -1,6 +1,7 @@
 import { readFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { createCircleHandler } from '../circle/http.mjs';
 import { CompanionStore } from './store.mjs';
 import { CompanionRuntime } from './runtime.mjs';
 import { localizedProfile, companionTemplates } from './profiles.mjs';
@@ -125,7 +126,7 @@ export function createCompanionHandler({ctx,runtime,store,assets=new URL('./asse
       if(!path.length&&req.method==='POST') {
         const input=await body(req);
         if(!await store.getCreation(input?.requestId)&&input.model)await ctx.llm.resolveCallConfig(input.model);
-        const created=await store.createProfile(input);
+        const created=await store.createProfile(input);runtime.reconcileCirclePeople?.();
         await runtime.startInstance(created.profile.id);runtime.emit(null,'profile');
         const profile=created.profile;
         return send(res,created.replayed?200:201,{...created,profile:{...localizedProfile(profile,resolveMobileLocale(ctx)),
@@ -195,6 +196,7 @@ export function createCompanionHandler({ctx,runtime,store,assets=new URL('./asse
       }
       if(path[1]==='conversation' && path.length===2 && req.method==='POST') {
         const input=await body(req),conversation=await store.updateConversation(id,input);
+        if(input.action==='hide')runtime.reconcileCirclePeople?.();
         if(['read','hide'].includes(input.action))await runtime.syncReadNotifications(id);
         runtime.emit(id,'profile');return send(res,200,conversation);
       }
@@ -355,7 +357,7 @@ export function installCompanions(ctx,bridge) {
       await mkdir(directory,{recursive:true,mode:0o700});
       store=await CompanionStore.open({directory});
       const stickerLibrary=new StickerPackLibrary(join(directory,'sticker-packs'),{builtinCatalog:stickerCatalog});await stickerLibrary.open();
-      runtime=new CompanionRuntime({ctx:scope,store,directory,stickerLibrary,options:{getClock:signal=>bridge.clock(signal),embed:createCompanionEmbedder(bridge),
+      runtime=new CompanionRuntime({ctx:scope,store,directory,stickerLibrary,options:{circleHome:process.env.DSH_HOME,getClock:signal=>bridge.clock(signal),embed:createCompanionEmbedder(bridge),
         reminders:(payload,signal)=>bridge.reminders(payload,signal),
         requestMemoryPurge:input=>bridge.companionMemory(input)},notify:async(value,signal)=>{
         const noticeSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(5000)]):undefined;
@@ -366,6 +368,8 @@ export function installCompanions(ctx,bridge) {
       }});
       startup.phase='initializing';await runtime.initialize();
       const handler=createCompanionHandler({ctx:scope,runtime,store});
+      const circleHandler=createCircleHandler(runtime);
+      scope.webServer.register({kind:'prefix',path:'/droy/circle',handler:circleHandler});
       scope.webServer.register({kind:'exact',path:base,handler});
       scope.webServer.register({kind:'prefix',path:base,handler});
       scope.provide('droyCompanions',runtime);
