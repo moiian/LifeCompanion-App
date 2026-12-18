@@ -48,7 +48,7 @@ export async function prepareEvaluationHome({runtime,original,home,directory}) {
   rows.push({insert:[{id:'companion-current-model-evaluation',name:join(directory,'companion-model-evaluation-plugin.mjs')}]});
   await writeFile(join(profile,'cordis.patch.yml'),yaml.stringify(rows),{mode:0o600});
   const core=await readFile(join(directory,'companion-model-evaluation-core.mjs'),'utf8');
-  await writeFile(join(directory,'evaluation-core.mjs'),core.replaceAll("'../runtime/mobile/","'"+pathToFileURL(join(runtime,'mobile')).href+'/'));
+  await writeFile(join(directory,'evaluation-core.mjs'),core.replaceAll("'../runtime/mobile/","'"+pathToFileURL(join(runtime,'node_modules/@droyagent/mobile')).href+'/'));
   await writeFile(join(directory,'expected-model.json'),JSON.stringify(selection));
 }
 // Android's /data/user/0 alias may differ from Node's canonical import URL.

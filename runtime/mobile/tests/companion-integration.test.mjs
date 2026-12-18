@@ -77,10 +77,10 @@ test('packaged companions run isolated Planner and Replyer conversations without
       if(!restartPhase)await rm(home,{recursive:true,force:true});
     }
   });
-  await import(new URL('../../generated/dsh/mobile/bootstrap.mjs',import.meta.url));
+  await import(new URL('../../generated/dsh/node_modules/@droyagent/mobile/bootstrap.mjs',import.meta.url));
   const {runProfile}=await import(new URL('../../generated/dsh/node_modules/@deepseek-ai/dsh/lib/profile-boot.js',import.meta.url));
   const {createLaunchEnvironmentSnapshot}=await import(new URL('../../generated/dsh/node_modules/@deepseek-ai/dsh-launch-environment/lib/index.js',import.meta.url));
-  const {mobilePackageManager}=await import(new URL('../../generated/dsh/mobile/package-manager.mjs',import.meta.url));
+  const {mobilePackageManager}=await import(new URL('../../generated/dsh/node_modules/@droyagent/mobile/package-manager.mjs',import.meta.url));
   const pm=mobilePackageManager();pm.env={...pm.env,npm_config_offline:'true',CI:'true'};
   running=await runProfile({profile:'mobile',patchFiles:[],args:['--no-open'],packageManager:pm,
     environment:createLaunchEnvironmentSnapshot([{source:'process',values:process.env}])});
@@ -212,7 +212,7 @@ test('packaged companions run isolated Planner and Replyer conversations without
     if(restartPhase==='resume'){
       // Reproduce the previous writer once for the following process: real
       // replacements on the proposed step before its step/start event.
-      const {retirePlannerSnapshots}=await import('../../generated/dsh/mobile/companions/planner-snapshots.mjs');
+      const {retirePlannerSnapshots}=await import('../../generated/dsh/node_modules/@droyagent/mobile/companions/planner-snapshots.mjs');
       ctx.on('agent/created',({agent})=>{
         agent.ctx.on('agent/pre-step',async(payload,next)=>{
           retirePlannerSnapshots(agent.session,payload);

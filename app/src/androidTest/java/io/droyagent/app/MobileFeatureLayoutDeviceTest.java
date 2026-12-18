@@ -574,7 +574,7 @@ public final class MobileFeatureLayoutDeviceTest {
             process.env.DROY_BRIDGE_PORT=String(fixtureBridge.address().port);
             let instance;
             try {
-            await import(pathToFileURL(base+'/mobile/bootstrap.mjs'));
+            await import(pathToFileURL(base+'/node_modules/@droyagent/mobile/bootstrap.mjs'));
             const {runProfile}=await import(pathToFileURL(base+'/node_modules/@deepseek-ai/dsh/lib/profile-boot.js'));
             const {createLaunchEnvironmentSnapshot}=await import(pathToFileURL(base+'/node_modules/@deepseek-ai/dsh-launch-environment/lib/index.js'));
             const {createUserMessage}=await import(pathToFileURL(base+'/node_modules/@deepseek-ai/dsh-llm/lib/index.js'));

@@ -64,10 +64,10 @@ test('restricted companions remain usable with persisted legacy protection and n
       await rm(home,{recursive:true,force:true});
     }
   });
-  await import(new URL('../../generated/dsh/mobile/bootstrap.mjs',import.meta.url));
+  await import(new URL('../../generated/dsh/node_modules/@droyagent/mobile/bootstrap.mjs',import.meta.url));
   const {runProfile}=await import(new URL('../../generated/dsh/node_modules/@deepseek-ai/dsh/lib/profile-boot.js',import.meta.url));
   const {createLaunchEnvironmentSnapshot}=await import(new URL('../../generated/dsh/node_modules/@deepseek-ai/dsh-launch-environment/lib/index.js',import.meta.url));
-  const {mobilePackageManager}=await import(new URL('../../generated/dsh/mobile/package-manager.mjs',import.meta.url));
+  const {mobilePackageManager}=await import(new URL('../../generated/dsh/node_modules/@droyagent/mobile/package-manager.mjs',import.meta.url));
   const pm=mobilePackageManager();pm.env={...pm.env,npm_config_offline:'true',CI:'true'};
   running=await runProfile({profile:'mobile',patchFiles:[],args:['--no-open'],packageManager:pm,
     environment:createLaunchEnvironmentSnapshot([{source:'process',values:process.env}])});

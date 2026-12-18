@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { companionState } from './fixtures/companion-state.mjs';
 
 // Real packaged profile; an unavailable native host must not initialize private stores.
-const runtime = fileURLToPath(new URL('../../generated/dsh/', import.meta.url));
+const runtime = process.env.DROY_TEST_RELEASE_DIR || fileURLToPath(new URL('../../generated/dsh/', import.meta.url));
 const home = await mkdtemp(join(tmpdir(), 'droy-memory-active-profile-'));
 const token = 'fictional-active-profile-token-1234567890';
 const reservation = createServer();
@@ -40,10 +40,10 @@ Object.assign(process.env, { DSH_HOME: home, DROY_RUNTIME_DIR: runtime, DROY_LOC
 let profile;
 const watchdog = setTimeout(() => { console.error(JSON.stringify({ failure: 'PROFILE_ACTIVE_START_TIMEOUT', calls })); process.exit(1); }, 20000);
 try {
-  await import(new URL('../../generated/dsh/mobile/bootstrap.mjs', import.meta.url));
-  const { runProfile } = await import(new URL('../../generated/dsh/node_modules/@deepseek-ai/dsh/lib/profile-boot.js', import.meta.url));
-  const { createLaunchEnvironmentSnapshot } = await import(new URL('../../generated/dsh/node_modules/@deepseek-ai/dsh-launch-environment/lib/index.js', import.meta.url));
-  const { mobilePackageManager } = await import(new URL('../../generated/dsh/mobile/package-manager.mjs', import.meta.url));
+  await import(join(runtime, 'node_modules/@droyagent/mobile/bootstrap.mjs'));
+  const { runProfile } = await import(join(runtime, 'node_modules/@deepseek-ai/dsh/lib/profile-boot.js'));
+  const { createLaunchEnvironmentSnapshot } = await import(join(runtime, 'node_modules/@deepseek-ai/dsh-launch-environment/lib/index.js'));
+  const { mobilePackageManager } = await import(join(runtime, 'node_modules/@droyagent/mobile/package-manager.mjs'));
   profile = await runProfile({ profile: 'mobile', patchFiles: [], args: ['--no-open'], packageManager: mobilePackageManager(),
     environment: createLaunchEnvironmentSnapshot([{ source: 'process', values: process.env }]) });
   const { ctx } = profile;

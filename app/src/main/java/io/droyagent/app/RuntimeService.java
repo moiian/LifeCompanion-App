@@ -423,7 +423,7 @@ public final class RuntimeService extends Service {
     }
 
     private void runBootstrap(String executable, File runtime, File workspace, Map<String, String> env) throws Exception {
-        ProcessBuilder builder = new ProcessBuilder(executable, "--expose-internals", new File(runtime, "mobile/bootstrap.mjs").getAbsolutePath());
+        ProcessBuilder builder = new ProcessBuilder(executable, "--expose-internals", new File(runtime, "node_modules/@droyagent/mobile/bootstrap.mjs").getAbsolutePath());
         builder.directory(workspace).redirectErrorStream(true).environment().putAll(env);
         process = launch(builder);
         Process bootstrap = process;

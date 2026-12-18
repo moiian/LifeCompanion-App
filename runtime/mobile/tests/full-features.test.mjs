@@ -67,10 +67,10 @@ test('restored mobile DSH executes schedule, goal, plan and manual-compaction fl
       await rm(home, { recursive: true, force: true });
     }
   });
-  await import(new URL('../../generated/dsh/mobile/bootstrap.mjs', import.meta.url));
+  await import(new URL('../../generated/dsh/node_modules/@droyagent/mobile/bootstrap.mjs', import.meta.url));
   const { runProfile } = await import(new URL('../../generated/dsh/node_modules/@deepseek-ai/dsh/lib/profile-boot.js', import.meta.url));
   const { createLaunchEnvironmentSnapshot } = await import(new URL('../../generated/dsh/node_modules/@deepseek-ai/dsh-launch-environment/lib/index.js', import.meta.url));
-  const { mobilePackageManager } = await import(new URL('../../generated/dsh/mobile/package-manager.mjs', import.meta.url));
+  const { mobilePackageManager } = await import(new URL('../../generated/dsh/node_modules/@droyagent/mobile/package-manager.mjs', import.meta.url));
   const packageManager = mobilePackageManager();
   packageManager.env = { ...packageManager.env, npm_config_offline: 'true', CI: 'true' };
   const boot = () => runProfile({ profile: 'mobile', patchFiles: [], args: ['--no-open'], packageManager, environment: createLaunchEnvironmentSnapshot([{ source: 'process', values: process.env }]) });

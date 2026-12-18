@@ -230,7 +230,7 @@ public final class AudioDictationDeviceTest {
         String script="""
             import {pathToFileURL} from 'node:url';
             const base=process.env.DROY_RUNTIME_DIR;
-            await import(pathToFileURL(base+'/mobile/bootstrap.mjs'));
+            await import(pathToFileURL(base+'/node_modules/@droyagent/mobile/bootstrap.mjs'));
             const {runProfile}=await import(pathToFileURL(base+'/node_modules/@deepseek-ai/dsh/lib/profile-boot.js'));
             const {createLaunchEnvironmentSnapshot}=await import(pathToFileURL(base+'/node_modules/@deepseek-ai/dsh-launch-environment/lib/index.js'));
             const instance=await runProfile({profile:'mobile',patchFiles:[],args:['--no-open'],environment:createLaunchEnvironmentSnapshot([{source:'process',values:process.env}])});

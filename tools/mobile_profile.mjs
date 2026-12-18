@@ -128,7 +128,7 @@ export function mobileProfilePatches(upstream) {
       providerName: 'droy-android',
       includeDefaultRoots: false,
       customSkillDirs: [{ __jsExpr: "process.env.DSH_HOME + '/../droy-skills'" }],
-      bundledSkillDir: { __jsExpr: "process.env.DROY_RUNTIME_DIR + '/mobile/skills'" },
+      bundledSkillDir: { __jsExpr: "process.env.DROY_RUNTIME_DIR + '/node_modules/@droyagent/mobile/skills'" },
     } },
     { id: 'droy-lifecycle', name: '@droyagent/mobile/lifecycle' },
     { id: 'droy-attachments', name: '@droyagent/mobile/attachments',

@@ -45,6 +45,8 @@ final class RuntimeInstaller {
         }
         String actual = hex(digest.digest());
         if (!actual.equals(expected)) throw new IOException("Runtime archive checksum mismatch");
+        int copiedPackages = RuntimePackageLinks.restore(staging.toPath());
+        if (copiedPackages != 0) android.util.Log.w("RuntimeInstaller", "Symlink unavailable; copied " + copiedPackages + " runtime packages");
         if (!versionsMatch(staging, release)) throw new IOException(io.droyagent.app.NativeLocale.text("运行包内 DSH 版本与发布清单不一致", "The runtime's DSH version does not match the release manifest"));
         preserveLegacyPlugins(new File(context.getFilesDir(), "dsh-home"), root, staging,
             new File(context.getApplicationInfo().nativeLibraryDir, "libdroy_node.so").getAbsolutePath(),
@@ -94,7 +96,7 @@ final class RuntimeInstaller {
             + "await prepareMobileProfile({home:process.argv[2],runtime:process.argv[3]}); }"
             + "catch { process.exitCode=1; }";
         ProcessBuilder builder = new ProcessBuilder(node, "--input-type=module", "--eval", script,
-            new File(staging, "mobile/profile-storage.mjs").getAbsolutePath(), home.getAbsolutePath(), runtime.getAbsolutePath());
+            new File(staging, "node_modules/@droyagent/mobile/profile-storage.mjs").getAbsolutePath(), home.getAbsolutePath(), runtime.getAbsolutePath());
         builder.directory(staging).redirectErrorStream(true).redirectOutput(new File("/dev/null"));
         builder.environment().put("LD_LIBRARY_PATH", nativeDirectory);
         builder.environment().remove("NODE_OPTIONS");

@@ -116,7 +116,7 @@ final class CompanionNotificationPresentation {
         String asset = assetName(url);
         if (asset != null) {
             try {
-                File directory = new File(context.getFilesDir(), "runtime/mobile/companions/assets").getCanonicalFile();
+                File directory = new File(context.getFilesDir(), "runtime/node_modules/@droyagent/mobile/companions/assets").getCanonicalFile();
                 File file = new File(directory, asset).getCanonicalFile();
                 if (file.getParentFile().equals(directory) && file.isFile() && file.length() <= 10 * 1024 * 1024) {
                     BitmapFactory.Options options = new BitmapFactory.Options(); options.inJustDecodeBounds = true;

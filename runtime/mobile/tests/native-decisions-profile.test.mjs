@@ -62,7 +62,7 @@ test('real mobile profile routes approval, rejection, questions and cancellation
     if (specifier === '@deepseek-ai/node-addon-system/flock') return { url: new URL('../../dsh/node_modules/@deepseek-ai/node-addon-system/lib/flock.js', import.meta.url).href, shortCircuit: true };
     if (specifier === '@droyagent/mobile/publish') return { url: new URL('./fixtures/host-publish.mjs', import.meta.url).href, shortCircuit: true };
     // Exercise the current API installation and broker against the full generated profile.
-    if (specifier === './native-api.mjs' && [join(runtime, 'mobile/plugin.mjs'), join(runtime, 'node_modules/@droyagent/mobile/plugin.mjs')]
+    if (specifier === './native-api.mjs' && [join(runtime, 'node_modules/@droyagent/mobile/plugin.mjs')]
       .some(path => context.parentURL === pathToFileURL(path).href)) return { url: pathToFileURL(join(mobile, 'native-api.mjs')).href, shortCircuit: true };
     if (specifier.startsWith('@deepseek-ai/') && context.parentURL?.startsWith(pathToFileURL(mobile).href))
       return { url: pathToFileURL(installed.resolve(specifier)).href, shortCircuit: true };
@@ -82,10 +82,10 @@ test('real mobile profile routes approval, rejection, questions and cancellation
     }
   });
   const load = path => import(pathToFileURL(join(runtime, path)).href);
-  await load('mobile/bootstrap.mjs');
+  await load('node_modules/@droyagent/mobile/bootstrap.mjs');
   const { runProfile } = await load('node_modules/@deepseek-ai/dsh/lib/profile-boot.js');
   const { createLaunchEnvironmentSnapshot } = await load('node_modules/@deepseek-ai/dsh-launch-environment/lib/index.js');
-  const { mobilePackageManager } = await load('mobile/package-manager.mjs');
+  const { mobilePackageManager } = await load('node_modules/@droyagent/mobile/package-manager.mjs');
   const manager = mobilePackageManager(); manager.env = { ...manager.env, npm_config_offline: 'true', CI: 'true' };
   running = await runProfile({ profile: 'mobile', patchFiles: [], args: ['--no-open'], packageManager: manager,
     environment: createLaunchEnvironmentSnapshot([{ source: 'process', values: process.env }]) });

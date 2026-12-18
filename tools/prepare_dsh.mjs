@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { deduplicateZod } from './runtime_dedup.mjs';
 import { patchVision } from "./mobile_vision_patch.mjs";
 import { cp, mkdir, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { join, resolve, dirname } from 'node:path';
@@ -43,7 +44,9 @@ const mobileClient = composeMobileClient(
   await readFile(join(root, 'runtime/mobile/touch.js'), 'utf8'),
   await readFile(join(root, 'runtime/mobile/token-usage-client.js'), 'utf8'),
 );
-for (const destination of [join(staging, 'mobile'), join(staging, 'node_modules/@droyagent/mobile')]) {
+await rm(join(staging, 'mobile'), { recursive: true, force: true }); // old --refresh-mobile staging
+{
+  const destination = join(staging, 'node_modules/@droyagent/mobile');
   await rm(destination, { recursive: true, force: true });
   await cp(join(root, 'runtime/mobile'), destination, { recursive: true, filter: path => path.split('/').pop() !== 'tests' });
   await cp(join(root, 'app/src/main/assets/pet'), join(destination, 'assets/pets'), { recursive: true });
@@ -179,7 +182,6 @@ await patch('@deepseek-ai/dsh-web-frontend/dist/assets/index-BXV-oxvX.js', patch
 await patch('@deepseek-ai/dsh-client-ui-theme/lib/client.js', patchThemeSettings);
 const overlay = serializeMobileProfile(await readUpstreamProfile(source));
 await writeFile(join(nodeModules, '@droyagent/mobile/cordis.patch.yml'), overlay);
-await writeFile(join(staging, 'mobile/cordis.patch.yml'), overlay);
 // Android loads the APK's PTY library; host executables are not runtime inputs.
 await rm(join(nodeModules, 'node-pty/prebuilds'), { recursive: true, force: true });
 // Native packages for other hosts are not loadable on Android and are excluded.
@@ -193,6 +195,7 @@ async function prune(dir) {
   }
 }
 await prune(nodeModules);
+await deduplicateZod(staging, dependencyLock);
 await mkdir(join(generated, 'assets'), { recursive: true });
 const zip = join(generated, 'assets/dsh-runtime.zip');
 const python = `import os,sys,zipfile\nroot,out=sys.argv[1:]\nwith zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:\n for base,dirs,files in os.walk(root):\n  dirs.sort()\n  for name in sorted(files):\n   p=os.path.join(base,name); rel=os.path.relpath(p,root)\n   info=zipfile.ZipInfo(rel,date_time=(2026,1,1,0,0,0)); info.compress_type=zipfile.ZIP_DEFLATED; info.external_attr=0o100600<<16\n   with open(p,'rb') as f: z.writestr(info,f.read())\n`;
