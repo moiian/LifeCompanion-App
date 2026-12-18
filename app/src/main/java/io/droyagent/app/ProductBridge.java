@@ -123,8 +123,12 @@ final class ProductBridge extends NanoHTTPD {
                 return memoryRequest(session.getUri(), request);
             if (session.getUri().equals("/voice")) return ok(VoiceRuntime.request(context, request));
             if (session.getUri().equals("/embedding")) {
-                if (request.optString("operation").equals("embed") && (policy.isStopped() || ProductPermissions.stopped(context))) {
+                String embeddingOp = request.optString("operation");
+                if ((embeddingOp.equals("embed") || embeddingOp.equals("status")) && (policy.isStopped() || ProductPermissions.stopped(context))) {
                     io.droyagent.app.embedding.EmbeddingRuntime.cancelAllIfCreated();
+                    if (embeddingOp.equals("status")) return ok(new JSONObject().put("ready", false)
+                        .put("model", io.droyagent.app.embedding.EmbeddingRuntime.MODEL)
+                        .put("dimensions", io.droyagent.app.embedding.EmbeddingRuntime.DIMENSIONS).put("reason", "EMBEDDING_PAUSED"));
                     return response(Response.Status.OK, failure("EMBEDDING_PAUSED", NativeLocale.text("本地语义处理已暂停", "Local semantic processing is paused")));
                 }
                 try { return ok(io.droyagent.app.embedding.EmbeddingRuntime.get(context).request(request)); }
