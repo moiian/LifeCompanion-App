@@ -867,12 +867,8 @@ final class NotificationManagement {
         boolean visible = power != null && power.isInteractive() && keyguard != null && !keyguard.isKeyguardLocked();
         boolean shown = false;
         if (visible && allowBubble) {
-            try {
-                shown = PetOverlay.notify(context, "", "notification:" + record.optString("key") + ":" + record.optLong("postedAtMs"),
-                        text, () -> reminderAllowed(record));
-            } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException unavailable) {
-                Log.w("DroyNotifications", "companion_reminder_unavailable: " + unavailable.getClass().getSimpleName());
-            }
+            shown = PetOverlay.notify(context, "", "notification:" + record.optString("key") + ":" + record.optLong("postedAtMs"),
+                    text, () -> reminderAllowed(record));
         }
         synchronized (this) {
             if (!reminderAllowed(record)) return false;

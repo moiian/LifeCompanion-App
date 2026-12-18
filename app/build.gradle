@@ -198,16 +198,16 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     // A checkout may have H4 outputs left by an incremental local build.
-    androidResources { ignoreAssetsPatterns += ['voice-models.zip', 'audio-models'] }
+    androidResources { ignoreAssetsPatterns.addAll(['voice-models.zip', 'audio-models']) }
     sourceSets.main {
         jniLibs.srcDirs += [new File(nodeRuntimeDir, 'jniLibs'), '../runtime/generated/jniLibs']
         assets.srcDirs += [new File(nodeRuntimeDir, 'assets'), '../runtime/generated/assets', '../runtime/mobile/assets']
         assets.srcDirs += [layout.buildDirectory.dir('generated/companion-artwork').get().asFile]
     }
     // AAPT2 uses suffix matching. Do not disable compression for every .model/.onnx.
-    androidResources { noCompress += ['model.onnx', 'sentencepiece.bpe.model'] }
+    androidResources { noCompress.addAll(['model.onnx', 'sentencepiece.bpe.model']) }
     packaging {
-        jniLibs { useLegacyPackaging = true; keepDebugSymbols += ['**/*.so']; excludes += ['**/libdroy_qwen_tts.so'] }
+        jniLibs { useLegacyPackaging = true; keepDebugSymbols.addAll(['**/*.so']); excludes.addAll(['**/libdroy_qwen_tts.so']) }
     }
     buildTypes {
         debug {
