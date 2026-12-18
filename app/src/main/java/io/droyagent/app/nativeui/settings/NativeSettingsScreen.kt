@@ -272,7 +272,6 @@ private fun SettingsHome(state: NativeSettingsState, onMyProfile: () -> Unit, on
                 DroySettingsLink(stringResource(R.string.native_settings_notifications), R.drawable.native_settings_notifications, "native-settings-notifications") { open(NativeSettingsFeature.NOTIFICATIONS) },
             ))
             DroySettingsLinkGroup(stringResource(R.string.native_settings_group_personalization), listOf(
-                DroySettingsLink(stringResource(R.string.native_settings_pet), R.drawable.native_settings_pets, "native-settings-pet") { open(NativeSettingsFeature.PET) },
                 DroySettingsLink(stringResource(R.string.native_settings_about), R.drawable.native_settings_info, "native-settings-about") { open(NativeSettingsFeature.ABOUT) },
             ))
         }

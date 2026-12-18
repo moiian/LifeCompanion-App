@@ -473,7 +473,8 @@ test('trusted user task inspection stays empty without new waiters and reports a
   const ctx = {}, tasks = createNativeUserTasks(ctx, { engine: owner, advanced: owner });
   assert.deepEqual(tasks.inspect().unfenced, [{ kind: 'pet-generation-owner-unavailable', count: 1 }]);
   await assert.rejects(tasks.whenIdle(), error => error.code === 'NATIVE_USER_TASKS_NOT_READY');
-  ctx.droyPetGeneration = owner;
+  const { installPetGeneration } = await import('../pet-generation.mjs');
+  ctx.droyPetGeneration = installPetGeneration({ webServer: { register() {} } });
   const idle = tasks.whenIdle(); assert.ok(idle instanceof Promise); assert.equal(tasks.whenIdle(), idle);
   for (let i = 0; i < 10; i++) {
     const value = tasks.inspect(); assert.ok(Object.isFrozen(value)); assert.deepEqual(value, { writers: [], busy: [], unfenced: [] });

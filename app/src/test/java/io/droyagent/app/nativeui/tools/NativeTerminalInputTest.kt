@@ -71,6 +71,10 @@ class NativeTerminalInputTest {
         assertEquals("nested/report.md", NativeToolsPaths.child("nested", "report.md"))
         assertEquals("", NativeToolsPaths.parent("nested")); assertEquals("nested", NativeToolsPaths.parent("nested/deeper"))
         for (name in listOf("..", ".", "nested/other", "")) assertThrows(IllegalArgumentException::class.java) { NativeToolsPaths.child("", name) }
+        for (ext in listOf("doc", "docx", "xls", "xlsx", "ppt", "pptx")) {
+            assertEquals("original", NativeToolsPaths.kind("Report." + ext.uppercase(java.util.Locale.ROOT)))
+        }
+        assertEquals("pdf", NativeToolsPaths.kind("Report.PDF"))
         assertEquals("html", NativeToolsPaths.kind("Report.HTML")); assertEquals("image", NativeToolsPaths.kind("plot.png"))
     }
 }

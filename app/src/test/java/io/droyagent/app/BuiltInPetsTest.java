@@ -15,27 +15,13 @@ public class BuiltInPetsTest {
         return Files.isDirectory(root) ? root : Path.of("app/src/main/assets/pet");
     }
 
-    @Test public void bundledCatalogContainsExactlyTheThreeOfflinePackages() throws Exception {
-        JSONArray catalog = new JSONObject(Files.readString(assets().resolve("builtins.json"))).getJSONArray("pets");
-        Set<String> ids = new HashSet<>();
-        for (int index = 0; index < catalog.length(); index++) {
-            JSONObject row = catalog.getJSONObject(index);
-            String id = row.getString("id"); assertTrue(ids.add(id));
-            assertTrue(BuiltInPets.contains(id)); assertTrue(PetPackage.validId(id));
-            assertEquals("pet/" + (row.getString("directory").isEmpty() ? "" : row.getString("directory") + "/"), BuiltInPets.directory(id));
-            for (String field : new String[]{"nameLocales", "descriptionLocales"})
-                for (String language : new String[]{"zh", "en"}) assertFalse(row.getJSONObject(field).getString(language).trim().isEmpty());
-            Path directory = assets().resolve(row.getString("directory"));
-            JSONObject manifest = new JSONObject(Files.readString(directory.resolve("pet.json")));
-            assertEquals(id, manifest.getString("id"));
-            assertEquals("pixel", manifest.getJSONObject("rendering").getString("style"));
-            PetSpriteSpec parsed = PetSpriteSpec.parse(manifest);
-            for (PetSpriteSpec.Atlas atlas : parsed.atlases.values()) assertTrue(Files.isRegularFile(directory.resolve(atlas.file)));
-            assertTrue(Files.isRegularFile(directory.resolve("reference.png")));
-            assertTrue(Files.isRegularFile(directory.resolve("brand-logo.png")));
-        }
-        assertEquals(Set.of("default", BuiltInPets.MARMOT, BuiltInPets.ALPACA), ids);
-        assertFalse(Files.exists(assets().resolve("cat-actions.png")));
+    @Test public void retiredArtworkIsNotShipped() {
+        assertFalse(Files.exists(Path.of("src/main/assets/pet")));
+        assertFalse(Files.exists(Path.of("app/src/main/assets/pet")));
+        assertFalse(PetOverlay.enabled(null));
+        assertEquals("off", PetOverlay.displayMode(null, false));
+        assertEquals("Droy", PetOverlay.name(null));
+        assertFalse(PetOverlay.notify(null, "t", "id", "notice"));
     }
 
     @Test public void unknownAndUntrustedIdsCannotBecomeAssetDirectories() {

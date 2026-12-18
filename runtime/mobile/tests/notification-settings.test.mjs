@@ -4,7 +4,10 @@ import { readFile } from 'node:fs/promises';
 
 const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 const copy = await readFile(new URL('../ui-copy.js', import.meta.url), 'utf8');
-const components = source.slice(source.indexOf('      function BackgroundRuntime()'), source.indexOf('      function PetSettings()'));
+const start = source.indexOf('      function BackgroundRuntime()');
+const end = source.indexOf('      function Diagnostics()', start);
+assert.ok(start >= 0 && end > start, 'notification component fixture boundaries match the current mobile bundle');
+const components = source.slice(start, end);
 const nodes = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...(tree.children || []).flatMap(nodes)];
 const plain = value => JSON.parse(JSON.stringify(value));
 

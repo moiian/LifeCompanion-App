@@ -13,8 +13,8 @@ internal object NativeVoiceJson {
         val resources = value.getJSONObject("resources")
         val preview = value.getJSONObject("preview")
         val actualWake = if (wake.getBoolean("available")) wakeDraft(wake) else null
-        val readout = NativeVoiceTtsDraft(tts.getString("provider"), tts.getString("voiceId"), tts.getDouble("rate"), tts.getString("url"), tts.getString("model"))
-        if (readout.provider !in setOf("system", "melo", "qwen3", "openai") || readout.rate !in 0.5..2.0 || readout.provider == "qwen3" && readout.rate != 1.0)
+        val readout = NativeVoiceTtsDraft(tts.getString("provider"), tts.getString("voiceId"), tts.getDouble("rate"), tts.getString("url"), tts.getString("model"), tts.optBoolean("confirmationRequired"))
+        if (readout.provider !in setOf("system", "openai") || readout.rate !in 0.5..2.0)
             throw NativeApiException("malformed_response")
         val voiceItems = if (voices.getBoolean("available")) voices.getJSONArray("items").let { rows -> (0 until rows.length()).map { index ->
             val row = rows.getJSONObject(index)

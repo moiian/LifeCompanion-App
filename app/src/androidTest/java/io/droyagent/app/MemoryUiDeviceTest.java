@@ -260,13 +260,13 @@ public final class MemoryUiDeviceTest {
         ui.visibleWebBounds(engine); ui.tap(engine);
         DeviceUi.await("Inline engine dropdown did not open", 5000,
             () -> ui.truth("!!document.querySelector('.droy-voice-choice[open] [role=listbox]')"));
-        assertTextFits(".droy-voice-choice[open] [role=option][data-value=melo]"); capture("inline-voice-dropdown");
+        assertTextFits(".droy-voice-choice[open] [role=option][data-value=openai]"); capture("inline-voice-dropdown");
         ui.pressBack();
         DeviceUi.await("System back must fold the dropdown before leaving settings", 5000,
             () -> ui.truth("!document.querySelector('.droy-voice-choice[open]')&&!!document.querySelector('[data-droy-settings-panel]')"));
-        ui.tap(engine); ui.tap(".droy-voice-choice[open] [role=option][data-value=melo]");
+        ui.tap(engine); ui.tap(".droy-voice-choice[open] [role=option][data-value=openai]");
         DeviceUi.await("Inline choice did not update its draft", 5000,
-            () -> "melo".equals(ui.evaluate("document.querySelector(" + JSONObject.quote(engine) + ").dataset.value")));
+            () -> "openai".equals(ui.evaluate("document.querySelector(" + JSONObject.quote(engine) + ").dataset.value")));
         assertTrue("Choosing a draft must close the list", ui.truth("!document.querySelector('.droy-voice-choice[open]')"));
         capture("voice-selected-draft");
 

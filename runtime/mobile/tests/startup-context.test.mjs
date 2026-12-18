@@ -93,7 +93,9 @@ test('loading audio makes the independent voice settings tool discoverable for t
   await f.run([call('droy_load_tools', { group: 'audio' }), call('droy_voice', {})]);
   assert.ok(!f.provider.requests[0].tools.some(tool => tool.name === 'droy_voice'));
   assert.ok(f.provider.requests[1].tools.some(tool => tool.name === 'droy_voice'));
-  assert.match(JSON.stringify(f.provider.requests[1].messages), /普通朗读音色不会替换实时通话原声/);
+  const requests = JSON.stringify(f.provider.requests[1].messages);
+  assert.match(requests, /droy_voice 查询、试听或选择已有音色/);
+  assert.match(requests, /本版不提供本地转写、语音对话或离线唤醒/);
   assert.deepEqual(executed, ['droy_voice']);
 });
 
@@ -216,7 +218,8 @@ test('already loaded extension manuals follow live language changes in the same 
   const latestContext = request.messages.findLast(message => message.source?.kind === 'runtime-context');
   const manuals = latestContext.source.sections.find(section => section.name === 'droy:loaded-tool-instructions');
   assert.match(manuals.text, /Do not automatically write again, roll back, continuously freeze/);
-  assert.match(manuals.text, /an ordinary reading voice does not replace realtime call audio/);
+  assert.match(manuals.text, /Use droy_voice to list, preview or select a readout voice/);
+  assert.match(manuals.text, /Local transcription, calls and offline wake are unavailable/);
   assert.ok(!/\p{Script=Han}/u.test(manuals.text));
   assert.match(request.tools.find(tool => tool.name === 'droy_load_tools').description, /Load an extension tool group/);
   assert.ok(request.messages.some(message => message.source?.kind === 'runtime-context' && JSON.stringify(message).includes('不能自动补写')), 'switching never rewrites older context messages');

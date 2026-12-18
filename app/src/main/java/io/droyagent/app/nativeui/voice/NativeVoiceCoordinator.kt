@@ -56,12 +56,11 @@ internal class NativeVoiceCoordinator(private val gateway: NativeVoiceGateway, p
             }
             is NativeVoiceAction.SelectProvider -> {
                 val current = state.value.ttsDraft ?: return
-                if (action.provider !in setOf("system", "melo", "qwen3", "openai")) return
+                if (action.provider !in setOf("system", "openai")) return
                 leave()
                 providerDrafts[current.provider] = current
                 val draft = providerDrafts[action.provider] ?: state.value.snapshot?.tts?.takeIf { it.provider == action.provider }
-                    ?: current.copy(provider = action.provider, voiceId = when (action.provider) { "melo" -> "zh"; "qwen3" -> "Serena"; else -> "" },
-                        rate = if (action.provider == "qwen3") 1.0 else current.rate)
+                    ?: current.copy(provider = action.provider, voiceId = "")
                 mutable.update { it.copy(ttsDraft = draft, credentialRetry = false, feedback = null) }
             }
             NativeVoiceAction.Refresh -> { mutable.update { it.copy(error = null) }; refresh() }

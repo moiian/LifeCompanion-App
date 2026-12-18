@@ -78,7 +78,7 @@ class NativeBatchFourGalleryDeviceTest {
             compose.onNodeWithTag("native-voice-save-tts").assertIsNotEnabled()
             capture("readout")
             compose.onNode(hasText(text(R.string.native_voice_provider)) and hasClickAction()).performClick()
-            compose.waitUntil(10_000) { compose.onAllNodesWithText(text(R.string.native_voice_melo)).fetchSemanticsNodes(false).isNotEmpty() }
+            compose.waitUntil(10_000) { compose.onAllNodesWithText(text(R.string.native_voice_custom)).fetchSemanticsNodes(false).isNotEmpty() }
             capture("readout-providers")
             back(); awaitTag("native-voice-save-tts")
             back(); awaitTag("native-voice-open-wake")

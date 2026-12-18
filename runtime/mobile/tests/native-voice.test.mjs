@@ -63,7 +63,7 @@ test('snapshot projects live state, ASR progress and actual system readiness wit
   assert.equal(response.status, 200); assert.equal(response.result.runtime.state, 'recording');
   assert.equal(response.result.voices.items[0].language, 'en-US');
   assert.equal(response.result.voices.systemReady, false); assert.equal(response.result.voices.items[0].networkRequired, true);
-  assert.equal(response.result.asr.downloadedBytes, 4); assert.equal(response.result.asr.totalBytes, 16);
+  assert.equal(response.result.asr.available,false); assert.equal(response.result.wake.available,false);
   assert.doesNotMatch(JSON.stringify(response), /private-fixture|synthetic unavailable engine|realtime|hasVoiceprint/);
   assert.equal(f.calls.some(row => ['start', 'speak', 'wake.configure'].includes(row.operation)), false);
 });
@@ -72,9 +72,7 @@ test('wake status remains readable after removing the legacy companion-name bind
   const f = await fixture(t); f.setWake({ companionName: undefined });
   const response = await f.request();
   assert.equal(response.status, 200);
-  assert.equal(response.result.wake.available, true);
-  assert.equal(response.result.wake.companionName, '');
-  assert.equal(response.result.wake.useCompanionName, false);
+  assert.equal(response.result.wake.available,false); assert.equal(f.calls.some(c=>c.operation.startsWith("wake.")),false);
 });
 
 test('missing runtime facts remain unavailable instead of becoming idle or ready', async t => {
@@ -111,43 +109,32 @@ test('credential failure preserves the committed provider and is safe to retry b
   assert.equal(f.calls.filter(row => row.operation === 'save_config' && row.patch.tts?.provider).length, 1);
 });
 
-test('wake second-step failure reports native application and retries only the matching configuration', async t => {
-  const f = await fixture(t); f.failSave(true);
-  const response = await f.request('/wake', { patch: wake }); assert.equal(response.error.code, 'NATIVE_VOICE_WAKE_NOT_SAVED');
-  assert.equal(f.calls.filter(row => row.operation === 'wake.configure').length, 1);
-  const snapshot = await f.request(); assert.equal(snapshot.result.wake.timing, 'foreground'); assert.equal(snapshot.result.config.wake.timing, 'screen_on');
-  f.failSave(false); assert.equal((await f.request('/wake', { patch: wake, commitOnly: true })).ok, true);
-  assert.equal(f.calls.filter(row => row.operation === 'wake.configure').length, 1);
-  f.setWake({ timing: 'screen_on' }); assert.equal((await f.request('/wake', { patch: wake, commitOnly: true })).error.code, 'NATIVE_VOICE_WAKE_CONFLICT');
+test('legacy wake routes never reach a listener or write saved preferences', async t => {
+  const f=await fixture(t);
+  for (const [path,input] of [['/wake',{patch:wake}],['/wake/prepare',{}]]) assert.equal((await f.request(path,input)).status,405);
+  assert.equal(f.calls.length,0);
 });
 
-test('native wake normalization is what is committed, and no permission is silently enabled', async t => {
-  const f = await fixture(t); const response = await f.request('/wake', { patch: { ...wake, english: 'Hey  Test' } });
-  assert.equal(response.result.config.wake.english, 'Hey Test');
-  assert.equal(f.calls.some(row => row.operation.includes('permission') || row.operation === 'start'), false);
-  assert.equal((await f.request('/wake/prepare', {})).result.wake.preparation.state, 'preparing');
-});
-
-test('resource download and cancellation return actual service receipts', async t => {
-  const f = await fixture(t);
-  assert.equal((await f.request('/resources', { provider: 'melo', operation: 'download' })).result.items[0].state, 'downloading');
-  assert.equal((await f.request('/resources', { provider: 'melo', operation: 'cancel' })).result.items[0].state, 'not_downloaded');
-  assert.equal((await f.request('/resources', { provider: 'unknown', operation: 'download' })).status, 400);
+test('retired resource routes never dispatch downloads', async t => {
+  const f=await fixture(t);
+  assert.deepEqual((await f.request()).result.resources.items,[]);
+  assert.equal((await f.request('/resources',{provider:'melo',operation:'download'})).ok,false);
+  assert.equal(f.calls.some(c=>c.operation.startsWith('tts.')),false);
 });
 
 test('only actual permission denial is presented as a permission failure', async t => {
   const f = await fixture(t);
   f.service.run = async () => { throw Object.assign(Error('fictional-private-error-token'), { code: 'REJECTED' }); };
-  assert.equal((await f.request('/resources', { provider: 'melo', operation: 'download' })).error.code, 'NATIVE_VOICE_FAILED');
+  assert.equal((await f.request('/settings', { patch: { tts } })).error.code, 'NATIVE_VOICE_FAILED');
   f.service.run = async () => { throw Object.assign(Error('fictional-private-error-token'), { code: 'PERMISSION_DENIED' }); };
-  assert.equal((await f.request('/resources', { provider: 'melo', operation: 'download' })).error.code, 'NATIVE_VOICE_PERMISSION');
+  assert.equal((await f.request('/settings', { patch: { tts } })).error.code, 'NATIVE_VOICE_PERMISSION');
 });
 
 test('voice adapter only accepts bounded declared settings and never opens dormant features', async t => {
   const f = await fixture(t);
   for (const patch of [{ realtime: { provider: 'gemini' } }, { tts: { ...tts, key: 'fictional-secret' } }, { tts: { ...tts, provider: 'qwen3', rate: 1.15 } },
     { tts: { ...tts, url: 'https://speech.invalid/v1?api_key=fictional-secret' } }]) assert.equal((await f.request('/settings', { patch })).status, 400);
-  assert.equal((await f.request('/wake', { patch: { ...wake, chinese: '测'.repeat(49) } })).status, 400);
+  assert.equal((await f.request('/wake', { patch: { ...wake, chinese: '测'.repeat(49) } })).status, 405);
   assert.equal((await f.request('/preview', { operation: 'start', owner: 'fixture', provider: 'system', voiceId: '', rate: 1, text: 'private input must not leave' })).status, 400);
   assert.equal((await f.request('/preview', { operation: 'start', owner: 'fixture', provider: 'openai', voiceId: '', rate: 1 })).status, 400);
 });

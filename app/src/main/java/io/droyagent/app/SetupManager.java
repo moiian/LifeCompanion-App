@@ -626,8 +626,7 @@ final class SetupManager {
         if (capabilities.optBoolean("allowMemoryRead") || capabilities.optBoolean("allowMemoryWrite")) add(checks, "memoryPrerequisites", io.droyagent.app.NativeLocale.text("进程数据能力依赖", "Process data dependencies"), true,
             capabilities.optBoolean("allowApps") && capabilities.optBoolean("allowMemoryRead") && capabilities.optBoolean("allowRoot"),
             io.droyagent.app.NativeLocale.text("进程数据能力需要应用查询、进程读取和 Root 授权", "Process data capabilities require app queries, process reading, and Root authorization"), null);
-        if (capabilities.optBoolean("allowAudioTranscription")) add(checks, "transcription", io.droyagent.app.NativeLocale.text("本地转写模型", "Local transcription model"), true,
-            AudioTranscription.get(context).uiStatus().optBoolean("ready"), io.droyagent.app.NativeLocale.text("等待内置识别模型初始化完成", "Wait for the built-in recognition model to initialize"), null);
+
         String shizukuChoice = store(context).getString("shizukuChoice", "skip");
         if (!shizukuChoice.equals("skip")) add(checks, "shizuku", io.droyagent.app.NativeLocale.text("Shizuku 通道", "Shizuku channel"), true,
             environment.getJSONObject("shizuku").optBoolean("available"), io.droyagent.app.NativeLocale.text("需要安装、启动并允许 Droy 使用 Shizuku；也可跳过增强组件", "Install, start, and allow Droy to use Shizuku, or skip this optional component"), "shizuku");

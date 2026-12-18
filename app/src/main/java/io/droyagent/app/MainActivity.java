@@ -904,6 +904,7 @@ public final class MainActivity extends Activity {
 
     private void saveDisplayPreference(JSONObject args) throws Exception {
         String key = args.getString("key");
+        if (key.startsWith("pet")) throw PetOverlay.unavailable();
         android.content.SharedPreferences.Editor editor = preferences.edit();
         if (key.equals("assistantName") || key.equals("petName")) {
             Object raw = args.get("value");

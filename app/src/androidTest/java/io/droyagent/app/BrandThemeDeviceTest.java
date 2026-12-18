@@ -74,8 +74,6 @@ public final class BrandThemeDeviceTest {
         if (home.exists()) assertTrue("Could not preserve the original DSH home", home.renameTo(preserved));
         owned = true;
         assertTrue("Could not create the disposable theme profile", home.mkdirs());
-        darkFixture = installFixture(Color.rgb(12, 12, 12), "深色标志夹具");
-        lightFixture = installFixture(Color.rgb(247, 247, 247), "浅色标志夹具");
         SharedPreferences.Editor edit = preferences.edit();
         for (String key : KEYS) edit.remove(key);
         assertTrue(edit.putString("assistantName", "Droy").putString("petName", "Droy").putString("petId", "default")
@@ -162,46 +160,6 @@ public final class BrandThemeDeviceTest {
         assertSameGeometryAndSource(heroDark, appearance(HERO));
     }
 
-    @Test public void customDarkAndLightArtworkKeepTheirIdentityAndPreviewBothModes() throws Exception {
-        assertTrue(preferences.edit().putString("brandLogoBackgrounds", new JSONObject().put(lightFixture,
-            new JSONObject().put("light", "#223344").put("dark", "#1A2B3C")).toString()).commit());
-        ui.evaluate("window.__brandThemeRefreshed=false;window.DroyMobile.refresh().then(()=>window.__brandThemeRefreshed=true)");
-        DeviceUi.await("Saved fixture colors did not refresh", 10000, () -> ui.truth("window.__brandThemeRefreshed"));
-        for (String id : new String[]{darkFixture, lightFixture}) {
-            openGeneral();
-            ui.tap("[data-droy-action=openPetStudio]");
-            String card = "[data-droy-pet-candidate='" + id + "']";
-            DeviceUi.await("The local candidate is missing", 10000, () -> ui.truth("!!document.querySelector(" + JSONObject.quote(card) + ")"));
-            String light = card + " [data-droy-brand-preview=light] [data-droy-brand-mark]";
-            String dark = card + " [data-droy-brand-preview=dark] [data-droy-brand-mark]";
-            JSONObject previewLight = appearance(light), previewDark = appearance(dark);
-            assertSameGeometryAndSource(previewLight, previewDark);
-            assertNotEquals("Dual previews must show their distinct backgrounds", previewLight.getString("background"), previewDark.getString("background"));
-            if (id.equals(lightFixture)) {
-                assertEquals("Inactive candidate lost its saved light background", "rgb(34, 51, 68)", previewLight.getString("background"));
-                assertEquals("Inactive candidate lost its saved dark background", "rgb(26, 43, 60)", previewDark.getString("background"));
-            }
-            int foreground = id.equals(darkFixture) ? Color.rgb(12, 12, 12) : Color.rgb(247, 247, 247);
-            assertArtworkContrast(foreground, previewLight.getString("background"));
-            assertArtworkContrast(foreground, previewDark.getString("background"));
-            ui.visibleWebBounds(card + " .droy-brand-previews");
-            capture(id.equals(darkFixture) ? "candidate-dark-artwork" : "candidate-light-artwork");
-            ui.tap(card + " [data-droy-action=selectPet]");
-            DeviceUi.await("The real candidate selection did not persist", 10000,
-                () -> id.equals(preferences.getString("petId", "")));
-            closeSettings();
-            chooseTheme("light");
-            JSONObject heroLight = appearance(HERO);
-            assertTrue("The custom logo was not installed in the welcome", heroLight.getString("src").contains(id));
-            chooseTheme("dark");
-            assertSameGeometryAndSource(heroLight, appearance(HERO));
-            openDrawer();
-            assertEquals("Custom sidebar does not use the welcome logo", heroLight.getString("src"), appearance(SIDEBAR).getString("src"));
-            capture(id.equals(darkFixture) ? "selected-dark-artwork" : "selected-light-artwork");
-            closeDrawer();
-        }
-    }
-
     @Test public void systemPreferenceFollowsActualSystemAppearance() throws Exception {
         chooseTheme("system");
         systemThemeChanged = true;
@@ -258,20 +216,6 @@ public final class BrandThemeDeviceTest {
         instrumentation.runOnMainSync(view::reload);
         awaitPage();
         assertEquals("Custom dark background was lost on reload", previewDark.getString("background"), appearance(HERO).getString("background"));
-        openGeneral();
-        ui.tap("[data-droy-action=openPetStudio]");
-        ui.tap("[data-droy-pet-candidate='" + darkFixture + "'] [data-droy-action=selectPet]");
-        DeviceUi.await("Could not switch away from the configured logo", 10000,
-            () -> darkFixture.equals(preferences.getString("petId", "")));
-        closeSettings();
-        assertNotEquals("The default logo's custom background leaked into another logo", previewDark.getString("background"), appearance(HERO).getString("background"));
-        openGeneral();
-        ui.tap("[data-droy-action=openPetStudio]");
-        ui.tap("[data-droy-pet-studio] .droy-pet-card:not([data-droy-pet-candidate]) [data-droy-action=selectPet]");
-        DeviceUi.await("Could not switch back to the default logo", 10000,
-            () -> "default".equals(preferences.getString("petId", "")));
-        closeSettings();
-        assertEquals("Switching logos lost the saved default background", previewDark.getString("background"), appearance(HERO).getString("background"));
         openGeneral();
         openBrandDetails();
         ui.tap("[data-droy-logo-background-reset]");
@@ -432,43 +376,6 @@ public final class BrandThemeDeviceTest {
                     + "active:{tag:a?.tagName,id:a?.id,rect:a?.getBoundingClientRect().toJSON()},"
                     + "viewport:{width:innerWidth,height:innerHeight,top:visualViewport.offsetTop,visibleHeight:visualViewport.height}}})()"), failure);
         }
-    }
-
-    private String installFixture(int color, String name) throws Exception {
-        String id = UUID.randomUUID().toString();
-        File directory = new File(home, "pets/" + id);
-        assertTrue(directory.mkdirs());
-        JSONObject manifest;
-        try (InputStream input = context.getAssets().open("pet/pet.json")) {
-            manifest = new JSONObject(new String(input.readAllBytes(), StandardCharsets.UTF_8));
-        }
-        manifest.put("id", id).put("name", name).put("description", "本地主题适配夹具");
-        manifest.put("branding", new JSONObject().put("logo", "brand-logo.png"));
-        JSONObject atlases = manifest.getJSONObject("atlases");
-        for (java.util.Iterator<String> keys = atlases.keys(); keys.hasNext();) {
-            String file = atlases.getJSONObject(keys.next()).getString("file");
-            try (InputStream input = context.getAssets().open("pet/" + file)) {
-                Files.copy(input, new File(directory, file).toPath());
-            }
-        }
-        Files.write(new File(directory, "pet.json").toPath(), manifest.toString().getBytes(StandardCharsets.UTF_8));
-        JSONObject draft = new JSONObject().put("id", id).put("name", name).put("description", "本地主题适配夹具")
-            .put("personality", "简洁").put("persona", manifest.getJSONObject("persona")).put("model", "gpt-image-1.5")
-            .put("groups", new JSONObject()).put("status", "ready").put("stage", "本地夹具已准备")
-            .put("referenceReady", true).put("referenceCurrent", true).put("brandLogoReady", true)
-            .put("createdAt", System.currentTimeMillis()).put("updatedAt", System.currentTimeMillis());
-        Files.write(new File(directory, "draft.json").toPath(), draft.toString().getBytes(StandardCharsets.UTF_8));
-        Bitmap image = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888);
-        try {
-            Canvas canvas = new Canvas(image);
-            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG); paint.setColor(color);
-            canvas.drawOval(96, 112, 416, 432, paint);
-            for (String file : new String[]{"reference.png", "brand-logo.png"})
-                try (FileOutputStream output = new FileOutputStream(new File(directory, file))) {
-                    assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, output));
-                }
-        } finally { image.recycle(); }
-        return id;
     }
 
     private void capture(String stage) throws Exception {

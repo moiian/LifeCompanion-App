@@ -69,11 +69,11 @@ try {
  assert.deepEqual(presets.map(x=>x.id).sort(),expectedPresets);
  for(const preset of presets)assert.equal(preset.broken,undefined,`${preset.id}: ${preset.broken}`);
  assert.equal(ctx.agentPresets.defaultId,'standard');
- for(const service of ['pluginManager','ptcRuntime','schedule','skills','permissionPresets','sessionController','terminalController','speechToText'])assert.ok(ctx.get(service),`${service} must be active`);
+ for(const service of ['pluginManager','ptcRuntime','schedule','skills','permissionPresets','sessionController','terminalController'])assert.ok(ctx.get(service),`${service} must be active`);
  assert.equal(ctx.get('productAnalytics'),undefined,'upstream desktop analytics must stay inactive in the mobile profile');
  assert.equal(ctx.get('productTelemetry'),undefined,'the desktop analytics sender must stay inactive in the mobile profile');
- assert.ok(ctx.speechToText.listProviders().some(provider=>provider.id==='droy-sensevoice-local'),'Android native speech provider must be registered in the actual profile');
- assert.ok([...ctx.registry.values()].some(runtime=>[...runtime.fibers].some(fiber=>fiber.entry?.options?.name==='@deepseek-ai/dsh-experimental-client-ui-voice-input'&&!fiber.entry.disabled)),'DSH voice plugin must be enabled in the actual profile');
+ assert.ok(!ctx.get('speechToText') && !ctx.get('speechController'),'Retired speech registry and API stay unmounted');
+ assert.ok(!tools.includes('audio_transcribe') && !tools.includes('audio_transcript_read') && !tools.includes('audio_transcription_stop'));
  assert.ok(ctx.get('sessionController'),'chat controller must be active');
  assert.ok(ctx.get('droyInitialization')?.ready);assert.ok(ctx.get('droyLifecycle'));
  const companionDeadline=Date.now()+5000;while(!ctx.get('droyCompanions')&&Date.now()<companionDeadline)await new Promise(resolve=>setTimeout(resolve,10));
@@ -140,7 +140,7 @@ try {
     assert.ok(text.includes(responseLanguagePrompts[language]), `${agentPreset}: current response language ${language}`);
     assert.ok(!text.includes(mobilePersonas[language === 'en' ? 'zh' : 'en']), 'no stale built-in product template');
     const manual = localized.contexts.find(context => context.name === 'droy:loaded-tool-instructions')?.text;
-    assert.ok(manual?.includes(language === 'en' ? 'Choose the sound source' : '涉及声音时按任务选择音源'), 'already loaded manuals follow the current setting');
+    assert.ok(manual?.includes(language === 'en' ? 'Use standalone microphone or playback capture' : '独立录音使用麦克风或应用内录'), 'already loaded manuals follow the current setting');
     if (language === 'en') {
       const checkDescriptions = value => {
         if (Array.isArray(value)) value.forEach(checkDescriptions);

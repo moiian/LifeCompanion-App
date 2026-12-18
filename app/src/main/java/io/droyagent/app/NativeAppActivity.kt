@@ -220,26 +220,22 @@ class NativeAppActivity : ComponentActivity() {
         NativeRuntimeHost.onStarted(this)
         // Publish the foreground launch intent before observers render a stopped state.
         if (NativeRuntimeHost.inspect(this).canStart) model.startRuntime()
-        standardVoiceModel.attachPermissionLauncher { id -> NativeStandardVoiceHost.openAudioPermission(this, id) }
         model.startObserving()
         companions.startObserving()
         settings.startObserving()
         onboarding.startObserving()
         engineModel.startObserving()
         presentationModel.startObserving()
-        voiceInputModel.startObserving()
         if (model.state.value.workspaceResolved) shareModel.advanceInbox(model::mediaTarget)
     }
 
     override fun onStop() {
-        standardVoiceModel.attachPermissionLauncher(null)
         model.stopObserving()
         companions.stopObserving()
         settings.stopObserving()
         onboarding.stopObserving()
         engineModel.stopObserving()
         presentationModel.stopObserving()
-        voiceInputModel.stopObserving()
         NativeRuntimeHost.onStopped()
         super.onStop()
     }
@@ -261,7 +257,6 @@ class NativeAppActivity : ComponentActivity() {
             && ProductPermissions.allowed(getSharedPreferences("product", MODE_PRIVATE), "allowRoot"))
         NotificationManagement.get(this).rescan()
         Thread({ VoiceRuntime.resume(this, NativeAppActivity::class.java) }, "droy-native-wake-resume").start()
-        voiceInputModel.refresh()
     }
     override fun onPause() { maintenance.setForeground(false); externalNavigation.setHostResumed(false); voiceInputModel.leave(); permissions.pause(); super.onPause() }
     override fun onSaveInstanceState(outState: Bundle) {

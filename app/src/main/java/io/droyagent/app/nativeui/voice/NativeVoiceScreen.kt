@@ -66,7 +66,7 @@ fun NativeVoiceScreen(state: NativeVoiceState, onAction: (NativeVoiceAction) -> 
                     style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(start = 8.dp))
                 if (state.page != NativeVoicePage.HOME) TextButton(onClick = {
                     onAction(if (state.page == NativeVoicePage.READOUT) NativeVoiceAction.SaveTts(credential) else NativeVoiceAction.SaveWake)
-                }, enabled = ready && dirty && (state.page != NativeVoicePage.READOUT || state.ttsReady),
+                }, enabled = ready && (dirty || state.page == NativeVoicePage.READOUT && state.ttsDraft?.confirmationRequired == true) && (state.page != NativeVoicePage.READOUT || state.ttsReady),
                     modifier = Modifier.testTag(if (state.page == NativeVoicePage.READOUT) "native-voice-save-tts" else "native-voice-save-wake")) {
                     Text(stringResource(R.string.native_voice_save))
                 }
@@ -89,24 +89,10 @@ fun NativeVoiceScreen(state: NativeVoiceState, onAction: (NativeVoiceAction) -> 
             state.error?.let { code -> item { VoiceError(code, onAction) } }
             when (page) {
                 NativeVoicePage.HOME -> {
-                    item { Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            DroyIcon(R.drawable.native_companion_mic, null)
-                            Text(stringResource(R.string.native_voice_asr), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                            Text(stringResource(progressLabel(if (state.fresh) state.snapshot?.asr else null)),
-                                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        val permission = state.permissions
-                        if (permission.known && (!permission.microphoneProduct || !permission.transcriptionProduct || !permission.microphoneSystem || permission.paused)) {
-                            TextButton(onClick = onPermissions, modifier = Modifier.testTag("native-voice-permissions")) { Text(stringResource(R.string.native_voice_permissions)) }
-                        }
-                    } }
-                    item { DroySettingsLinkGroup(stringResource(R.string.native_voice_sound_wake), listOf(
+                    item { DroySettingsLinkGroup(stringResource(R.string.native_voice_readout), listOf(
                         DroySettingsLink(stringResource(R.string.native_voice_readout), R.drawable.native_audio_play,
                             "native-voice-open-readout", state.snapshot?.tts?.provider?.let { stringResource(providerLabel(it)) }
                                 ?: stringResource(R.string.native_voice_unknown)) { onAction(NativeVoiceAction.Open(NativeVoicePage.READOUT)) },
-                        DroySettingsLink(stringResource(R.string.native_voice_wake), R.drawable.native_companion_mic,
-                            "native-voice-open-wake", stringResource(wakeLabel(state))) { onAction(NativeVoiceAction.Open(NativeVoicePage.WAKE)) },
                     )) }
                 }
                 NativeVoicePage.READOUT -> item { Readout(state, ready, onAction, credential) { credential = it } }
@@ -125,22 +111,14 @@ private fun Readout(state: NativeVoiceState, enabled: Boolean, onAction: (Native
     val draft = state.ttsDraft ?: return
     val displayLocale = LocalConfiguration.current.locales[0]
     var clear by remember { mutableStateOf(false) }
-    val resource = state.snapshot?.resources?.firstOrNull { it.provider == draft.provider }?.progress
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         VoiceSection(stringResource(R.string.native_voice_output_source)) {
                 Choice(stringResource(R.string.native_voice_provider), stringResource(providerLabel(draft.provider)), enabled,
-                    listOf("system", "melo", "qwen3", "openai").map { it to stringResource(providerLabel(it)) }, draft.provider) { provider ->
+                    listOf("system", "openai").map { it to stringResource(providerLabel(it)) }, draft.provider) { provider ->
                     onCredential("")
                     onAction(NativeVoiceAction.SelectProvider(provider))
                 }
-            if (resource != null && !resource.ready) {
-                val downloading = resource.state in setOf("downloading", "verifying")
-                TextButton(onClick = { onAction(if (downloading) NativeVoiceAction.CancelDownload(draft.provider) else NativeVoiceAction.Download(draft.provider)) },
-                    enabled = enabled, modifier = Modifier.testTag("native-voice-resource")) {
-                    Text(stringResource(if (downloading) R.string.native_voice_cancel_download else R.string.native_voice_download))
-                }
-            }
-            if (resource != null && !resource.ready) Progress(if (state.fresh) resource else null)
+            if (draft.confirmationRequired) Text(stringResource(R.string.native_voice_confirm_provider))
             if (draft.provider == "system" && state.snapshot?.systemReady != true) Text(stringResource(R.string.native_voice_system_not_ready), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         VoiceSection(stringResource(if (draft.provider == "openai") R.string.native_voice_connection else R.string.native_voice_voice)) {
@@ -180,14 +158,14 @@ private fun Readout(state: NativeVoiceState, enabled: Boolean, onAction: (Native
         VoiceSection(stringResource(R.string.native_voice_rate)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.native_voice_rate_value, draft.rate), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = { onAction(NativeVoiceAction.EditTts(draft.copy(rate = 1.0))) }, enabled = enabled && draft.provider != "qwen3") {
+            TextButton(onClick = { onAction(NativeVoiceAction.EditTts(draft.copy(rate = 1.0))) }, enabled = enabled) {
                 Text(stringResource(R.string.native_voice_reset_rate))
             }
         }
         val rateSlider = remember { SliderState(draft.rate.toFloat(), trackRange = 0.5f..2f) }
         rateSlider.value = draft.rate.toFloat()
         Slider(state = rateSlider, onValueChange = { onAction(NativeVoiceAction.EditTts(draft.copy(rate = it.toDouble()))) },
-            enabled = enabled && draft.provider != "qwen3", modifier = Modifier.testTag("native-voice-rate"))
+            enabled = enabled, modifier = Modifier.testTag("native-voice-rate"))
         }
         if (state.credentialRetry) TextButton(onClick = { onAction(NativeVoiceAction.RetryCredential(credential)) }, enabled = enabled,
             modifier = Modifier.testTag("native-voice-retry-key")) { Text(stringResource(R.string.native_voice_retry_key)) }
@@ -307,7 +285,7 @@ private fun VoiceSection(title: String, content: @Composable ColumnScope.() -> U
 }
 @Composable private fun size(bytes: Long) = stringResource(R.string.native_voice_megabytes, bytes / 1048576.0)
 @Composable private fun permissionLabel(known: Boolean, granted: Boolean) = stringResource(if (!known) R.string.native_voice_unknown else if (granted) R.string.native_voice_granted else R.string.native_voice_not_granted)
-@StringRes private fun providerLabel(provider: String) = when (provider) { "melo" -> R.string.native_voice_melo; "qwen3" -> R.string.native_voice_qwen3; "openai" -> R.string.native_voice_custom; else -> R.string.native_voice_system }
+@StringRes private fun providerLabel(provider: String) = when (provider) { "openai" -> R.string.native_voice_custom; else -> R.string.native_voice_system }
 @StringRes private fun progressLabel(progress: NativeVoiceProgress?): Int = when {
     progress?.available != true -> R.string.native_voice_unknown
     progress.failed -> R.string.native_voice_failed

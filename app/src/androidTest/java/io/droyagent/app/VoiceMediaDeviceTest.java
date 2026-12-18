@@ -105,7 +105,7 @@ public final class VoiceMediaDeviceTest {
         }
         assertTrue("The default voice is not in the device catalogue", foundDefault);
         if (!catalogue[0].getBoolean("systemReady")) {
-            for (int i = 0; i < voices.length(); i++) assertTrue(java.util.Set.of("melo", "qwen3").contains(voices.getJSONObject(i).getString("provider")));
+            assertEquals(0, voices.length());
             assertFalse("Unavailable TTS needs a usable explanation", catalogue[0].getString("systemError").isBlank());
         }
         android.os.Bundle result = new android.os.Bundle();

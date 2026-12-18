@@ -29,7 +29,6 @@
     "@deepseek-ai/dsh-web-frontend/dist/index.html": "3ddfb0ce0bc60975c3dba70c8b960768f2f83d7293b562d82cb97e7d365a54c9",
     "@deepseek-ai/dsh-web-frontend/dist/manifest.webmanifest": "39d993c8e94ab4ce3d2c112fd4eec8c1d91ba32a11b974fdf2fd21d5e596a98b",
     "@deepseek-ai/dsh-client-ui-commands/lib/client.js": "8582c8fa0442f88bc6d28287011ef33032e69a59db461f9f00908c1d63b5bf64",
-    "@deepseek-ai/dsh-experimental-client-ui-voice-input/lib/client.js": "00b2b3334e01588489b0183cad54ab07ee716bcaccb2e8cdaf1159e61863f2a1",
     "@deepseek-ai/dsh-client-locale/lib/client.js": "bad8fe9bfb07af2a60c80933be65ceafdaab5386f404fb264401c7e540a36e16",
     "@deepseek-ai/dsh-client-ui-directory-picker-browse/lib/client.js": "55af354b2c4ace0c2e676264cd56c24b7d5b9da005e40269a1c0a1f1bb76fdea",
     "@deepseek-ai/dsh-client-ui-reference/lib/client.js": "3d179111c51381733c7d0ec13c60ee4d9444c1dfb474ef28a0127654b8ba28a3",
@@ -47,6 +46,10 @@
     "@deepseek-ai/dsh-client-ui-entry-customization/lib/client.js": "287f36fe74f6be3eb5ab51ec0c1f09ae8cacea8a01fe56b3966553106c69f7e4",
     "@deepseek-ai/dsh-api-session-controller/lib/index.js": "a9801acb577b03053c5d5a3191ff555c5f1d791d0acddec113bea4511e33b386",
     "@deepseek-ai/dsh-api-gateway/lib/index.js": "4fbe460fec585ebc2cf2887261f6c33f024081a539d9fb5d6557a9002324b23f",
-    "@deepseek-ai/dsh-schedule/lib/index.js": "022b9f191b6ca0f4b0f26625afc49f375933068a42712c0a75e94e439d7e6d0e"
+    "@deepseek-ai/dsh-schedule/lib/index.js": "022b9f191b6ca0f4b0f26625afc49f375933068a42712c0a75e94e439d7e6d0e",
+    "@deepseek-ai/dsh-web-app/cordis.patch.yml": "cdceb423fc34c31ceb9c47ef2117a88eeda6fd9cc21f94d58cfd21e7c3e035de",
+    "@deepseek-ai/dsh-sdk-app/cordis.patch.yml": "f3b82cf41f2184d7099e393ce1d92ce109a1b76e490e57f7499a1803e540d238",
+    "@deepseek-ai/dsh-api-remotes/lib/types/client/index.js": "be7f562712fb56ac5ffaba2565b85ff66423081105d53a00087050f353cbc2c2",
+    "@deepseek-ai/dsh-api-remotes/lib/client.js": "f149235a96b9366b17f29dd466caff6fc5c299c136658b31855ff17c1bf112b6"
   }
 }

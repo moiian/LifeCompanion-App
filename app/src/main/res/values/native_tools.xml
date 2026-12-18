@@ -23,6 +23,7 @@
     <string name="native_tools_load_more">Load more</string>
     <string name="native_tools_change_counts">+%1$d −%2$d</string>
     <string name="native_tools_change_total">%1$d files</string>
+    <string name="native_tools_original_only">To view this Office file, open the original in another app or save a copy.</string>
     <string name="native_tools_unsupported">Preview unavailable</string>
     <string name="native_tools_binary">Binary file</string>
     <string name="native_tools_oversized">File is too large to compare</string>

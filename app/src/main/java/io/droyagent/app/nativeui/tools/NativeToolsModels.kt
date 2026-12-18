@@ -18,13 +18,12 @@ data class NativeToolChanges(val seq: Long, val turn: Long, val files: List<Nati
 data class NativeToolDiff(val kind: String, val path: String, val display: String, val coarse: Boolean, val lines: List<String>)
 data class NativeToolPreview(val path: String, val kind: String, val stat: NativeToolStat?, val text: String = "",
     val data: ByteArray? = null, val offset: Long = 1, val lines: Long = 0, val eof: Boolean = true,
-    val privatePdf: File? = null, val missingFonts: List<String> = emptyList())
+    val privatePdf: File? = null)
 sealed interface NativeToolSource {
     data class Workspace(val sessionId: String, val path: String) : NativeToolSource
     data class Attachment(val sessionId: String, val seq: Long, val attachmentId: String) : NativeToolSource
 }
 data class NativeToolAttachmentInfo(val kind: String, val attachmentId: String, val name: String, val bytes: Long, val mediaType: String)
-data class NativeToolPdf(val data: ByteArray, val missingFonts: List<String>, val sourceStat: NativeToolStat? = null)
 data class NativeToolCopyPlan(val source: NativeToolSource, val name: String, val bytes: Long?, val version: String,
     val canonicalPath: String? = null, val mediaType: String? = null, val sha256: String? = null)
 data class NativeToolFileAction(val id: String, val file: File, val mediaType: String, val saving: Boolean)
@@ -75,7 +74,7 @@ internal object NativeToolsPaths {
         "png", "jpg", "jpeg", "webp", "gif" -> "image"
         "html", "htm" -> "html"
         "pdf" -> "pdf"
-        "doc", "docx", "xls", "xlsx", "ppt", "pptx" -> "office"
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx" -> "original"
         else -> "text"
     }
 }

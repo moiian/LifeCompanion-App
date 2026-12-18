@@ -9,7 +9,7 @@ import tarfile
 import tempfile
 import unittest
 
-SPEC = importlib.util.spec_from_file_location('prepare_qwen_tts', Path(__file__).resolve().parents[1] / 'prepare_qwen_tts.py')
+SPEC = importlib.util.spec_from_file_location('pinned_sources', Path(__file__).resolve().parents[1] / 'pinned_sources.py')
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 

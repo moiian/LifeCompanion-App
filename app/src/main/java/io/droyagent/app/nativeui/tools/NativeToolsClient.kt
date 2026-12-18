@@ -100,16 +100,6 @@ internal class NativeToolsClient : NativeToolsRepository {
         if (value.getString("attachmentId") != source.attachmentId || value.getString("encoding") != "base64") malformed()
         Base64.getDecoder().decode(value.getString("data")).also { if (it.size > 8 * 1024 * 1024 || it.size.toLong() != value.count("bytes")) malformed() }
     }
-    override suspend fun pdf(source: NativeToolSource): NativeToolPdf = decode {
-        val value = when (source) {
-            is NativeToolSource.Workspace -> request("files/pdf", target(source.sessionId, source.path))
-            is NativeToolSource.Attachment -> request("attachments/pdf", proof(source))
-        }
-        if (value.getString("encoding") != "base64") malformed()
-        val data = Base64.getDecoder().decode(value.getString("data"))
-        if (data.size > 8 * 1024 * 1024 || data.size.toLong() != value.count("pdfBytes")) malformed()
-        NativeToolPdf(data, strings(value.getJSONArray("missingFonts")), if (source is NativeToolSource.Workspace) stat(value) else null)
-    }
     override suspend fun describeCopy(source: NativeToolSource): NativeToolCopyPlan = when (source) {
         is NativeToolSource.Workspace -> stat(source.sessionId, source.path).let { stat ->
             NativeToolCopyPlan(source, source.path.substringAfterLast('/'), stat.bytes, stat.version, stat.path)

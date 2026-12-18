@@ -18,10 +18,10 @@ const imports = registerHooks({ resolve(specifier, context, next) {
   if (context.parentURL === attachmentUrl && specifier === './publish.mjs') return { url: new URL('./fixtures/host-publish.mjs', import.meta.url).href, shortCircuit: true };
   return next(specifier, context);
 } });
-const [{ createNativeTools }, { Context }, { Peer }, { TYPERT: FileApi }, { TYPERT: TerminalApi }, { TYPERT: OfficeApi }, { default: MobileAttachments }] = await Promise.all([
+const [{ createNativeTools }, { Context }, { Peer }, { TYPERT: FileApi }, { TYPERT: TerminalApi }, { default: MobileAttachments }] = await Promise.all([
   import('../native-tools.mjs'), import('@deepseek-ai/cordis'), import('@deepseek-ai/dsh-client-connection'),
   import('@deepseek-ai/dsh-api-workspace-files/typert'), import('@deepseek-ai/dsh-api-terminal-controller/typert'),
-  import('@deepseek-ai/dsh-office-to-pdf/typert'), import('../attachments.mjs'),
+  import('../attachments.mjs'),
 ]);
 const [{ default: TypertRegistry }, { default: TypertGateway }, { TypertRemoteService }] = await Promise.all([
   import('@deepseek-ai/dsh-typert-registry'), import('@deepseek-ai/dsh-api-gateway'), import('@deepseek-ai/dsh-typert-protocol'),
@@ -47,7 +47,6 @@ async function fixture(t, options = {}) {
     await ctx.plugin(MobileAttachments, { dshHome: directory });
     t.after(async () => { await rm(directory, { recursive: true, force: true }); });
   } else if (options.attachments) ctx.provide('attachments', options.attachments);
-  if (options.office) ctx.provide('officeToPdf', options.office);
   ctx.provide('settings', { describe: () => [{ ns: 'locale', value: { preference: options.locale ?? 'en' } }] });
   ctx.provide('droyCompanions', { ownsSession: id => id === 'managed' });
   ctx.provide('sessions', { get() {} });
@@ -78,7 +77,7 @@ async function fixture(t, options = {}) {
       ? { kind: 'text', path: 'report.md', display: 'report.md', before: true, after: true, coarse: false,
         hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, lines: ['-old', '+new', '+next'] }] } : undefined; },
   });
-  const descriptors = new Map([...FileApi.invocations, ...TerminalApi.invocations, ...OfficeApi.invocations].map(row => [row.namespace + '/' + row.method, row]));
+  const descriptors = new Map([...FileApi.invocations, ...TerminalApi.invocations].map(row => [row.namespace + '/' + row.method, row]));
   const gatewayStub = {
     async invoke(request) {
       const { namespace, method, args, signal, peer } = request;
@@ -86,8 +85,6 @@ async function fixture(t, options = {}) {
       descriptors.get(namespace + '/' + method).input({ strict: true }).create().parse(args);
       calls.push({ type: 'invoke', namespace, method, args, peer });
       if (options.failure) throw options.failure;
-      if (namespace === 'officeToPdf') return { absolutePath: '/fictional/server-root/report.docx', version: 'office-v1', bytes: 400,
-        offset: 0, eof: true, data: Buffer.from('%PDF-fixture'), missingFonts: ['Fixture Font'], generation: 'fixture-converter-generation' };
       if (namespace === 'workspaceFiles') {
         if (method === 'list') return { path: args.path, entries: [{ name: 'report.md', type: 'file', size: 4 }], truncated: true };
         const stat = { absolutePath: '/fictional/server-root/report.md', version: 'opaque-v1', bytes: 4 };
@@ -128,7 +125,7 @@ async function fixture(t, options = {}) {
   else {
     await ctx.plugin(TypertRegistry);
     ctx.provide('remoteAccess', { decide() { assert.fail('Only the authenticated owner fixture is admitted'); } });
-    ctx.typert.register(FileApi); ctx.typert.register(TerminalApi); ctx.typert.register(OfficeApi);
+    ctx.typert.register(FileApi); ctx.typert.register(TerminalApi);
     ctx.typert.lookups.register('agent', { parameter: 'agent', wire: 'agentId',
       hostTypeSymbol: '@deepseek-ai/dsh-agent#Agent', wireTypeSymbol: '@deepseek-ai/dsh-session/types#SessionId',
       resolve: id => ({ id }) });
@@ -160,14 +157,7 @@ async function fixture(t, options = {}) {
           peer: invocation.peer, uplink, uplinkWindow: invocation.uplinkWindow }); })();
       }
     }
-    class Office extends TypertRemoteService {
-      constructor(scope) { super(scope, 'officeToPdf'); }
-      render(scope, path, priority, signal) {
-        assert.equal(scope.workspaceRoot, '/fictional/session/' + scope.sessionId);
-        return gatewayStub.invoke({ namespace: 'officeToPdf', method: 'render', args: { workspaceFileScopeId: scope.sessionId, path, priority }, signal, peer: this.ctx.invocation.peer });
-      }
-    }
-    new Files(ctx); new Terminal(ctx); new Office(ctx);
+    new Files(ctx); new Terminal(ctx);
     await ctx.plugin(TypertGateway, { websocketHeartbeatIntervalMs: 2000, streamInboxBytes: 262144 });
   }
   const api = createNativeTools(ctx), server = createServer(async (req, res) => {
@@ -385,38 +375,24 @@ test('attachment export remains complete beyond the preview bound and a real sto
   bytes[bytes.length - 1] = 0x72; await writeFile(f.ctx.attachments.fileHostPath(ref), bytes);
   await assert.rejects(async () => { const corrupted = await fetch(f.url + path, { headers: f.headers }); await corrupted.arrayBuffer(); });
 });
-test('Office workspace rendering uses the real Remote scope and keeps source identity separate from complete PDF size', async t => {
-  const f = await fixture(t, { realGateway: true });
-  const result = await f.request('/files/pdf', { sessionId: 'work-a', path: 'report.docx' });
-  assert.equal(result.status, 200); assert.equal(result.value.result.bytes, 400);
-  assert.equal(result.value.result.pdfBytes, Buffer.byteLength('%PDF-fixture')); assert.equal(Buffer.from(result.value.result.data, 'base64').toString(), '%PDF-fixture');
-  assert.deepEqual(result.value.result.missingFonts, ['Fixture Font']);
-  assert.deepEqual(f.calls.find(call => call.namespace === 'officeToPdf').args, { workspaceFileScopeId: 'work-a', path: 'report.docx', priority: 'foreground' });
+test('retired Office routes do not instantiate a converter or read caller-supplied files', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.request('/files/pdf', { sessionId: 'work-a', path: 'report.docx' })).status, 404);
+  assert.equal((await f.request('/attachments/pdf', { sessionId: 'work-a', seq: 3, attachmentId: 'x' })).status, 404);
+  assert.deepEqual(f.calls, []);
 });
-test('attachment Office conversion reads only after public converter admission and rechecks the event proof', async t => {
-  let ref, changed = false, admitted = 0, reads = 0;
-  const f = await fixture(t, { realAttachments: true, readEvent: request => ({ session: header(request.sessionId), target: { seq: request.seq,
-    type: 'user/message', data: { content: [{ type: 'file', attachment: changed ? { ...ref, name: 'changed.docx' } : ref }] } } }),
-    office: { async convert(request, signal) {
-      admitted++; assert.equal(request.extension, 'docx'); assert.equal(request.priority, 'foreground');
-      assert.equal(request.source.version, ref.attachmentId); assert.equal(reads, 0);
-      const source = await request.source.read(signal, 1024); reads++;
-      assert.equal(source.version, ref.attachmentId); assert.equal(source.bytes.toString(), 'Fictional office bytes');
-      return { pdf: Buffer.from('%PDF-converted'), missingFonts: [], generation: 'fixture-generation', cacheKey: 'fixture-cache' };
-    } } });
-  ref = await f.ctx.attachments.saveFile({ name: 'fictional.docx', data: Buffer.from('Fictional office bytes') });
-  const proof = { sessionId: 'work-a', seq: 3, attachmentId: ref.attachmentId };
-  const result = await f.request('/attachments/pdf', proof); assert.equal(result.status, 200); assert.equal(result.value.result.pdfBytes, 14); assert.equal(admitted, 1); assert.equal(reads, 1);
-  reads = 0; changed = false;
-  f.ctx.officeToPdf.convert = async (request, signal) => { changed = true; return request.source.read(signal, 1024); };
-  const invalid = await f.request('/attachments/pdf', proof); assert.equal(invalid.status, 403); assert.equal(invalid.value.error.code, 'NATIVE_TOOLS_ATTACHMENT_SCOPE');
+test('an Office attachment exports as the original without invoking a converter', async t => {
+  let ref;
+  const f = await fixture(t, { realAttachments: true, readEvent: request => ({ session: header(request.sessionId),
+    target: { seq: request.seq, type: 'user/message', data: { content: [{ type: 'file', attachment: ref }] } } }) });
+  const original = Buffer.from('Fictional original Word document');
+  ref = await f.ctx.attachments.saveFile({ name: 'fictional.docx', data: original });
+  const query = new URLSearchParams({ sessionId: 'work-a', seq: '3', attachmentId: ref.attachmentId });
+  const r = await fetch(f.url + '/attachments/export?' + query, { headers: f.headers });
+  assert.equal(r.status, 200);
+  assert.deepEqual(Buffer.from(await r.arrayBuffer()), original);
 });
-test('converter failures expose paired safe preview errors and pre-cancelled attachment requests read nothing', async t => {
-  for (const locale of ['zh', 'en']) {
-    const f = await fixture(t, { locale, failure: Object.assign(Error(secret), { code: 'document-render/failed', details: { reason: 'unavailable', diagnostic: secret } }) });
-    const result = await f.request('/files/pdf', { sessionId: 'work-a', path: 'report.docx' });
-    assert.equal(result.status, 422); assert.match(result.value.error.message, locale === 'zh' ? /预览/ : /preview/);
-  }
+test('pre-cancelled attachment requests read nothing', async t => {
   const abort = new AbortController(); abort.abort();
   const f = await fixture(t, { requestAbort: abort });
   assert.equal((await f.request('/attachments/stat', { sessionId: 'work-a', seq: 1, attachmentId: 'x' })).status, 409); assert.equal(f.calls.length, 0);

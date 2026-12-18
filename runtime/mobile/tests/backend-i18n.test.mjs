@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { backendMessages, translateBackendText, localizePetResponse, localizeSetupResponse } from '../backend-i18n.mjs';
 import { createPetPersona, createDshPetPersonaGenerator } from '../pet-persona.mjs';
 import { createBridge } from '../bridge.mjs';
-import { createAudioService, speechPreparation } from '../audio.mjs';
+import { createAudioService } from '../audio.mjs';
 import { requireMobileSession } from '../auth.mjs';
 
 test('backend-owned text has both languages and preserves placeholders and unknown content', () => {
@@ -97,18 +97,13 @@ test('bridge-owned errors follow the live language and native error text remains
   await assert.rejects(bridge.call('observe', {}, { ...exec, agent: undefined }), /missing an engine identity/);
 });
 
-test('audio-owned errors and provider label read the current language without translating transcripts', async () => {
+test('recording-tool errors read the current language', async () => {
   let locale = 'en';
   const audio = createAudioService({ bridge: {}, attachments: {}, getLocale: () => locale });
-  assert.equal(audio.provider.info.name, 'SenseVoice local recognition (Android)');
   const exec = { agent: { id: 'fixture' }, callId: 'test', signal: new AbortController().signal };
   await assert.rejects(audio.execute('unknown', {}, exec), /Unknown audio tool/);
   locale = 'zh';
-  assert.equal(audio.provider.info.name, 'SenseVoice 本地识别（Android）');
   await assert.rejects(audio.execute('unknown', {}, exec), /未知音频工具/);
-  const nativeMessage = '来自原生识别器的具体错误';
-  assert.ok(speechPreparation({ state: 'failed', error: nativeMessage }, 'en').message.includes(nativeMessage));
-  await audio.dispose();
 });
 
 test('unauthenticated pages use only the installation locale while preserving rejection', () => {

@@ -49,7 +49,6 @@ import io.droyagent.app.nativeui.memory.*
 import io.droyagent.app.nativeui.voice.*
 import io.droyagent.app.nativeui.advanced.*
 import io.droyagent.app.nativeui.productsettings.*
-import io.droyagent.app.nativeui.petstudio.NativePetStudioScreen
 import io.droyagent.app.nativeui.companion.creation.*
 import io.droyagent.app.nativeui.engine.*
 import io.droyagent.app.nativeui.tools.*
@@ -159,7 +158,6 @@ fun NativeAppShell(
     val context = LocalContext.current
     val productHost = remember(context.applicationContext) { NativeProductSettingsHost(context.applicationContext) }
     val productPresentation = remember(productHost) { io.droyagent.app.nativeui.productsettings.ProductSettingsPresentationState() }
-    val petStudioHost = remember(context.applicationContext) { NativePetStudioHost(context.applicationContext) }
     val resetter = remember(context.applicationContext, settingsModel) { NativePersonalizationReset(context.applicationContext) {
         settingsModel.refresh(); companionModel.refresh()
     } }
@@ -199,11 +197,7 @@ fun NativeAppShell(
     fun back() { keyboard?.hide(); navigation.popBackStack() }
     fun open(page: String) {
         keyboard?.hide()
-        if (page == "standard-voice") {
-            standardVoiceExpanded = true
-            if (route !in setOf("workbench", "work-session/{id}")) navigation.navigate("workbench") { launchSingleTop = true }
-            return
-        }
+        if (page in setOf("standard-voice", "pet-studio", "product/pet", "voice-recovery")) return
         if (route == "permissions" && page != "permissions") permissionAction(NativePermissionAction.CancelQueue)
         navigation.navigate(page) { launchSingleTop = true }
     }
@@ -563,20 +557,12 @@ fun NativeAppShell(
                 }, onDismiss = externalNavigation::dismiss,
                     onStartRuntime = workModel::startRuntime, canStartRuntime = work.runtime.canStart)
             val sharePending = shared.importId != null && route != "share" || shared.pendingImportIds.isNotEmpty() && shared.importId == null
-            val voicePending = voiceInput.operationId != null && !voiceInput.visible
-            val standardPending = !standardVoiceVisible && standardVoice.journal != null
-                && (standardVoice.phase !in setOf(NativeStandardVoicePhase.IDLE, NativeStandardVoicePhase.ENDED) || standardVoice.pending.isNotEmpty())
-            if (sharePending || voicePending || standardPending) Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+            if (sharePending) Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
                 Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (sharePending) TextButton(onClick = {
                         if (shared.importId != null) shareModel.showPending() else if (work.workspaceResolved) shareModel.advanceInbox(workModel::mediaTarget)
                         open("share")
                     }, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("native-pending-share")) { Text(stringResource(R.string.native_shell_pending_share)) }
-                    if (voicePending) TextButton(onClick = {
-                        voiceInput.target?.let(voiceInputModel::open); open("voice-recovery")
-                    }, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("native-pending-voice")) { Text(stringResource(R.string.native_shell_pending_voice)) }
-                    if (standardPending) TextButton(onClick = { open("standard-voice") },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("native-pending-standard-voice")) { Text(stringResource(R.string.nsv_title)) }
                 }
             }
             }
@@ -642,10 +628,6 @@ fun NativeAppShell(
                     WorkbenchScreen(work, workModel, onConfigureModels = { open("settings-models") }, onSchedules = { open("schedules") },
                         onBack = ::back, showSessionTitle = false,
                         onChooseAttachments = onChooseWorkbenchAttachments,
-                        onVoice = { workModel.mediaTargetOrNull()?.let { openVoice(NativeVoiceInputTarget(workbench = it)) } },
-                        onStandardVoice = { open("standard-voice") },
-                        voiceVisible = workVoiceVisible, voicePanel = voicePanel,
-                        voiceButton = workMic, voiceStatus = { if (workVoiceVisible) inlineVoice() },
                         pendingVoiceId = workPendingVoiceId, pendingVoiceBubble = pendingVoiceBubble,
                         onLoadAttachment = { message, attachment ->
                             val session = work.selectedSessionId
@@ -703,16 +685,12 @@ fun NativeAppShell(
                         NativeSettingsFeature.TOOLS -> "tools"
                         NativeSettingsFeature.NOTIFICATIONS -> "product/notifications"
                         NativeSettingsFeature.NOTIFICATION_SORTING -> "product/notifications"
-                        NativeSettingsFeature.PET -> "product/pet"
+                        NativeSettingsFeature.PET -> "settings"
                         NativeSettingsFeature.WEB_SEARCH -> "web-search"
                         NativeSettingsFeature.PLUGINS -> "plugins"
                         NativeSettingsFeature.ADVANCED -> "advanced"
                         NativeSettingsFeature.ABOUT -> "product/diagnostics"
                     }) })
-            }
-            composable("standard-voice") {
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
-                LaunchedEffect(Unit) { standardVoiceExpanded = true; root("workbench") }
             }
             composable("memory") {
                 ObserveNativePage(memoryModel::startObserving, memoryModel::stopObserving)
@@ -822,11 +800,11 @@ fun NativeAppShell(
                     listOf(
                         Triple("notifications", stringResource(R.string.nps_notifications), R.drawable.native_settings_notifications),
                         Triple("proactive", stringResource(R.string.nps_proactive), R.drawable.native_settings_notifications),
-                        Triple("pet", stringResource(R.string.nps_pet), R.drawable.native_settings_pets),
                     )) { section -> open("product/$section") }
             }
             composable("product/{section}", arguments = listOf(navArgument("section") { type = NavType.StringType })) { current ->
                 val section = ProductSettingsSection.entries.first { it.wire == current.arguments!!.getString("section") }
+                if (section.wire == "pet") { LaunchedEffect(Unit) { back() }; return@composable }
                 NativeProductSettingsScreen(productHost, ProductSettingsActions(onBack = ::back,
                     onPermissions = { open("permissions") },
                     onOverlayPermission = { open("permissions"); permissionAction(NativePermissionAction.RequestSystem("petOverlay")) },
@@ -835,12 +813,11 @@ fun NativeAppShell(
                         else NativeRuntimeHost.start(context)
                     }, onStopRuntime = { NativeRuntimeHost.stop(context) },
                     onModels = { open("settings-models") },
-                    onOpenPetStudio = { open("pet-studio") }, onResetPersonalization = { resetter.reset() },
+                    onOpenPetStudio = {}, onResetPersonalization = { resetter.reset() },
                     resetPersonalizationReady = work.runtime.ready), initialSection = section, presentation = productPresentation,
                     generalPreferences = { NativeGeneralPreferences(settings, settingsModel) },
                     onReady = { ready -> productReady = section.takeIf { ready } })
             }
-            composable("pet-studio") { NativePetStudioScreen(petStudioHost, onBack = ::back) }
             composable("permissions") {
                 NativePermissionsScreen(permissions, permissionAction, onBack = ::back,
                     onMemoryAccess = { memoryModel.page(NativeMemoryPage.ENDPOINTS); open("memory") })
@@ -881,16 +858,6 @@ fun NativeAppShell(
                         onPlayVoice = media.playVoice?.let { play -> { play(id, it) } },
                         onChooseImages = media.chooseImages?.let { choose -> { choose(id) } },
                         onCamera = media.chooseCamera?.let { capture -> { chooseCamera { capture(id) } } },
-                        voiceButton = {
-                            NativeHoldToRecordButton(voiceInput, onBegin = {
-                                voiceInputModel.open(NativeVoiceInputTarget(companionId = id)); voiceInputModel.beginHold()
-                            }, onAction = ::voiceAction, onRequestPermissions = { authorizeVoice = true })
-                        },
-                        voiceStatus = { if (voiceInput.target?.companionId == id) inlineVoice() },
-                        pendingVoiceKey = voiceInput.operationId?.takeIf { operation ->
-                            voiceInput.target?.companionId == id && voiceInput.showPendingBubble && companions.messages.none { it.clientId == operation }
-                        }, pendingVoiceBubble = pendingVoiceBubble,
-                        onRetryVoiceTranscript = companionModel::retryVoiceTranscript,
                         onOpenPersonaStage = { open("persona-stage/${Uri.encode(it)}") })
                 }
             }
@@ -919,10 +886,6 @@ fun NativeAppShell(
                     }
                     if (work.selectedSessionId == id) WorkbenchScreen(work, workModel, onConfigureModels = { open("settings-models") }, onSchedules = { open("schedules") }, onBack = ::back,
                         onChooseAttachments = onChooseWorkbenchAttachments,
-                        onStandardVoice = { open("standard-voice") },
-                        onVoice = { workModel.mediaTargetOrNull()?.let { openVoice(NativeVoiceInputTarget(workbench = it)) } },
-                        voiceVisible = workVoiceVisible, voicePanel = voicePanel,
-                        voiceButton = workMic, voiceStatus = { if (workVoiceVisible) inlineVoice() },
                         pendingVoiceId = workPendingVoiceId, pendingVoiceBubble = pendingVoiceBubble,
                         onLoadAttachment = { message, attachment ->
                             if (message.canOpenAttachment(attachment)) toolsModel.loadMessageAttachment(id, message.seq!!, attachment.attachmentId!!)

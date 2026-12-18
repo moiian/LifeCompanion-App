@@ -11,7 +11,8 @@ import subprocess
 import urllib.request
 import zipfile
 
-from prepare_qwen_tts import digest, source, source_path_flags
+from prepare_audio import verified as verified_ort_carrier
+from pinned_sources import digest, source, source_path_flags
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,7 +68,10 @@ def main():
     for header in ort.get('supportHeaders', []):
         fetch(header['url'], cache / header['name'], header['bytes'], header['sha256'])
     # Link the same library already packaged by sherpa, never bundle a second ORT.
-    with zipfile.ZipFile(ROOT / 'runtime/generated/audio/sherpa-onnx-1.13.8.aar') as archive:
+    aar = ROOT / 'runtime/generated/audio/sherpa-onnx-1.13.8.aar'
+    if not verified_ort_carrier(aar):
+        raise RuntimeError('Invalid pinned ONNX Runtime carrier; run tools/prepare_audio.py first')
+    with zipfile.ZipFile(aar) as archive:
         library = archive.read('jni/arm64-v8a/libonnxruntime.so')
     if ('VERS_' + ort['version']).encode() not in library:
         raise RuntimeError('Bundled speech ONNX Runtime version does not match the embedding API')

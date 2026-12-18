@@ -24,6 +24,16 @@ class AudioAssetsTests(unittest.TestCase):
     def prepare(self, source=None):
         audio.prepare(self.output, 'https://example.invalid/model', len(self.content), self.digest, source)
 
+    def test_build_prepares_only_the_pinned_ort_carrier(self):
+        with mock.patch.object(audio, 'prepare') as prepare:
+            audio.main()
+        output, url, size, digest = prepare.call_args.args
+        prepare.assert_called_once()
+        self.assertEqual(output.name, 'sherpa-onnx-1.13.8.aar')
+        self.assertTrue(url.endswith('/sherpa-onnx-1.13.8.aar'))
+        self.assertEqual(size, 50129134)
+        self.assertEqual(digest, '633c24321e06b1fe79feafa03ea16cbc0f8a286641e2da3559bac91bdb13bd96')
+
     def test_verified_generated_resource_needs_no_network(self):
         self.output.parent.mkdir()
         self.output.write_bytes(self.content)

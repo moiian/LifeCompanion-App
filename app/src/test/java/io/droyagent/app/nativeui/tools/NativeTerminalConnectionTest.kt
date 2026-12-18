@@ -41,7 +41,6 @@ class NativeTerminalConnectionTest {
         override suspend fun bytes(sessionId: String, path: String): NativeToolBytes = error("Unexpected")
         override suspend fun attachment(source: NativeToolSource.Attachment): NativeToolAttachmentInfo = error("Unexpected")
         override suspend fun attachmentBytes(source: NativeToolSource.Attachment): ByteArray = error("Unexpected")
-        override suspend fun pdf(source: NativeToolSource): NativeToolPdf = error("Unexpected")
         override suspend fun describeCopy(source: NativeToolSource): NativeToolCopyPlan = error("Unexpected")
         override suspend fun copy(plan: NativeToolCopyPlan, append: suspend (ByteArray) -> Unit) = error("Unexpected")
         override fun watch(sessionId: String, path: String): Flow<JSONObject> = error("Unexpected")

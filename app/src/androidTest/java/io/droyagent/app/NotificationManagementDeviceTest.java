@@ -289,52 +289,19 @@ public final class NotificationManagementDeviceTest {
             }
     }
 
-    /** Uses the real companion window and saves a screenshot for visual review. */
-    @Test public void foregroundAdaptiveCompanionShowsTheDueImportantReminder() throws Exception {
+    @Test public void previouslyEnabledPetFallsBackToSystemReminder() throws Exception {
         assertTrue(context.getSharedPreferences("product", Context.MODE_PRIVATE).edit()
-                .putBoolean("petEnabled", true).putString("petInternalDisplay", "adaptive")
-                .putString("petExternalDisplay", "off").commit());
-        shell("input keyevent KEYCODE_WAKEUP");
-        shell("wm dismiss-keyguard");
-        PetOverlay.foreground(activity, true);
-        PetOverlay.conversation(context, "", false);
-        PetOverlay.refresh(context);
-        DeviceUi.await("Foreground companion is unavailable", 5000,
-                () -> PetOverlay.notificationState(context, "").optBoolean("petAvailable"));
+                .putBoolean("petEnabled", true).putString("petInternalDisplay", "adaptive").commit());
+        assertFalse(PetOverlay.notificationState(context, "").getBoolean("petAvailable"));
         post(222, "companion", false);
-        DeviceUi.await("Companion reminder source did not arrive", 15000,
-                () -> sourcePresent(222) && recordsContain("DroyFixture companion"));
+        DeviceUi.await("Reminder source did not arrive", 15000, () -> sourcePresent(222) && recordsContain("DroyFixture companion"));
         StatusBarNotification original = source(222);
         injectClassification(222, new JSONObject().put("action", "retain").put("important", true));
         maintain(true, original.getKey());
-        DeviceUi.await("Due reminder did not render through the companion", 5000,
-                () -> "companion".equals(record(original.getKey()).optString("reminderDelivery")));
-        assertTrue("Companion reminder removed the original notification", sourcePresent(222));
-        assertEquals("Companion delivery also published a system reminder", 0, alertCount());
-        instrumentation.runOnMainSync(() -> {
-            try {
-                PetOverlay overlay = PetOverlay.get(context);
-                for (String name : new String[]{"pet", "bubbleWindow"}) {
-                    Field field = PetOverlay.class.getDeclaredField(name); field.setAccessible(true);
-                    android.view.View view = (android.view.View) field.get(overlay);
-                    assertNotNull("Companion window missing: " + name, view);
-                    assertTrue("Companion window is not attached: " + name, view.isAttachedToWindow());
-                    assertEquals("Companion window is hidden: " + name, android.view.View.VISIBLE, view.getVisibility());
-                }
-            } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
-        });
-        awaitCompanionFrame();
-        android.graphics.Bitmap screenshot = instrumentation.getUiAutomation().takeScreenshot();
-        assertNotNull("Unable to capture companion reminder", screenshot);
-        File directory = context.getExternalFilesDir("notification-tests");
-        assertNotNull(directory);
-        File output = new File(directory, "important-companion-" + fixtureSuffix + ".png");
-        try (FileOutputStream stream = new FileOutputStream(output)) {
-            assertTrue("Unable to save companion screenshot", screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, stream));
-        } finally { screenshot.recycle(); }
-        android.os.Bundle report = new android.os.Bundle();
-        report.putString("stream", "\nDROY_NOTIFICATION_COMPANION_SCREENSHOT " + output.getAbsolutePath() + "\n");
-        instrumentation.sendStatus(2, report);
+        DeviceUi.await("System reminder receipt did not arrive", 5000,
+                () -> "notification".equals(record(original.getKey()).optString("reminderDelivery")));
+        assertTrue(sourcePresent(222));
+        assertEquals(1, alertCount());
     }
 
     private void awaitCompanionFrame() throws Exception {

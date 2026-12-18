@@ -76,8 +76,6 @@ fun NativeProductSettingsScreen(
     val appsScroll = rememberLazyListState()
     val historyScroll = rememberLazyListState()
     val navigationMotion = droyNavigationMotion()
-    var pets by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
-    var catalogError by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var refreshJob by remember { mutableStateOf<Job?>(null) }
     var refreshPending by remember { mutableStateOf(false) }
@@ -86,7 +84,6 @@ fun NativeProductSettingsScreen(
     var editor by remember { mutableStateOf<FieldEditor?>(null) }
     var confirmation by remember { mutableStateOf<Confirmation?>(null) }
     var diagnosticTaps by rememberSaveable { mutableIntStateOf(0) }
-    var selectedMode by remember { mutableStateOf<String?>(null) }
     var notificationPage by rememberSaveable { mutableStateOf<String?>(null) }
     var textRuleEditor by remember { mutableStateOf(false) }
     var search by rememberSaveable(section) { mutableStateOf("") }
@@ -105,11 +102,6 @@ fun NativeProductSettingsScreen(
             catch (_: Exception) { deliveryFailed = true }
         }
         snapshot = controller.snapshot(section).also { presentation.remember(section, it) }
-        if (section == ProductSettingsSection.Pet) {
-            try { pets = controller.pets(); catalogError = false }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { pets = controller.builtInPets(); catalogError = true }
-        }
     }
     fun refreshPage() {
         refreshPending = true
@@ -441,77 +433,7 @@ fun NativeProductSettingsScreen(
                     }
                 }
             }
-            ProductSettingsSection.Pet -> {
-                item {
-                    DroySettingsToggle(stringResource(R.string.nps_pet_enabled), R.drawable.native_settings_pets,
-                        state.optBoolean("petEnabled"), !busy, 0, 1, Modifier.testTag("native-product-switch:nps_pet_enabled")) {
-                        run { controller.display("petEnabled", it) }
-                    }
-                }
-                item {
-                    Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.tertiaryContainer,
-                        modifier = Modifier.fillMaxWidth()) {
-                        key(state.optString("petId")) {
-                            AndroidView(factory = { host.createPetPreview() }, modifier = Modifier.fillMaxWidth().height(176.dp)
-                                .padding(horizontal = 16.dp, vertical = 8.dp).testTag("native-product-pet-preview"))
-                        }
-                    }
-                }
-                item { DroySettingsSectionTitle(stringResource(R.string.nps_pet_display)) }
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        listOf("petExternalDisplay" to R.string.nps_external, "petInternalDisplay" to R.string.nps_internal).forEachIndexed { index, (key, label) ->
-                            val mode = state.optString(key)
-                            val text = stringResource(when (mode) { "always" -> R.string.nps_always; "adaptive" -> R.string.nps_adaptive; else -> R.string.nps_off })
-                            SegmentedListItem(onClick = { selectedMode = key }, enabled = !busy && state.optBoolean("petEnabled"),
-                                shapes = ListItemDefaults.segmentedShapes(index, 2),
-                                colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                                supportingContent = { Text(text) }, trailingContent = { DroyIcon(R.drawable.native_settings_chevron_right, null) },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).testTag("native-product-field:${LocalContext.current.resources.getResourceEntryName(label)}")) {
-                                Text(stringResource(label))
-                            }
-                        }
-                    }
-                }
-                if (state.optBoolean("petEnabled") && state.optString("petExternalDisplay") != "off" && !state.optBoolean("petPermissionGranted")) item {
-                    TextButton(onClick = actions.onOverlayPermission) { Text(stringResource(R.string.nps_overlay)) }
-                }
-                item {
-                    DroySettingsSectionTitle(stringResource(R.string.nps_artwork))
-                    actions.onOpenPetStudio?.let { open ->
-                        OutlinedButton(onClick = open, enabled = !busy,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("native-product-pet-studio-open")) {
-                            Text(stringResource(R.string.nps_studio))
-                        }
-                    }
-                    if (catalogError) {
-                        Text(stringResource(R.string.nps_catalog_error))
-                        TextButton(onClick = { run() }, enabled = !busy) { Text(stringResource(R.string.nps_retry)) }
-                    }
-                }
-                items(pets, key = { it.getString("id") }) { pet ->
-                    val selected = state.optString("petId") == pet.optString("id")
-                    val enabled = !busy && pet.optString("status") == "ready"
-                    Surface(shape = MaterialTheme.shapes.large,
-                        border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                        contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface) {
-                        Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).selectable(selected, enabled, Role.RadioButton) {
-                            run { controller.selectPet(pet.getString("id")) }
-                        }.testTag("native-product-artwork:${pet.getString("id")}").padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            // The host exposes artwork only for the selected pet; never substitute another pet's thumbnail.
-                            if (selected) key(pet.getString("id")) {
-                                AndroidView(factory = { host.createPetPreview() }, modifier = Modifier.size(56.dp))
-                            } else DroyIcon(R.drawable.native_settings_pets, null)
-                            val names = pet.optJSONObject("nameLocales")
-                            val artworkName = if (names != null) NativeLocale.text(names.getString("zh"), names.getString("en")) else pet.optString("name")
-                            Text(artworkName, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                            RadioButton(selected, onClick = null, enabled = enabled)
-                        }
-                    }
-                }
-            }
+            ProductSettingsSection.Pet -> Unit // Legacy routes are dismissed by the shell.
             ProductSettingsSection.Diagnostics -> {
                 item {
                     Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -564,11 +486,6 @@ fun NativeProductSettingsScreen(
     }
     }
     }
-    }
-    selectedMode?.let { key ->
-        PetModeSheet(state?.optString(key).orEmpty(), busy, { selectedMode = null }) { value ->
-            run { controller.display(key, value) }; selectedMode = null
-        }
     }
     if (textRuleEditor && state != null) NotificationTextRuleEditor(state.optString("ruleText"),
         save = { value -> controller.notifications(JSONObject().put("operation", "configure").put("ruleText", value)) },

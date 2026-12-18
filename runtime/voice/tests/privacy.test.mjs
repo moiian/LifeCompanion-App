@@ -63,15 +63,11 @@ test('before activation and known-clean speech keep their ordinary HTTP and syst
   assert.equal(f.nativeCalls.filter(call => call.operation === 'speak').length, 2);
 });
 
-test('explicit native Melo and Qwen remain usable without disclosing protected or unidentified text', async t => {
+test('retired providers cannot bypass privacy or dispatch to native or HTTP', async t => {
   const f = await fixture(t);
   for (const provider of ['melo', 'qwen3']) for (const sessionId of ['protected', undefined])
-    await f.speech.speak({ text: 'SYNTHETIC_LOCAL_ONLY', sessionId, provider });
-  assert.equal(f.requests.length, 0);
-  assert.deepEqual(f.nativeCalls.filter(call => call.operation === 'speak').map(call => call.provider), ['melo', 'melo', 'qwen3', 'qwen3']);
-  await assert.rejects(f.speech.speak({ text: 'SYNTHETIC_PRIVATE', sessionId: 'protected' }), error => denied(error) && /本地 Melo/.test(error.message));
-  f.setLocale('en');
-  await assert.rejects(f.speech.speak({ text: 'SYNTHETIC_PRIVATE', sessionId: 'protected' }), error => denied(error) && /local Melo/.test(error.message));
+    await assert.rejects(f.speech.speak({ text: 'SYNTHETIC_PRIVATE', sessionId, provider }), {code:'INVALID_SPEECH'});
+  assert.equal(f.requests.length,0); assert.equal(f.nativeCalls.length,0);
 });
 
 test('only a server-created fixed preview bypasses session policy, ignoring caller preview text', async t => {

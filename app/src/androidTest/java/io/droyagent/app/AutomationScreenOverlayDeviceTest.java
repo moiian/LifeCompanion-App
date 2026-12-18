@@ -296,42 +296,15 @@ public final class AutomationScreenOverlayDeviceTest {
         assertFalse("An ordinary thinking task revived the completed device action", ToolProgress.screenOperationActive());
     }
 
-    @Test public void screenshotClearsBothLivePetAndPerimeterThenRestoresBothListeners() throws Exception {
+    @Test public void retiredPetPreferencesDoNotSuppressTheSeparateAutomationOverlay() throws Exception {
         beginPhoneOperation();
-        assertTrue(preferences.edit().putBoolean("petEnabled", true).putString("petExternalDisplay", "always")
-            .putString("petInternalDisplay", "always").putString("petId", "default").putString("petName", "Droy")
-            .putBoolean("petLeft", false).putFloat("petX", .85f).putFloat("petY", .78f).commit());
+        assertTrue(preferences.edit().putBoolean("petEnabled", true).putString("petExternalDisplay", "always").commit());
         PetOverlay.refresh(context);
-        DeviceUi.await("The real pet and perimeter did not appear together", 5000,
-            () -> glowVisible() && petVisibleAndSettled());
-        awaitFrames();
-        Rect beforePet = petBounds();
-        Bitmap before = automation.takeScreenshot(); assertNotNull(before);
-        try {
-            assertTrue("The coexistence setup has no actual black cat pixels", darkPixels(before, beforePet) > 20);
-            assertTrue("The coexistence setup has no actual luminous perimeter", coloredEdgePixels(before) > 25);
-            save(before, "06-pet-and-perimeter-before-screenshot");
-        } finally { before.recycle(); }
-
+        DeviceUi.await("Automation overlay did not appear", 5000, this::glowVisible);
+        assertTrue(PetOverlay.get(context).petBounds().isEmpty());
         JSONObject result = executor.execute("screenshot", new JSONObject(), false, () -> {});
         assertEquals("captured", result.getString("status"));
-        byte[] png = Base64.decode(result.getString("base64"), Base64.DEFAULT);
-        Bitmap captured = BitmapFactory.decodeByteArray(png, 0, png.length); assertNotNull(captured);
-        try {
-            assertTrue("The model screenshot still contains the luminous perimeter", coloredEdgePixels(captured) <= 4);
-            assertTrue("The model screenshot still contains the pet's black pixels", darkPixels(captured, beforePet) <= 3);
-            save(captured, "07-executor-screenshot-without-pet-or-perimeter");
-        } finally { captured.recycle(); }
-
-        DeviceUi.await("The shared screenshot cleanup failed to restore both live listeners", 5000,
-            () -> glowVisible() && !captureSuppressed() && petVisibleAndSettled());
-        awaitFrames();
-        Bitmap restored = automation.takeScreenshot(); assertNotNull(restored);
-        try {
-            assertTrue("The restored perimeter has no visible edge light", coloredEdgePixels(restored) > 25);
-            assertTrue("The pet window returned without its actual cat pixels", darkPixels(restored, petBounds()) > 20);
-            save(restored, "08-pet-and-perimeter-restored");
-        } finally { restored.recycle(); }
+        DeviceUi.await("Automation overlay did not restore", 5000, () -> glowVisible() && !captureSuppressed());
     }
 
     @Test public void waitingPreferenceAndTaskEndRemoveThePerimeterWithoutRevivingOldWork() throws Exception {
