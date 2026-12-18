@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import {
   AFFECT_ALGORITHM_VERSION,
   AFFECT_SCHEMA_VERSION,
+  EMOTION_AXES,
+  RELATION_AXES,
   createBaselineState,
   decayState,
   foldAffectEvent,
@@ -929,7 +931,7 @@ export class CompanionAffectStore {
     const max = Math.max(1, Math.min(20, Number.isSafeInteger(limit) ? limit : 10));
     if (kind === 'growth') {
       const rows = this.#db.prepare(`
-        SELECT rowid AS seq, change_id, trait_key, created_at, short_label
+        SELECT rowid AS seq, change_id, created_at
         FROM affect_growth_changes
         WHERE companion_id=? AND status='active' ${Number.isSafeInteger(beforeSeq) ? 'AND rowid < ?' : ''}
         ORDER BY rowid DESC
@@ -942,7 +944,6 @@ export class CompanionAffectStore {
           id: r.change_id,
           kind: 'growth_review',
           at: r.created_at,
-          publicLabel: r.short_label || `growth:${r.trait_key}`,
         })),
         nextBeforeSeq: slice.length ? Number(slice.at(-1).seq) : null,
         hasMore,
@@ -958,19 +959,25 @@ export class CompanionAffectStore {
     const mapped = [];
     for (const r of rows) {
       let audit = {};
-      try { audit = JSON.parse(r.audit || '{}'); } catch { audit = {}; }
+      try { audit = JSON.parse(r.audit || '{}') ?? {}; } catch { audit = {}; }
       const itemKind = kind === 'relation'
         ? (Object.values(audit.appliedRelationDelta??{}).some(Boolean) ? 'relation' : null)
         : kind === 'mood'
           ? (significantMood(audit) ? 'mood' : null)
           : r.kind;
       if (!itemKind) continue;
+      // Project only approved numeric axes; never expose proposal, sources or freeform audit text.
+      const numericAxes = (axes, values) => Object.fromEntries(axes
+        .filter(axis => Number.isFinite(values?.[axis]))
+        .map(axis => [axis, values[axis]]));
       mapped.push({
         seq: Number(r.seq),
         id: `ev:${r.seq}`,
         kind: itemKind,
         at: r.observed_at,
-        publicLabel: typeof audit.publicLabel === 'string' ? audit.publicLabel : `${r.kind}`,
+        eventKind: r.kind,
+        pulses: numericAxes(EMOTION_AXES, audit.pulses),
+        relationDelta: numericAxes(RELATION_AXES, audit.appliedRelationDelta),
       });
     }
     const hasMore = mapped.length > max || (rows.length > max && mapped.length === max);

@@ -34,7 +34,7 @@ internal fun toTimelineResult(view:StageView,p:NativePersonaTimelinePage):StageC
 }
 internal data class StageChangeResult(val revision:Int,val reset:Boolean,val history:StageHistory)
 internal fun change(x:NativePersonaChangeItem):StageEvent? =
-    x.at?.let{StageEvent(x.id,x.kind,"affect",x.publicLabel,it,detail=x.reasonCode)}
+    x.at?.let{StageEvent(x.id,x.kind,"affect",x.publicLabel,it)}
 internal fun timelineEvent(x:NativePersonaTimelineItem):StageEvent? {
     val at=x.at?:return null
     val title=if(!x.body.isNullOrBlank())x.body else x.label

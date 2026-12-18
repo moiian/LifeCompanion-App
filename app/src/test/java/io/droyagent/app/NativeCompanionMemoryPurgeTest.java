@@ -37,6 +37,16 @@ public final class NativeCompanionMemoryPurgeTest {
         try { NativeCompanionMemoryPurge.validateReceipt(journal, receipt, false); fail("Expected failed preparation"); }
         catch (java.io.IOException expected) { assertEquals("COMPANION_MEMORY_PREPARATION_FAILED", expected.getMessage()); }
     }
+    @Test public void retainedArchiveReceiptMustBelongToThisExactConfirmation() throws Exception {
+        JSONObject ack = journal().put("pending", true);
+        assertTrue(NativeCompanionMemoryPurge.matchesReceipt(ack, "memory-management-test", "partner-one"));
+        assertFalse(NativeCompanionMemoryPurge.matchesReceipt(ack, "different-request", "partner-one"));
+        assertFalse(NativeCompanionMemoryPurge.matchesReceipt(ack, "memory-management-test", "different-partner"));
+        ack.put("pending", false);
+        assertFalse(NativeCompanionMemoryPurge.matchesReceipt(ack, "memory-management-test", "partner-one"));
+        ack.put("completed", true);
+        assertTrue(NativeCompanionMemoryPurge.matchesReceipt(ack, "memory-management-test", "partner-one"));
+    }
     @Test public void deleteAndMemoryPurgeCannotClaimNativeMaintenanceTogether() {
         NativeRuntimeHost.companionMaintenance(false);
         try {

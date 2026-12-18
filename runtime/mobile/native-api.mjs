@@ -1,3 +1,4 @@
+import { trackRetainedPurgeResponse } from './memory-sync/retained-purge-response.mjs';
 import { nativeTurnBoundaryProjection } from './native-turn-boundary.mjs';
 import { once } from 'node:events';
 import { TextDecoder } from 'node:util';
@@ -265,7 +266,9 @@ export function createNativeApi(ctx, { decisions } = {}) {
           if (req.method !== 'POST') throw new NativeApiError('NATIVE_METHOD_NOT_ALLOWED', 405, 'method');
           if (url.search) throw badRequest();
           memorySync ??= (await import('./memory-sync/controller.mjs')).createNativeMemorySync(ctx);
-          json(res,200,{ok:true,result:await memorySync(await requestBody(req),cancellation.signal)});
+          const input = await requestBody(req);
+          if (input?.operation === 'purge-retained') trackRetainedPurgeResponse(res, input.operationId);
+          json(res,200,{ok:true,result:await memorySync(input,cancellation.signal)});
           return;
         }
         if (path === `${base}/memory` || path.startsWith(`${base}/memory/`)) {

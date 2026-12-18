@@ -1,6 +1,7 @@
 import {existsSync,readFileSync,writeFileSync,renameSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {validRetainedPurgeId} from './retained-purge-response.mjs';
 import {profileName} from '../companions/profiles.mjs';
 import {githubClient,hash,validId,fail,syncDirection} from './github.mjs';
 import {captureCompanion,restoreCompanion,validateSnapshot,recoverCloudRestores,checkRetainedSnapshot} from './snapshot.mjs';
@@ -33,9 +34,9 @@ function archiveName(binding,locale,fallback) {
 const archiveChoice=s=>hash([s.companionId,s.memorySpaceId,s.epoch,s.revision,s.state]);
 async function localArchives(runtime,input) {
   const remove=input.operation==='purge-retained';
-  const keys=remove?['operation','id','choice','confirmed']:['operation'];
+  const keys=remove?['operation','id','choice','confirmed','operationId']:['operation'];
   if(Object.keys(input).some(k=>!keys.includes(k))||
-     (remove&&(!validId(input.id)||input.confirmed!==true||typeof input.choice!=='string')))fail('SYNC_INVALID_INPUT');
+     (remove&&(!validId(input.id)||input.confirmed!==true||typeof input.choice!=='string'||(input.operationId!==undefined&&!validRetainedPurgeId(input.operationId)))))fail('SYNC_INVALID_INPUT');
   const active=new Set((await runtime.store.profiles()).map(p=>p.id)),items=[];
   for(const row of await runtime.memorySpaces.list()){
     const id=row.companionId;
@@ -45,7 +46,7 @@ async function localArchives(runtime,input) {
     const choice=archiveChoice(s);
     if(remove){
       if(choice!==input.choice)fail('SYNC_INVALID_SELECTION');
-      return runtime.purgeRetainedArchive(s);
+      return runtime.purgeRetainedArchive(s,input.operationId);
     }
     items.push({id,name:archiveName(s,runtime.locale(),id),choice});
   }

@@ -32,6 +32,61 @@ after(() => hooks.deregister());
 const { validateSnapshot } = await import('../memory-sync/snapshot.mjs');
 const { readCompanionMemorySnapshot } = await import('@droyagent/memory/memos');
 
+test('mood history localizes legacy events from numeric clues without exposing audit text', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'droy-affect-labels-'));
+  const store = await CompanionStore.open({ directory });
+  const affectStore = CompanionAffectStore.open({ directory });
+  const db = new DatabaseSync(join(directory, 'affect.sqlite'));
+  t.after(async () => {
+    db.close();
+    affectStore.close();
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const companionId = (await store.profiles())[0].id;
+  const t0 = Date.parse('2026-12-16T10:00:00Z');
+  const cases = [
+    ['appraisal', { publicLabel: 'appraisal', pulses: { warmth: 0.5, joy: 0.2 } }, '心里觉得暖暖的', 'Felt a warmth inside'],
+    ['direct', { pulses: { sadness: 0.72, joy: 0.2 } }, '心情有些低落', 'Felt a little down'],
+    ['appraisal', { pulses: { joy: 0.6, anxiety: 0.52 } }, '心里一时百感交集', 'Felt several things at once'],
+    ['appraisal', { pulses: { shyness: 0.54 } }, '一下子有些害羞', 'Felt a little shy'],
+    ['appraisal', { pulses: { selfBlame: 0.46 } }, '有些委屈，也有些自责', 'Felt hurt and a little self-critical'],
+    ['appraisal', { pulses: { irritation: 0.51 } }, '心里有些烦躁', 'Felt a little irritated'],
+    ['appraisal', { pulses: { anxiety: 0.45 } }, '心里有些担心', 'Felt a little worried'],
+    ['relation_receipt', { appliedRelationDelta: { trust: 2 } }, '感觉彼此更亲近了', 'Felt a little closer'],
+    ['appraisal', { appliedRelationDelta: { affection: -1 } }, '感觉彼此有些疏远', 'Felt a little more distant'],
+    ['reappraisal', { publicLabel: 'reappraisal' }, '紧绷的情绪渐渐缓和', 'Some of the tension eased'],
+    ['regulation', { publicLabel: 'regulation' }, '紧绷的情绪渐渐缓和', 'Some of the tension eased'],
+    ['growth_review', { publicLabel: 'growth_review' }, '在长期互动中有了细微变化', 'A small change took shape over time'],
+    ['direct', { publicLabel: 'Never reveal raw audit text', pulses: { joy: 0.03, anxiety: '0.9', unrecognized: 1 } }, '即时感受出现波动', 'Emotional response shifted'],
+    ['appraisal', {}, '即时感受出现波动', 'Emotional response shifted'],
+  ];
+  for (const [idx, [kind, audit]] of cases.entries()) {
+    const { eventSeq } = affectStore.applyEvent(companionId, {
+      stableRoot: `synthetic-${idx}`, kind, observedAt: t0 + idx * 1_000, proposal: { kind },
+    });
+    db.prepare('UPDATE affect_event SET audit=? WHERE seq=?').run(JSON.stringify(audit), eventSeq);
+  }
+  const runtime = {
+    states: new Map(),
+    live: new Map(),
+    memoryManagement: new Set(),
+    options: { affectMode: 'appraisal' },
+  };
+  const ctx = { runtime, store, affectStore, companionId, now: t0 + 60_000, limit: 20 };
+  const zh = await queryPersonaChanges({ ...ctx, locale: 'zh' });
+  const en = await queryPersonaChanges({ ...ctx, locale: 'en' });
+  assert.equal(zh.valid, 'valid');
+  assert.equal(en.valid, 'valid');
+  assert.deepEqual(zh.items.map(item => item.publicLabel), cases.map(c => c[2]).reverse());
+  assert.deepEqual(en.items.map(item => item.publicLabel), cases.map(c => c[3]).reverse());
+  assert.deepEqual(Object.keys(en.items[0]).sort(), ['at', 'id', 'kind', 'publicLabel', 'reasonCode']);
+  const relations = await queryPersonaChanges({ ...ctx, locale: 'en', kind: 'relation' });
+  assert.deepEqual(relations.items.map(item => item.publicLabel), ['Felt a little more distant', 'Felt a little closer']);
+  const obs = await buildPersonaObservation({ ...ctx, locale: 'zh' });
+  assert.deepEqual(obs.simulated.recentChanges.map(item => item.publicLabel), zh.items.slice(0, 10).map(item => item.publicLabel));
+});
+
 test('D1-D4 pure engine: Route D/C modes, mixed emotions without cancellation, multi-attribution, reappraisal residual, and soft abstain', () => {
   const allowed = new Set(['u1', 'u2']);
 

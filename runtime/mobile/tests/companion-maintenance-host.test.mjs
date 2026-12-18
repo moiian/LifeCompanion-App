@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { createHostMaintenanceExecution } from '../companions/maintenance-host-execution.mjs';
 import { createMaintenanceAdmission, installMaintenanceAdmission } from '../companions/maintenance-admission.mjs';
+import { trackRetainedPurgeResponse } from '../memory-sync/retained-purge-response.mjs';
 import { createCompanionMaintenanceWindow } from '../companions/maintenance-window.mjs';
 
 const installed = createRequire(new URL('../../dsh/package.json', import.meta.url));
@@ -77,7 +78,7 @@ function endpointFixture(t, { space, idle } = {}) {
   };
   return { request, endpoint, gate, events, operations, runtime };
 }
-const purgeOperation = 'memory-management-' + 'a'.repeat(64);
+const purgeOperation = 'memory-management-00000000-0000-4000-8000-000000000001';
 const purgeSpace = () => ({ memorySpaceId: 'retained-memory-space', companionId: 'removed-companion', state: 'purging', purgePreviousState: 'retained', purgeOperation });
 
 test('memory purge rejects unauthenticated requests and unjournaled or mismatched authorization', async t => {
@@ -113,6 +114,30 @@ test('retained-space purge uses the real admission window and waits for accepted
   assert.equal((await f.request('POST', shutdown)).body.phase, 'exiting');
   assert.deepEqual(f.events, ['suspend', 'sessions', 'persistence', 'exit-prepared', 'exit:0']);
 });
+
+for (const event of ['finish', 'close']) {
+  test(`retained purge cannot stop the host before the matching sync response emits ${event}`, async t => {
+    const space = purgeSpace(), f = endpointFixture(t, { space });
+    const input = { operationId: purgeOperation, memorySpaceId: space.memorySpaceId, action: 'prepare-memory-purge' };
+    assert.equal((await f.request('POST', input)).status, 202);
+    await new Promise(resolve => setImmediate(resolve));
+    const syncReply = new EventEmitter(), unrelated = new EventEmitter();
+    t.after(() => { syncReply.emit('close'); unrelated.emit('close'); });
+    trackRetainedPurgeResponse(syncReply, purgeOperation);
+    trackRetainedPurgeResponse(unrelated, 'memory-management-00000000-0000-4000-8000-000000000002');
+    const inspected = Promise.withResolvers(), lookup = f.runtime.memorySpaces.get;
+    f.runtime.memorySpaces.get = id => { inspected.resolve(); return lookup(id); };
+    const shutdown = f.request('POST', { ...input, companionId: space.companionId, action: 'shutdown' });
+    await inspected.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.events.includes('exit-prepared'), false);
+    syncReply.emit(event);
+    assert.equal((await shutdown).body.phase, 'exiting');
+    assert.equal(unrelated.listenerCount('close'), 1);
+    assert.equal(syncReply.listenerCount('close'), 0);
+    assert.equal(f.events.at(-1), 'exit:0');
+  });
+}
 
 test('purge authorization is rechecked before stop and cannot be replaced by a live profile identity', async t => {
   const space = purgeSpace(), f = endpointFixture(t, { space });

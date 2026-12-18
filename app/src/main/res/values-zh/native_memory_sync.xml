@@ -55,5 +55,5 @@
     <string name="archive_delete">删除本地残留数据</string>
     <string name="archive_warning">永久删除 %1$s（%2$s）的本地保留归档？此操作无法撤销，清理将在运行时停止后执行。其他伙伴和 GitHub 备份不受影响。</string>
     <string name="archive_confirm">确认永久删除</string>
-    <string name="archive_pending">清理已排队，请重启应用完成清理后刷新。</string>
+    <string name="archive_pending">已受理，正在后台清理本地归档。</string>
 </resources>

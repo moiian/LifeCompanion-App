@@ -55,5 +55,5 @@
     <string name="archive_delete">Delete local data</string>
     <string name="archive_warning">Permanently delete the local archive for %1$s (%2$s)? This cannot be undone. Cleanup runs with the runtime stopped. Other companions and GitHub backups are unaffected.</string>
     <string name="archive_confirm">Delete permanently</string>
-    <string name="archive_pending">Cleanup queued. Restart the app to finish, then refresh.</string>
+    <string name="archive_pending">Cleanup accepted. Your local archive is being removed in the background.</string>
 </resources>

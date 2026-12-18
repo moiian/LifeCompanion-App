@@ -162,7 +162,19 @@ public final class NativeCompanionMemoryPurge {
         String raw = context.getSharedPreferences(PREFS, 0).getString(RESULT, "");
         return raw.isEmpty() ? new JSONObject() : new JSONObject(raw);
     }
-    private static JSONObject inspect(Context context, String operationId, String memorySpaceId) throws Exception {
+    /** Read the durable acknowledgement without requiring the workbench host to remain online. */
+    public static synchronized JSONObject retainedArchiveReceipt(Context context, String operationId, String companionId) throws Exception {
+        JSONObject value = inspect(context, "", "");
+        return matchesReceipt(value, operationId, companionId) ? value : null;
+    }
+
+    static boolean matchesReceipt(JSONObject value, String operationId, String companionId) {
+        return !operationId.isEmpty() && !companionId.isEmpty()
+            && operationId.equals(value.optString("operationId")) && companionId.equals(value.optString("companionId"))
+            && (value.optBoolean("pending") || value.optBoolean("completed"));
+    }
+
+    private static synchronized JSONObject inspect(Context context, String operationId, String memorySpaceId) throws Exception {
         JSONObject value = pending(context) ? view(read(context), true) : storedResult(context);
         if (!operationId.isEmpty() && !operationId.equals(value.optString("operationId"))
             || !memorySpaceId.isEmpty() && !memorySpaceId.equals(value.optString("memorySpaceId")))
@@ -172,13 +184,13 @@ public final class NativeCompanionMemoryPurge {
     }
     private static JSONObject view(JSONObject journal, boolean pending) throws Exception {
         JSONObject result = new JSONObject().put("operationId", journal.getString("operationId"))
-            .put("memorySpaceId", journal.getString("memorySpaceId"))
+            .put("memorySpaceId", journal.getString("memorySpaceId")).put("companionId", journal.getString("companionId"))
             .put("phase", journal.has("error") ? "failed" : journal.getString("phase"))
             .put("pending", pending).put("completed", !pending && journal.getString("phase").equals("complete"));
         if (journal.has("error")) result.put("error", journal.getString("error"));
         return result;
     }
-    private static void finish(Context context, JSONObject journal) throws Exception {
+    private static synchronized void finish(Context context, JSONObject journal) throws Exception {
         if (!context.getSharedPreferences(PREFS, 0).edit().putString(RESULT, view(journal, false).toString()).remove(OPERATION).commit())
             throw new IOException("COMPANION_MEMORY_MAINTENANCE_STORAGE");
     }
