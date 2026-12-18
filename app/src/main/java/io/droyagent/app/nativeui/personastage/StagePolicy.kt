@@ -33,6 +33,18 @@ internal object StagePolicy {
         else ((value-min)/(max-min)).toFloat()
     fun ordered(items:List<StageEvent>):List<StageEvent> = items.filter{it.id.isNotBlank()&&time(it.at)!=null}
         .distinctBy{it.id}.sortedWith(compareBy<StageEvent>{time(it.at)}.thenBy{it.id})
+    // Projection only. The history and individual detail records stay intact.
+    fun dayline(events:List<StageEvent>):List<List<StageEvent>> {
+        val groups = mutableListOf<MutableList<StageEvent>>()
+        val feedback = setOf("checkin", "reward")
+        for (event in ordered(events)) {
+            val group = groups.lastOrNull()
+            if (group != null && event.kind in feedback && group.last().kind in feedback &&
+                time(event.at)!! <= time(group.first().at)!!.plusSeconds(600)) group.add(event)
+            else groups.add(mutableListOf(event))
+        }
+        return groups
+    }
     fun merge(old:StageHistory,next:StageHistory,reset:Boolean):StageHistory {
         val merged=ordered(if(reset)next.items else old.items+next.items)
         return if(merged.size>250) next.copy(items=merged.takeLast(250),nextCursor=null)

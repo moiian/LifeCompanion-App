@@ -134,6 +134,7 @@ class NativeAppActivity : ComponentActivity() {
             val presentationState by presentationModel.state.collectAsStateWithLifecycle()
             var setupWasRequired by rememberSaveable { mutableStateOf(false) }
             LaunchedEffect(onboardingState.requiresSetup) {
+                companions.setupState(onboardingState.requiresSetup)
                 if (onboardingState.requiresSetup == true) setupWasRequired = true
                 else if (onboardingState.requiresSetup == false && setupWasRequired) {
                     if (externalNavigation.state.value.request == null)

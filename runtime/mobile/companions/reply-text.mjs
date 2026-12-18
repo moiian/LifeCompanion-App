@@ -36,13 +36,22 @@ export function parseReplyBubbles(text, { allowMultiple = true, maxBubbles = 5, 
     .trim();
   if (!normalized) return [];
   const hasCodeFence = CODE_FENCE.test(normalized);
-  if (!allowMultiple || hasCodeFence || normalized.length > maxTotalChars) {
+  const structured = /(?:^\s*(?:#{1,6}\s|[-+*•]\s|\d+[.)、]\s*|>(?!>)|[-=_*]{3,}\s*$)|\||\x60)/m.test(normalized)
+    || /^(?: {4}|\t)\S/m.test(String(text));
+  if (!allowMultiple || structured || hasCodeFence || normalized.length > maxTotalChars) {
     const single = stripInternalMarkers(normalized, { preserveCode: hasCodeFence });
     return single ? [single] : [];
   }
   const lines = normalized.split('\n');
   const hasSeparator = lines.some(line => BUBBLE_LINE.test(line));
   if (!hasSeparator) {
+    // Blank lines count only in short, unstructured chat. Never reinterpret
+    // partial control sequences or wrap ordinary single line breaks.
+    if (normalized.length <= 320 && !/<<<|>>>/.test(normalized)) {
+      const paragraphs = normalized.split(/\n(?:[ \t]*\n)+/).map(s => s.trim());
+      if (paragraphs.length >= 2 && paragraphs.length <= Math.min(4, maxBubbles)
+          && paragraphs.every(s => s && s.length <= 120 && !s.includes('\n'))) return paragraphs;
+    }
     const single = stripInternalMarkers(normalized);
     return single ? [single] : [];
   }

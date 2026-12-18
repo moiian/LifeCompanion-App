@@ -189,15 +189,33 @@ function workbenchMemory(f) {
   return {questions,events,agent,execute:args=>manager.execute(args,{agent,callId:'memory-management-call-'+(++calls),signal:new AbortController().signal})};
 }
 
-test('ordinary text stays in one exact bubble and does not automatically quote its reply target',async t=>{
-  const body='First fictional sentence.\n\nSecond fictional paragraph, with punctuation.';
+test('native retained purge queues the exact offline space and refuses active owners',async t=>{
+  const f=await fixture(t);
+  const profile={...await f.store.getProfile('kaka'),id:'archive-only'};
+  const spaces=f.runtime.memorySpaces;
+  const active=await spaces.ensureActiveSpace(profile.id,{profile});
+  await assert.rejects(f.runtime.purgeRetainedArchive(active));
+  await spaces.retain(profile.id,{profile,operationId:'retention'});
+  const retained=await spaces.current(profile.id);
+  await assert.rejects(f.runtime.purgeRetainedArchive({...retained,revision:retained.revision-1}));
+  assert.equal(f.calls.memoryPurges.length,0);
+  assert.equal((await f.runtime.purgeRetainedArchive(retained)).pending,true);
+  assert.equal(f.calls.memoryPurges.length,1);
+  assert.equal(f.calls.memoryPurges[0].memorySpaceId,retained.memorySpaceId);
+  assert.equal((await spaces.current(profile.id)).state,'purging');
+  assert.equal((await f.store.getProfile('kaka')).id,'kaka');
+});
+
+for(const long of [false,true])
+test((long?'long reply paragraphs':'ordinary text')+' stay in one exact bubble without automatic quoting',async t=>{
+  const body=['First fictional sentence.','Second fictional line, with punctuation.'].join(long?'\n\n':'\n');
   const f=await fixture(t,{stream:async function*(){yield {type:'text-delta',text:body};yield {type:'finish',reason:{kind:'stop'}};}});
   await f.runtime.submit('kaka',{clientId:'single-bubble-source',text:'Fictional question'});
   await f.runtime.flush('kaka');
   const agent=await f.runtime.agent('kaka'),events=[];
   const stop=f.runtime.subscribe(event=>events.push(event));
   f.runtime.options.maibot={splitter:{enabled:true,mode:'llm'},typo:{enabled:true}};
-  const result=await f.runtime.reply(await f.store.sessionOwner(agent.id),{msg_id:'single-bubble-source',reply_reference:'Answer normally.'});
+  const result=await f.runtime.reply(await f.store.sessionOwner(agent.id),{msg_id:'single-bubble-source',reply_reference:'Answer normally.',reply_style:long?'长回复':'正常回复'});
   stop();
   assert.equal(f.calls.llm.length,1,'Ordinary delivery never calls a model to split its own reply');
   assert.equal(result.messageIds.length,1);
@@ -1847,12 +1865,12 @@ test('chat reply tool renders only one receipt while real long Chinese reply rem
 });
 
 test('nonempty chat reply at max tokens is delivered once with an explicit continuation marker',async t=>{
-  const f=await fixture(t,{stream:async function*(){yield {type:'text-delta',text:'Synthetic partial reply.'};yield {type:'finish',reason:{kind:'max-tokens'}};}});
+  const f=await fixture(t,{stream:async function*(){yield {type:'text-delta',text:'Synthetic partial reply.\n\nMore text.'};yield {type:'finish',reason:{kind:'max-tokens'}};}});
   await f.store.appendMessage('kaka',{id:'truncated-source',role:'user',text:'Synthetic long request'});
   const agent=await f.runtime.agent('kaka'),tool=f.ctx.tools.get('companion_reply',agent);
   let concluded=false;
   const result=await tool.execute({msg_id:'truncated-source',reply_reference:'Synthetic answer'}, {agent,concludeTurn(){concluded=true;}});
-  assert.equal(result.truncated,true);assert.equal(concluded,true);
+  assert.equal(result.truncated,true);assert.equal(concluded,true);assert.equal(result.messageIds.length,1);
   assert.match(result.text,/Output limit reached/);
   assert.equal((await f.store.getMessage('kaka',result.messageIds[0])).text,result.text);
 });

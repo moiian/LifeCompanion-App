@@ -125,6 +125,7 @@ data class NativeCompanionState(
     val readingAnchor: NativeCompanionReadingAnchor? = null,
     val draftsByCompanion: Map<String, NativeCompanionDraft> = emptyMap(),
     val backgroundChoices: Map<String, String> = emptyMap(),
+    val receivedRoot: Boolean = false,
 ) {
     val selectedCompanion: NativeCompanion? get() = companions.firstOrNull { it.id == selectedCompanionId }
     val selectedBackgroundJson: String? get() = selectedCompanion.let { companion ->

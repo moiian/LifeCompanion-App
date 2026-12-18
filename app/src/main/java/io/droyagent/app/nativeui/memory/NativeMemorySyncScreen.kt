@@ -52,6 +52,11 @@ private fun syncErrorResource(code: String): Int? = when (code) {
 }
 private data class SyncResult(val id: String, val status: String, val code: String, val renamed: Boolean)
 
+internal data class RetainedArchive(val id: String, val name: String, val choice: String) {
+    fun confirmedRequest() = JSONObject().put("operation", "purge-retained")
+        .put("id", id).put("choice", choice).put("confirmed", true)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NativeMemorySyncScreen(
@@ -76,6 +81,23 @@ internal fun NativeMemorySyncScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var receiptWarning by remember { mutableStateOf(false) }
 
+    var archives by remember { mutableStateOf(emptyList<RetainedArchive>()) }
+    var deleting by remember { mutableStateOf<RetainedArchive?>(null) }
+    var pending by remember { mutableStateOf(false) }
+
+    suspend fun local(request: JSONObject): JSONObject {
+        val envelope = transport.json("/droy/native/memory-sync", "POST", request)
+        if (!envelope.optBoolean("ok")) throw NativeApiException("SYNC_OPERATION_FAILED")
+        return envelope.getJSONObject("result")
+    }
+    suspend fun readArchives() {
+        archives = emptyList()
+        val rows = local(JSONObject().put("operation", "archives")).getJSONArray("items")
+        archives = List(rows.length()) { index ->
+            val row = rows.getJSONObject(index)
+            RetainedArchive(row.getString("id"), row.getString("name"), row.getString("choice"))
+        }
+    }
     fun invalidateConnection() {
         connected = false
         boundRepositoryId = null
@@ -135,6 +157,8 @@ internal fun NativeMemorySyncScreen(
         error = null
         scope.launch {
             try {
+                readArchives()
+                pending = false
                 val status = credentials.status()
                 repoStatus = status
                 inspectWithStatus(status)
@@ -155,6 +179,7 @@ internal fun NativeMemorySyncScreen(
     LaunchedEffect(Unit) {
         busy = true
         try {
+            readArchives()
             val status = credentials.status()
             repoStatus = status
             inspectWithStatus(status)
@@ -234,6 +259,18 @@ internal fun NativeMemorySyncScreen(
             if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             error?.let { code -> item { Text(syncErrorResource(code)?.let { stringResource(it) } ?: stringResource(R.string.native_memory_sync_error, code), color = MaterialTheme.colorScheme.error) } }
             if (receiptWarning) item { Text(stringResource(R.string.native_memory_sync_receipt_warning), color = MaterialTheme.colorScheme.error) }
+            if (pending) item { Text(stringResource(R.string.archive_pending)) }
+            if (archives.isNotEmpty()) item {
+                Text(stringResource(R.string.archive_heading), style = MaterialTheme.typography.titleMedium)
+            }
+            items(archives, key = { "archive:" + it.id }) { archive ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(archive.name, Modifier.weight(1f))
+                    TextButton(enabled = !busy && !pending, onClick = { deleting = archive }) {
+                        Text(stringResource(R.string.archive_delete), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
             if (connected) {
                 item {
                     Text(stringResource(R.string.native_memory_sync_select), style = MaterialTheme.typography.titleMedium)
@@ -246,7 +283,8 @@ internal fun NativeMemorySyncScreen(
                         }
                     }
                 }
-                items(items, key = { it.id }) { identity ->
+                items(items.filterNot { row -> !row.remote && archives.any { it.id == row.id } },
+                    key = { "sync:" + it.id }) { identity ->
                     Row(Modifier.fillMaxWidth().testTag("memory-sync-identity-${identity.id}"), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(identity.id in chosen, { checked ->
                             chosen = if (checked) chosen + identity.id else chosen - identity.id
@@ -296,6 +334,30 @@ internal fun NativeMemorySyncScreen(
             }
         }
     }
+    deleting?.let { target ->
+        AlertDialog(onDismissRequest = { deleting = null },
+            title = { Text(stringResource(R.string.archive_delete)) },
+            text = { Text(stringResource(R.string.archive_warning, target.name, target.id)) },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.native_memory_cancel)) } },
+            confirmButton = { TextButton(enabled = !busy && target in archives, onClick = {
+                deleting = null
+                busy = true
+                pending = false
+                error = null
+                chosen = chosen - target.id
+                scope.launch {
+                    try {
+                        // Native maintenance may already be stopping the host.
+                        pending = local(target.confirmedRequest()).getBoolean("pending")
+                        archives = archives - target
+                        items = items.filterNot { it.id == target.id }
+                        results = results.filterNot { it.id == target.id }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { error = "SYNC_OPERATION_FAILED" }
+                    finally { busy = false }
+                }
+            }) { Text(stringResource(R.string.archive_confirm), color = MaterialTheme.colorScheme.error) } })
+    }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text(stringResource(R.string.native_memory_sync_title)) },
@@ -321,6 +383,8 @@ internal fun NativeMemorySyncScreen(
                 val selected = chosen.toSet()
                 scope.launch {
                     try {
+                        archives = emptyList()
+                        io.droyagent.app.nativeui.companion.data.ConversationSnapshot.clear(context)
                         val value = credentials.withVerified(expectedId) { cfg ->
                             callWithConfig(cfg, "sync", selected)
                         }
@@ -329,6 +393,7 @@ internal fun NativeMemorySyncScreen(
                             val row = array.getJSONObject(index)
                             SyncResult(row.getString("id"), row.getString("status"), row.optString("code"), row.optBoolean("renamed"))
                         }
+                        readArchives()
                         receiptWarning = !value.optBoolean("receiptSaved")
                         // Refresh local/remote flags after the confirmed operation;
                         // the result receipt is retained if the refresh fails.

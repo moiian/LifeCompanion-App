@@ -17,6 +17,34 @@ class StagePolicyTest {
         virtual=StageActivity("v","book","synthetic","📖",earlier,later,"active","virtual"),
         digital=StageActivity("d","replyer","","💬",earlier,null,"running","digital"),
         digitalObservedAt=earlier,timeline=StageHistory(listOf(event),null,true))
+    @Test fun compactDaylineOnlyGroupsNearbyFeedback() {
+        fun entry(n:Long,k:String)=event.copy(id=n.toString(),at=now.plusSeconds(n).toString(),kind=k)
+        val original=listOf(entry(0,"checkin"),entry(10,"reward"),entry(602,"checkin"),entry(603,"dynamic"),entry(604,"reward"))
+        val groups=StagePolicy.dayline(original.reversed())
+        assertEquals(listOf(2,1,1,1),groups.map{it.size})
+        assertEquals(original,groups.flatten())
+    }
+    @Test fun cacheFences() {
+        var live=true
+        val cache=StageCache { live }
+        val stale=cache.begin("p")
+        assertTrue(cache.put(cache.begin("p"),base))
+        assertFalse(cache.put(stale,base.copy(incarnation="older")))
+        assertFalse(cache.put(cache.begin("p"),base.copy(revision=1)))
+        assertFalse(cache.put(cache.begin("p"),base.copy(personaId="other")))
+        assertEquals(base,cache.peek("p"))
+        val pending=cache.begin("p")
+        cache.invalidate("p")
+        assertFalse(cache.put(pending,base))
+        assertNull(cache.peek("p"))
+        cache.put(cache.begin("p"),base)
+        live=false
+        assertNull(cache.peek("p"))
+        live=true
+        assertNull(cache.peek("p"))
+        cache.put(cache.begin("p"),base.copy(freshness="stale"))
+        assertNull(cache.peek("p"))
+    }
     @Test fun mixedEmotionsBoundedAndSorted(){
         assertEquals(listOf("warmth","sadness","joy"),StagePolicy.safe(base,now).emotions.map{it.key})
         assertNull(StagePolicy.safe(base.copy(emotions=listOf(StageEmotion("joy",Double.NaN,"😊"))),now).emotions.firstOrNull())

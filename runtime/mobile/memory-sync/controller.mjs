@@ -25,6 +25,33 @@ function saveReceipts(runtime,value){
 export function restoreChoiceToken(repository,repoId,remoteHash,binding) {
   return hash([repositoryKey(repository,repoId),remoteHash,binding?.memorySpaceId??null,binding?.revision??null,binding?.state??'empty']);
 }
+function archiveName(binding,locale,fallback) {
+  const name=binding?.displayName;
+  const localized=typeof name==='string'?name:profileName({displayName:name,id:name?.en},locale);
+  return typeof localized==='string'&&localized.trim()&&localized!==binding?.companionId?localized:fallback;
+}
+const archiveChoice=s=>hash([s.companionId,s.memorySpaceId,s.epoch,s.revision,s.state]);
+async function localArchives(runtime,input) {
+  const remove=input.operation==='purge-retained';
+  const keys=remove?['operation','id','choice','confirmed']:['operation'];
+  if(Object.keys(input).some(k=>!keys.includes(k))||
+     (remove&&(!validId(input.id)||input.confirmed!==true||typeof input.choice!=='string')))fail('SYNC_INVALID_INPUT');
+  const active=new Set((await runtime.store.profiles()).map(p=>p.id)),items=[];
+  for(const row of await runtime.memorySpaces.list()){
+    const id=row.companionId;
+    if(row.state!=='retained'||!validId(id)||active.has(id)||(remove&&id!==input.id))continue;
+    const s=await runtime.memorySpaces.current(id);
+    if(s?.state!=='retained'||s.companionId!==id||s.memorySpaceId!==row.memorySpaceId||s.restoreOperation||s.cloudRestore)continue;
+    const choice=archiveChoice(s);
+    if(remove){
+      if(choice!==input.choice)fail('SYNC_INVALID_SELECTION');
+      return runtime.purgeRetainedArchive(s);
+    }
+    items.push({id,name:archiveName(s,runtime.locale(),id),choice});
+  }
+  if(remove)fail('SYNC_INVALID_SELECTION');
+  return {items};
+}
 async function list(runtime,remote,repository,known,{github,preview=false}={}) {
   const local=new Map((await runtime.store.profiles()).map(p=>[p.id,p]));
   const cloud=new Map(remote.manifest.companions.map(p=>[p.id,p]));
@@ -32,6 +59,7 @@ async function list(runtime,remote,repository,known,{github,preview=false}={}) {
   for(const id of [...new Set([...local.keys(),...cloud.keys(),...spaces.map(s=>s.companionId)])].filter(validId)){
     const binding=await runtime.memorySpaces.current(id),row=cloud.get(id);
     const purgeFence=spaces.some(s=>s.companionId===id&&['purging','purged'].includes(s.state));
+    if(!row&&!local.has(id)&&purgeFence&&binding?.state!=='retained')continue;
     const state=local.has(id)?(binding?.cloudRestore?'recovering':'active'):
       purgeFence?'blocked':binding?.cloudRestore?'partial':binding?.state==='retained'?'retained':binding?.state==='active'?'partial':binding?'blocked':'empty';
     const legacy=binding?.state==='retained'&&!Object.hasOwn(binding,'archiveFence');
@@ -53,7 +81,7 @@ async function list(runtime,remote,repository,known,{github,preview=false}={}) {
         }catch(error){code=errorCode(error);}
       }
     }
-    const name=local.has(id)?profileName(local.get(id),runtime.locale()):row?.name??(typeof binding?.displayName==='string'?binding.displayName:id);
+    const name=local.has(id)?profileName(local.get(id),runtime.locale()):archiveName(binding,runtime.locale(),row?.name??id);
     items.push({id,name,local:local.has(id),remote:!!row,state,legacy,code,counts,
       ...(row&&['empty','retained','partial'].includes(state)&&!code?{restoreChoice:restoreChoiceToken(repository,remote.repositoryId,row.hash,binding)}:{})});
   }
@@ -71,12 +99,14 @@ function validateInput(input){
 export function createNativeMemorySync(ctx,{clientFactory=githubClient,capture=captureCompanion,restore=restoreCompanion}={}){
   let busy=false;
   return async function run(input,signal){
-    validateInput(input);
+    const localOnly=['archives','purge-retained'].includes(input?.operation);
+    if(!localOnly)validateInput(input);
     if(busy)fail('SYNC_ALREADY_RUNNING');
     const runtime=ctx.get('droyCompanions');
     if(!runtime||runtime.closed||!runtime.memorySpaces||ctx.get('droyLifecycle')?.stopping)fail('SYNC_NOT_READY');
     busy=true;
     try{
+      if(localOnly)return await localArchives(runtime,input);
       const github=clientFactory({repository:input.repository,...(input.repositoryId!==undefined?{repositoryId:input.repositoryId}:{}),token:input.token,signal});
       await recoverCloudRestores(runtime,{resumeRuntime:true});
       const remote=await github.inspect(),known=receipts(runtime);

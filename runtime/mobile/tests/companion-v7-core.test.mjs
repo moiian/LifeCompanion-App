@@ -304,9 +304,10 @@ test('C1: merged reply covering two consecutive inputs consumes both without dup
   assert.equal(agent.followups.length, 1);
 });
 
-test('C3 (D008-A01/A02): single Replyer call emits multiple independent bubbles with pacing, unique IDs, and single alert', async t => {
+for(const separator of ['\n'+BUBBLE_MARKER+'\n','\n\n'])
+test('C3 (D008-A01/A02): single Replyer call emits multiple independent bubbles with pacing, unique IDs, and single alert '+JSON.stringify(separator), async t => {
   const f = await createRuntimeFixture(t, {
-    replyTexts: [`Hold on\n${BUBBLE_MARKER}\nI just checked\n${BUBBLE_MARKER}\nIt is ready now`],
+    replyTexts: [[ 'Hold on','I just checked','It is ready now' ].join(separator)],
     bubbleDelayMs: { min: 15, max: 25 },
   });
   const id = 'kaka';

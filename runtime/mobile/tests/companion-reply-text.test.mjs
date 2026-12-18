@@ -25,3 +25,13 @@ test('parseReplyBubbles splits explicit semantic bubbles without leaking markers
   assert.equal(capped.length,5);
   assert.equal(capped[4],'5\n\n6\n\n7');
 });
+
+test('short casual paragraphs only, with strict single-message and formatting guards',()=>{
+  assert.deepEqual(parseReplyBubbles('好啊\r\n \r\n几点？'),['好啊','几点？']);
+  assert.equal(parseReplyBubbles('a\n\nb\n\nc\n\nd').length,4);
+  for(const value of ['a\nb','a\n\nb\n\nc\n\nd\n\ne','    code\n\ntext','a\n\n# Title',
+      'a\n\n- list','1. first\n\n2. second','a\n\nx | y','a\n\n~~~js\nx\n~~~','a\n\nb\n<<<BUB',
+      'a'.repeat(121)+'\n\nb','a\n\nb\nc'])assert.equal(parseReplyBubbles(value).length,1,value);
+  for(const options of [{allowMultiple:false},{maxBubbles:1},{maxTotalChars:3}])
+    assert.equal(parseReplyBubbles('a\n\nb',options).length,1);
+});

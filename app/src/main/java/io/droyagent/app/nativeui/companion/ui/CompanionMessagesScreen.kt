@@ -46,6 +46,11 @@ fun CompanionMessagesScreen(
     PreloadCompanionBackground(state.selectedBackgroundJson, imageLoader)
     val scope = rememberCoroutineScope()
     val windowSize = LocalWindowInfo.current.containerSize
+    // Only mounted inside NativeStartupGate after onboarding has completed.
+    val preview = !state.receivedRoot && state.companions.isEmpty()
+    val access by io.droyagent.app.nativeui.companion.maintenance.NativeCompanionWriteBarrier.imageAccess.collectAsState()
+    val cached = remember(model, preview, access) { if (preview && !access.frozen) model.startupRows() else emptyList() }
+    val conversations = if (preview) cached else state.conversations
     val currentState by rememberUpdatedState(state)
     var opening by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
@@ -86,7 +91,7 @@ fun CompanionMessagesScreen(
                 CompanionError(state.error, model::dismissError, model::refresh, Modifier.padding(16.dp))
             }
             if (onOpenTasks != null) item(key = "task-assistant", contentType = "task-entry") {
-                Row(Modifier.fillMaxWidth().clickable(role = Role.Button, enabled = !opening, onClick = onOpenTasks)
+                Row(Modifier.fillMaxWidth().clickable(role = Role.Button, enabled = !opening && !preview && state.runtime.ready && !access.frozen, onClick = onOpenTasks)
                     .heightIn(min = 80.dp).padding(horizontal = 20.dp, vertical = 8.dp)
                     .testTag("native-task-assistant"),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -99,7 +104,7 @@ fun CompanionMessagesScreen(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(stringResource(R.string.native_shell_task_assistant), style = MaterialTheme.typography.titleMedium)
                         Text(stringResource(R.string.native_shell_task_assistant_description), style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (taskUnreadCount > 0) {
                         val description = stringResource(R.string.native_review_unread, taskUnreadCount)
@@ -110,19 +115,18 @@ fun CompanionMessagesScreen(
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
-            if (state.runtime.ready && !state.loading && state.conversations.isEmpty()) item(key = "empty") {
+            if (state.runtime.ready && !preview && !state.loading && conversations.isEmpty()) item(key = "empty") {
                 Box(Modifier.fillMaxWidth().padding(vertical = 80.dp), contentAlignment = Alignment.Center) {
                     Text(stringResource(R.string.native_companion_no_conversations), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            items(state.conversations, key = { it.id }, contentType = { "conversation" }) { companion ->
+            items(conversations, key = { it.id }, contentType = { "conversation" }) { companion ->
                 val unreadLabel = stringResource(R.string.native_companion_unread_count, companion.unreadCount)
-                val status = companionStatusLabel(companion.status)
                 val time = companionConversationTime(companion.lastActivityAt ?: companion.lastMessage?.createdAt)
-                val draft = state.draftsByCompanion[companion.id]?.takeIf { it.canSend || it.replyTo != null }
+                val draft = if (preview) null else state.draftsByCompanion[companion.id]?.takeIf { it.canSend || it.replyTo != null }
                 Row(Modifier.fillMaxWidth().combinedClickable(
                     role = Role.Button,
-                    enabled = !opening,
+                    enabled = !opening && !preview && state.runtime.ready && !access.frozen,
                     onClick = {
                         opening = true
                         scope.launch {
@@ -132,7 +136,7 @@ fun CompanionMessagesScreen(
                                     catch (_: JSONException) { null }
                                 if (preset != null && windowSize.width > 0 && windowSize.height > 0)
                                     preloadCompanionBackgroundImage(preset, windowSize, imageLoader)
-                                if (currentState.companions.any { it.id == companion.id } &&
+                                if (currentState.runtime.ready && currentState.companions.any { it.id == companion.id } &&
                                     !io.droyagent.app.nativeui.companion.maintenance.NativeCompanionWriteBarrier.frozen)
                                     onOpenChat(companion.id)
                             } finally { opening = false }
@@ -143,18 +147,19 @@ fun CompanionMessagesScreen(
                 ).heightIn(min = 80.dp).padding(horizontal = 20.dp, vertical = 8.dp)
                     .testTag("native-companion-conversation:${companion.id}"),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CompanionAvatar(companion.name, companion.avatarUrl, imageLoader, size = 56.dp)
+                    CompanionAvatar(companion.name, if (preview) "preview:" + companion.avatarUrl else companion.avatarUrl,
+                        { model.avatar(companion.avatarUrl, preview, imageLoader) }, size = 56.dp)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(companion.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (draft != null) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(stringResource(R.string.native_companion_draft), style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.primary)
-                            Text(companionDraftPreview(draft), style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            Text(singleLinePreview(companionDraftPreview(draft)), style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f))
-                        } else Text(status ?: companionMessagePreview(companion.lastMessage), style = MaterialTheme.typography.bodyMedium,
-                            color = if (status != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        } else Text(singleLinePreview(companionMessagePreview(companion.lastMessage)), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (time != null) Text(time, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -186,6 +191,9 @@ fun CompanionMessagesScreen(
         }
     }
 }
+
+private val previewWhitespace = Regex("[\\s\\p{Z}]+")
+internal fun singleLinePreview(text: String) = text.replace(previewWhitespace, " ").trim()
 
 @Composable
 private fun companionDraftPreview(draft: NativeCompanionDraft): String = when {
