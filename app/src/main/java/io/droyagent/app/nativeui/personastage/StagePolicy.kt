@@ -2,13 +2,15 @@ package io.droyagent.app.nativeui.personastage
 
 import java.time.Instant
 
-internal enum class StagePage { HOME, MOOD, FOCUS, LIFE, ACTUAL, SIGNATURE, DYNAMIC, RELATION, GROWTH, CHANGES, HISTORY }
+internal enum class StagePage { HOME, MOOD, FOCUS, LIFE, ACTUAL, SIGNATURE, RELATION, GROWTH, CHANGES, HISTORY }
 internal data class StagePerson(val id:String,val name:String,val avatarUrl:String?)
-internal data class StageMood(val key:String,val label:String,val valence:Double,val arousal:Double)
-internal data class StageEmotion(val key:String,val strength:Double,val emoji:String)
-internal data class StageAxis(val key:String,val semantic:String,val value:Double?,val min:Double,val max:Double)
+internal data class StageMood(val key:String,val label:String,val valence:Double,val arousal:Double,val baseKey:String=key)
+internal data class StageEmotion(val key:String,val strength:Double,val emoji:String,val label:String?=null,val tier:Int?=null)
+internal data class StageAxis(val key:String,val semantic:String,val value:Double?,val min:Double,val max:Double,val label:String?=null)
+internal data class StageBadge(val source:String,val label:String,val key:String,val tier:Int?)
+internal data class StagePeer(val person:StagePerson,val axes:List<StageAxis>,val trendLabel:String?)
 internal data class StageGrowth(val id:String,val label:String,val at:String?)
-internal data class StageExpression(val id:String,val body:String,val at:String,val expiresAt:String?=null)
+internal data class StageExpression(val id:String,val body:String,val at:String,val expiresAt:String?=null,val circlePostId:String?=null)
 internal data class StageActivity(val id:String,val kind:String,val label:String,val emoji:String,val start:String?,val end:String?,val status:String,val source:String)
 internal data class StageEvent(val id:String,val kind:String,val source:String,val title:String,val at:String,val emoji:String="",val detail:String?=null,val status:String?=null)
 internal data class StageHistory(val items:List<StageEvent> = emptyList(),val nextCursor:String?=null,val supported:Boolean=false)
@@ -21,7 +23,9 @@ internal data class StageView(
     val signature:StageExpression?=null,val dynamic:StageExpression?=null,
     val virtual:StageActivity?=null,val digital:StageActivity?=null,
     val digitalObservedAt:String?=null,val lastCompleted:StageActivity?=null,
-    val timeline:StageHistory=StageHistory(),val changes:StageHistory=StageHistory()
+    val timeline:StageHistory=StageHistory(),val changes:StageHistory=StageHistory(),
+    val primaryBadge:StageBadge?=null,val activeEmotions:List<StageEmotion> = emptyList(),
+    val peerRelations:List<StagePeer> = emptyList()
 )
 internal data class StageRequest(val personaId:String,val generation:Long)
 // A navigation transition suspends IO but does not revoke permission to show this owner.
@@ -58,25 +62,35 @@ internal object StagePolicy {
         else next.copy(items=merged)
     }
     fun activeExpression(x:StageExpression?,now:Instant):StageExpression? = x?.takeIf{
-        it.id.isNotBlank()&&it.body.isNotBlank()&&time(it.at)?.let{t->t<=now}==true &&
+        it.id.isNotBlank()&&(it.body.isNotBlank()||it.circlePostId!=null)&&time(it.at)?.let{t->t<=now}==true &&
         (it.expiresAt==null||time(it.expiresAt)?.let{t->t>now}==true)
     }
+    private fun displayEmotions(emotions:List<StageEmotion>) = emotions.filter{
+        it.key.isNotBlank()&&it.emoji.isNotBlank()&&it.strength.isFinite()&&it.strength in 0.000001..1.0
+    }.distinctBy{it.key}.sortedByDescending{it.strength}
+
     fun safe(v:StageView,now:Instant):StageView {
         if(v.incarnation.isBlank()||v.clockUncertain||v.valid !in setOf("valid","not_recorded","disabled")||
             v.freshness !in setOf("live","cached","stale"))
             return v.copy(mood=null,emotions=emptyList(),relation=emptyList(),growth=emptyList(),focus=null,
-                signature=null,dynamic=null,virtual=null,digital=null,lastCompleted=null,timeline=StageHistory(),changes=StageHistory())
+                signature=null,dynamic=null,virtual=null,digital=null,lastCompleted=null,timeline=StageHistory(),changes=StageHistory(),
+                primaryBadge=null,activeEmotions=emptyList(),peerRelations=emptyList())
         val live=v.freshness=="live"
         val recorded=v.valid=="valid"
+        val observedPeers=v.valid in setOf("valid","not_recorded")
+        val validMoodBadge=v.primaryBadge?.source=="mood" && observedPeers
+        val active=if(recorded&&live)displayEmotions(v.activeEmotions.ifEmpty{v.emotions})else emptyList()
         val observed=time(v.digitalObservedAt)
         // Conservative client-side freshness guard; I must also signal invalidation.
         val digitalFresh=live&&observed!=null&&observed<=now&&observed>=now.minusSeconds(60)
         val virtual=v.virtual?.takeIf{live&&it.source=="virtual"&&it.status=="active"&&
             time(it.start)?.let{t->t<=now}==true&&time(it.end)?.let{t->t>now}==true}
         return v.copy(
-            mood=v.mood.takeIf{recorded},
-            emotions=if(recorded&&live)v.emotions.filter{it.key.isNotBlank()&&it.emoji.isNotBlank()&&it.strength.isFinite()&&it.strength in 0.000001..1.0}
-                .distinctBy{it.key}.sortedByDescending{it.strength}.take(3) else emptyList(),
+            mood=v.mood.takeIf{recorded||validMoodBadge},
+            emotions=active.take(3),
+            activeEmotions=active,
+            primaryBadge=v.primaryBadge.takeIf{validMoodBadge||(recorded&&live)},
+            peerRelations=if(observedPeers)v.peerRelations else emptyList(),
             relation=if(recorded)v.relation else emptyList(),growth=if(recorded)v.growth else emptyList(),
             focus=if(recorded&&live&&v.focus?.expiresAt!=null)activeExpression(v.focus,now) else null,
             signature=if(recorded)activeExpression(v.signature,now) else null,

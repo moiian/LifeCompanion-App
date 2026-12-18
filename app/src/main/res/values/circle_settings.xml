@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="circle_sync_title">Circle sync</string>
+    <string name="circle_sync_description">Syncs Circle text, interactions and relationships using your connected private repository. Photos stay on this device.</string>
+    <string name="circle_sync_check">Check</string>
+    <string name="circle_sync_working">Working…</string>
+    <string name="circle_sync_confirm">Confirm sync</string>
+    <string name="circle_sync_upload">Back up this device’s Circle to the connected repository?</string>
+    <string name="circle_sync_restore">Restore the backup to this device’s empty Circle?</string>
+    <string name="circle_sync_unchanged">The backup and this device are already in sync.</string>
+    <string name="circle_sync_conflict">The device and backup differ. Nothing was overwritten.</string>
+    <string name="circle_sync_missing">There is nothing to sync.</string>
+    <string name="circle_sync_local_present">On this device: Circle data is present.</string>
+    <string name="circle_sync_local_empty">On this device: no Circle data.</string>
+    <string name="circle_sync_remote_empty">In the repository: no Circle backup.</string>
+    <string name="circle_sync_remote_counts">In the repository: %1$d posts · %2$d likes · %3$d comments · %4$d notifications · %5$d relationships.</string>
+    <string name="circle_sync_changed">The sync state changed. Check again before confirming.</string>
+    <string name="circle_sync_uploaded">Circle backup saved.</string>
+    <string name="circle_sync_restored">Circle backup restored. Photos not on this device appear as placeholders.</string>
+    <string name="circle_sync_failed">Could not verify the result. Check the sync state before retrying.</string>
+    <string name="circle_sync_reconnect">Reconnect your private repository in Data Settings and check again.</string>
+    <string name="circle_model_title">Circle backup model</string>
+    <string name="circle_model_disclosure">Choose from your configured models. An online model can receive public Circle posts, comments and eligible compressed photos.</string>
+    <string name="circle_model_default">Use the companion’s main model</string>
+    <string name="circle_model_choose">Choose model</string>
+    <string name="circle_model_option">%1$s · %2$s</string>
+    <string name="circle_model_unavailable">The selected model is no longer available. Choose a configured model or use the companion’s main model.</string>
+    <string name="circle_model_failed">Could not verify the model setting. Check it again before saving.</string>
+    <string name="circle_model_save">Save</string>
+</resources>

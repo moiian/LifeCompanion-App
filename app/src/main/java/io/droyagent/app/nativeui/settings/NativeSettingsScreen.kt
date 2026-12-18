@@ -39,6 +39,7 @@ import io.droyagent.app.nativeui.ui.DroySettingsSectionTitle
 import io.droyagent.app.nativeui.companion.ui.CompanionFilledField
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import io.droyagent.app.nativeui.companioncircle.CircleModelSettings
 import io.droyagent.app.R
 import io.droyagent.app.nativeui.data.NativeModel
 import io.droyagent.app.nativeui.ui.DroyIcon
@@ -422,6 +423,9 @@ private fun ModelsSettings(state: NativeSettingsState, model: NativeSettingsView
         if (showSubtaskModels) item(key = "subtask-models") {
             SettingRow(stringResource(R.string.native_settings_subtask_models), null, R.drawable.native_ui_model, onSubtask,
                 enabled = enabled, modifier = Modifier.testTag("native-settings-subtask-models"))
+        }
+        if (!onboarding) item(key = "circle-model") {
+            CircleModelSettings(state.catalog, enabled)
         }
         item(key = "providers-title") {
             Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {

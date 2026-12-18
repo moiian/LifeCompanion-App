@@ -64,7 +64,7 @@ private val LocalStage=staticCompositionLocalOf{palette(false,null,false)}
 @Composable private fun pageTitle(p:StagePage)=word(when(p){
     StagePage.HOME->R.string.stage_home;StagePage.MOOD->R.string.stage_mood;StagePage.FOCUS->R.string.stage_focus
     StagePage.LIFE->R.string.stage_life_now;StagePage.ACTUAL->R.string.stage_actual;StagePage.SIGNATURE->R.string.stage_signature
-    StagePage.DYNAMIC->R.string.stage_dynamic;StagePage.RELATION->R.string.stage_relation;StagePage.GROWTH->R.string.stage_growth
+    StagePage.RELATION->R.string.stage_relation;StagePage.GROWTH->R.string.stage_growth
     StagePage.CHANGES->R.string.stage_changes;StagePage.HISTORY->R.string.stage_history
 })
 @Composable private fun emotionName(key:String)=word(when(key){
@@ -184,7 +184,12 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
                 }
             }
             Text(person.name,fontSize=31.sp,fontWeight=FontWeight.Bold,letterSpacing=2.sp,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth().padding(horizontal=4.dp))
-            v?.mood?.let{TextButton(onClick={go(StagePage.MOOD)},modifier=Modifier.background(p.moodBg,CircleShape)){Text((if(v.freshness!="live")word(R.string.stage_last_saved)+" · " else "")+it.label+" ›",color=p.mood,fontWeight=FontWeight.SemiBold,fontSize=13.sp)}}?:Small(word(R.string.stage_mood_empty))
+            (v?.primaryBadge?.label ?: v?.mood?.label)?.takeIf{it.isNotBlank()}?.let{
+                TextButton(onClick={go(StagePage.MOOD)},modifier=Modifier.background(p.moodBg,CircleShape)){
+                    Text((if(v?.freshness!="live")word(R.string.stage_last_saved)+" · " else "")+it+" ›",
+                        color=p.mood,fontWeight=FontWeight.SemiBold,fontSize=13.sp)
+                }
+            }?:Small(word(R.string.stage_mood_empty))
             if(activity!=null){
                 TextButton(onClick={go(if(life!=null)StagePage.LIFE else StagePage.ACTUAL)}){Text(activity.emoji+" "+activityLabel(activity),fontSize=19.sp,fontWeight=FontWeight.SemiBold,color=p.ink)}
                 if(life!=null)Small(stamp(life.start,zone)+" · "+word(R.string.stage_started))
@@ -254,7 +259,7 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
     Text(pageTitle(page),fontSize=24.sp,fontWeight=FontWeight.Bold)
     Small(word(when(page){
         StagePage.HISTORY->R.string.stage_history_desc;StagePage.CHANGES->R.string.stage_changes_desc;StagePage.LIFE->R.string.stage_life_desc
-        StagePage.ACTUAL->R.string.stage_actual_desc;StagePage.DYNAMIC->R.string.stage_dynamic_desc;StagePage.SIGNATURE->R.string.stage_signature_desc
+        StagePage.ACTUAL->R.string.stage_actual_desc;StagePage.SIGNATURE->R.string.stage_signature_desc
         StagePage.FOCUS->R.string.stage_focus_desc;StagePage.RELATION->R.string.stage_relation_desc;StagePage.GROWTH->R.string.stage_growth_desc
         else->R.string.stage_mood_desc
     }))
@@ -263,7 +268,7 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
     CardBox{if(e==null)Empty()else{Text("“"+e.body+"”",fontSize=16.sp,fontWeight=FontWeight.Medium);Small(stamp(e.at,zone));e.expiresAt?.let{Small(word(R.string.stage_expires)+" "+stamp(it,zone))}}}
 }
 @Composable private fun PersonaDetail(page:StagePage,v:StageView?,zone:ZoneId,numbers:Boolean,onNumbers:()->Unit,filter:String,onFilter:(String)->Unit,
-    changes:StageHistory?,loading:Boolean,onMore:()->Unit,onTimelineMore:()->Unit,go:(StagePage)->Unit,onEvent:(StageEvent)->Unit){
+    changes:StageHistory?,loading:Boolean,onMore:()->Unit,onTimelineMore:()->Unit,go:(StagePage)->Unit,avatar:@Composable (StagePerson,Dp)->Unit,onEvent:(StageEvent)->Unit){
     Intro(page)
     val p=LocalStage.current
     when(page){
@@ -291,16 +296,28 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
             }
             EventRows(v?.timeline?.items.orEmpty().filter{it.source=="digital"||it.source=="interaction"},zone,onEvent)
         }
-        StagePage.DYNAMIC->Expression(v?.dynamic,zone)
         StagePage.SIGNATURE->Expression(v?.signature,zone)
         StagePage.FOCUS->Expression(v?.focus,zone)
-        StagePage.RELATION->CardBox{
-            v?.relation.orEmpty().forEachIndexed{i,a->
-                if(i>0)HorizontalDivider(color=p.line)
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text(axisName(a.key),Modifier.weight(1f),fontWeight=FontWeight.Medium);Small(semantic(a.semantic)+(if(numbers&&a.value!=null)" · "+a.value+" / "+a.max else ""))}
-                if(numbers)StagePolicy.fraction(a.value,a.min,a.max)?.let{Meter(it,p.accent)}
+        StagePage.RELATION->{
+            Section(word(R.string.stage_relations_me))
+            CardBox { RelationAxes(v?.relation.orEmpty(),numbers) }
+            if(v?.relation.orEmpty().isNotEmpty() || v?.peerRelations.orEmpty().any{it.axes.isNotEmpty()}){
+                TextButton(onClick=onNumbers){Text(word(if(numbers)R.string.stage_hide_numbers else R.string.stage_show_numbers))}
             }
-            if(v?.relation.isNullOrEmpty())Empty()else TextButton(onClick=onNumbers){Text(word(if(numbers)R.string.stage_hide_numbers else R.string.stage_show_numbers))}
+            Section(word(R.string.stage_relations_peers))
+            if(v?.peerRelations.isNullOrEmpty()) CardBox{
+                Empty(word(if(v?.valid in setOf("valid","not_recorded"))R.string.stage_relations_peers_empty else R.string.stage_empty))
+            }
+            v?.peerRelations.orEmpty().forEach{peer->
+                CardBox{
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                        avatar(peer.person,40.dp)
+                        Text(peer.person.name,fontWeight=FontWeight.SemiBold)
+                    }
+                    peer.trendLabel?.let{ Small(it) }
+                    RelationAxes(peer.axes,numbers)
+                }
+            }
         }
         StagePage.GROWTH->CardBox{if(v?.growth.isNullOrEmpty())Empty()else v!!.growth.forEachIndexed{i,g->if(i>0)HorizontalDivider(color=p.line);Text(g.label,fontWeight=FontWeight.Medium);Small(stamp(g.at,zone))}}
         StagePage.MOOD->{
@@ -308,9 +325,9 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
                 if(v?.mood==null)Empty()else{
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text(v.mood.label,Modifier.weight(1f),fontWeight=FontWeight.Bold);TextButton(onClick=onNumbers){Text(word(if(numbers)R.string.stage_hide_numbers else R.string.stage_show_numbers))}}
                     Small(word(R.string.stage_mood_desc)+(if(numbers)" · "+v.mood.valence+" / "+v.mood.arousal else ""))
-                    v.emotions.forEach{e->
-                        Row(Modifier.fillMaxWidth()){Text(emotionName(e.key),Modifier.weight(1f));if(numbers)Small(e.strength.toString())}
-                        Meter(e.strength.toFloat(),p.accent)
+                    v.activeEmotions.forEach{e->
+                        Row(Modifier.fillMaxWidth()){Text(e.label?:emotionName(e.key),Modifier.weight(1f));if(numbers)Small(e.strength.toString())}
+                        if(numbers)Meter(e.strength.toFloat(),p.accent)
                     }
                 }
             }
@@ -320,22 +337,36 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
     }
 }
 
+@Composable private fun RelationAxes(axes:List<StageAxis>,numbers:Boolean){
+    val p=LocalStage.current
+    if(axes.isEmpty()) Empty()
+    axes.forEachIndexed{i,a->
+        if(i>0)HorizontalDivider(color=p.line)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text(axisName(a.key),Modifier.weight(1f),fontWeight=FontWeight.Medium)
+            Small((a.label?:semantic(a.semantic))+(if(numbers&&a.value!=null)" · "+a.value+" / "+a.max else ""))
+        }
+        if(numbers)StagePolicy.fraction(a.value,a.min,a.max)?.let{Meter(it,p.accent)}
+    }
+}
+
 /** Data-only composable. The caller owns read-only IO, cancellation and authentication. */
 @Composable internal fun PersonaStageScreen(
     person:StagePerson,people:List<StagePerson>,view:StageView?,zone:ZoneId,
     avatar:@Composable (StagePerson,Dp)->Unit,onSelect:(String)->Unit,onBack:()->Unit,
     changes:StageHistory?=null,detailTimeline:StageHistory?=null,onTimelineFilter:(String)->Unit={},loading:Boolean=false,onChangesFilter:(String)->Unit={},onMoreChanges:()->Unit={},
-    onMoreTimeline:()->Unit={},onRefresh:()->Unit={},animationAllowed:Boolean=true
+    onMoreTimeline:()->Unit={},onRefresh:()->Unit={},animationAllowed:Boolean=true,
+    onOpenCircleHistory:(String?)->Unit={}
 ){
     var pageName by rememberSaveable(person.id){mutableStateOf(StagePage.HOME.name)}
-    val page=StagePage.valueOf(pageName)
+    val page=StagePage.entries.firstOrNull{it.name==pageName}?:StagePage.HOME
     val backLabel=word(R.string.stage_back)
     var filter by rememberSaveable(person.id){mutableStateOf("all")}
     var numbers by rememberSaveable(person.id){mutableStateOf(false)}
     var choose by remember(person.id){mutableStateOf(false)}
     var eventId by remember(person.id){mutableStateOf<String?>(null)}
     val lifeState=LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val p=palette(MaterialTheme.colorScheme.surface.luminance()<.45f,view?.mood?.key,view?.virtual?.kind=="sleep")
+    val p=palette(MaterialTheme.colorScheme.surface.luminance()<.45f,view?.mood?.baseKey,view?.virtual?.kind=="sleep")
     // Avoid retaining an event object after a revision/restore fence.
     val event=(view?.timeline?.items.orEmpty()+detailTimeline?.items.orEmpty()+changes?.items.orEmpty()).firstOrNull{it.id==eventId}
     fun go(dest:StagePage){pageName=dest.name;filter="all";numbers=false;eventId=null;if(dest==StagePage.CHANGES)onChangesFilter("all");if(dest==StagePage.HISTORY)onTimelineFilter("all")}
@@ -358,8 +389,22 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
                             StagePortrait(person,view,zone,animationAllowed&&lifeState.value.isAtLeast(Lifecycle.State.RESUMED),avatar,{choose=true},::go)
                             Column(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(18.dp)){
                                 notice(view)?.let{Text(it,Modifier.fillMaxWidth().background(p.soft,RoundedCornerShape(12.dp)).padding(12.dp),fontSize=12.sp,color=p.muted)}
-                                view?.dynamic?.let{d->
-                                    Column{Section(pageTitle(StagePage.DYNAMIC));Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.paper).border(1.dp,p.line,RoundedCornerShape(16.dp)).clickable(role=Role.Button){go(StagePage.DYNAMIC)}.padding(14.dp),horizontalArrangement=Arrangement.spacedBy(11.dp),verticalAlignment=Alignment.CenterVertically){Mini("♡");Column(Modifier.weight(1f)){Text("“"+d.body+"”",fontSize=14.sp);Small(stamp(d.at,zone))};Text("›",color=p.muted)}}
+                                Column{
+                                    Section(word(R.string.stage_dynamic),word(R.string.stage_all_dynamics)){onOpenCircleHistory(null)}
+                                    view?.dynamic?.let{d->
+                                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.paper)
+                                            .border(1.dp,p.line,RoundedCornerShape(16.dp))
+                                            .clickable(role=Role.Button){onOpenCircleHistory(d.circlePostId)}.padding(14.dp),
+                                            horizontalArrangement=Arrangement.spacedBy(11.dp),verticalAlignment=Alignment.CenterVertically){
+                                            Mini("♡")
+                                            Column(Modifier.weight(1f)){
+                                                Text(d.body.ifBlank{word(R.string.stage_dynamic_images)},fontSize=14.sp,
+                                                    maxLines=3,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                                Small(stamp(d.at,zone))
+                                            }
+                                            Text("›",color=p.muted)
+                                        }
+                                    }
                                 }
                                 Column{Section(word(R.string.stage_life),word(R.string.stage_all_records)){go(StagePage.HISTORY)};Small(listOfNotNull(view?.computedAt?.let{stamp(it,zone,"MM-dd")},word(R.string.stage_swipe)).joinToString(" · "));Dayline(view?.timeline?.items.orEmpty(),zone,{go(StagePage.HISTORY)}){eventId=it.id}}
                                 Column(verticalArrangement=Arrangement.spacedBy(9.dp)){
@@ -377,7 +422,7 @@ private fun date(t:String?,zone:ZoneId,pattern:String,locale:Locale):String =
                             }
                         }else Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
                             notice(view)?.let{Small(it)}
-                            PersonaDetail(page,if(page==StagePage.HISTORY&&detailTimeline!=null)view?.copy(timeline=detailTimeline)else view,zone,numbers,{numbers=!numbers},filter,{filter=it;if(page==StagePage.CHANGES)onChangesFilter(it);if(page==StagePage.HISTORY)onTimelineFilter(it)},changes,loading,onMoreChanges,onMoreTimeline,::go){eventId=it.id}
+                            PersonaDetail(page,if(page==StagePage.HISTORY&&detailTimeline!=null)view?.copy(timeline=detailTimeline)else view,zone,numbers,{numbers=!numbers},filter,{filter=it;if(page==StagePage.CHANGES)onChangesFilter(it);if(page==StagePage.HISTORY)onTimelineFilter(it)},changes,loading,onMoreChanges,onMoreTimeline,::go,avatar){eventId=it.id}
                         }
                     }
                 }

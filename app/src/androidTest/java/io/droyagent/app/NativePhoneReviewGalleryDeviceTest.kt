@@ -471,11 +471,17 @@ class NativePhoneReviewGalleryDeviceTest {
         compose.waitUntil(20_000) { !companions.state.value.loading && companions.state.value.companions.isNotEmpty() }
         check(!companions.state.value.sending) { "Phone review requires idle companion messaging" }
         capture()
+        step = "01a-circle"
+        click("native-open-circle", "native-companion-circle"); capture()
+        backTo("native-companion-messages")
         step = "01a-my-profile"
-        click("native-open-user-profile", "native-user-profile"); capture()
+        root(NativeExternalRoot.SETTINGS, "native-settings-general")
+        compose.onNodeWithTag("native-settings-my-profile").performScrollTo()
+        click("native-settings-my-profile", "native-user-profile"); capture()
         compose.onNodeWithTag("native-user-bio").performScrollTo().assertIsDisplayed()
         step = "01b-my-profile-bottom"; capture()
-        backTo("native-companion-messages")
+        backTo("native-settings-general")
+        root(NativeExternalRoot.MESSAGES, "native-companion-messages")
         step = "01c-creation-templates"
         click("native-add-companion", "native-creation-templates")
         waitTag("native-creation-template-kaka"); capture()

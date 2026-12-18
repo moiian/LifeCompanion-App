@@ -36,12 +36,13 @@ fun CompanionMessagesScreen(
     state: NativeCompanionState,
     model: NativeCompanionViewModel,
     onOpenChat: (String) -> Unit,
-    onOpenUserProfile: () -> Unit,
+    onOpenCircle: () -> Unit,
     modifier: Modifier = Modifier,
     imageLoader: CompanionImageLoader = model::loadImage,
     onAddCompanion: (() -> Unit)? = null,
     onOpenTasks: (() -> Unit)? = null,
     taskUnreadCount: Int = 0,
+    circleUnread: Int = 0,
 ) {
     PreloadCompanionBackground(state.selectedBackgroundJson, imageLoader)
     val scope = rememberCoroutineScope()
@@ -62,6 +63,14 @@ fun CompanionMessagesScreen(
             Surface(color = MaterialTheme.colorScheme.surface) {
                 Row(Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 80.dp).padding(horizontal = 24.dp),
                     verticalAlignment = Alignment.CenterVertically) {
+                    val label = stringResource(if (circleUnread > 0) R.string.stage_circle_open_unread else R.string.stage_circle_open)
+                    BadgedBox(badge = {
+                        if (circleUnread > 0) Badge(Modifier.testTag("native-circle-unread"))
+                    }) {
+                        CompanionAvatar(state.userProfile.name, state.userProfile.avatarUrl, imageLoader,
+                            onClick = onOpenCircle, label = label, modifier = Modifier.testTag("native-open-circle"))
+                    }
+                    Spacer(Modifier.width(12.dp))
                     Box(Modifier.weight(1f).height(80.dp)) {
                         Text(stringResource(R.string.native_companion_messages), style = MaterialTheme.typography.headlineMedium,
                             modifier = Modifier.align(Alignment.CenterStart))
@@ -76,9 +85,6 @@ fun CompanionMessagesScreen(
                         }
                         Spacer(Modifier.width(8.dp))
                     }
-                    CompanionAvatar(state.userProfile.name, state.userProfile.avatarUrl, imageLoader,
-                        onClick = onOpenUserProfile, label = stringResource(R.string.native_companion_my_profile),
-                        modifier = Modifier.testTag("native-open-user-profile"))
                 }
             }
         }) { padding ->

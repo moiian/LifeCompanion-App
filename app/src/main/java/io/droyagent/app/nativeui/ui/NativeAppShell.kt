@@ -41,6 +41,13 @@ import io.droyagent.app.NativeStandardVoiceHost
 import io.droyagent.app.nativeui.companion.data.*
 import io.droyagent.app.nativeui.companion.ui.*
 import io.droyagent.app.nativeui.personastage.PersonaStageRoute
+import io.droyagent.app.nativeui.companioncircle.CircleApi
+import io.droyagent.app.nativeui.companioncircle.CompanionCircleScreen
+import io.droyagent.app.nativeui.companion.maintenance.NativeCompanionWriteBarrier
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.isActive
 import io.droyagent.app.nativeui.data.*
 import io.droyagent.app.nativeui.permissions.*
 import io.droyagent.app.nativeui.schedule.*
@@ -141,6 +148,26 @@ fun NativeAppShell(
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
+    var circleUnread by remember { mutableIntStateOf(0) }
+    val circleAccess by NativeCompanionWriteBarrier.imageAccess.collectAsStateWithLifecycle()
+    val circleReady = companions.runtime.ready && !circleAccess.frozen
+    val circleApi = remember { CircleApi() }
+    LaunchedEffect(route, pageResumed, circleReady) {
+        if (!circleReady) circleUnread = 0
+        if (route != "messages" || !pageResumed || !circleReady) return@LaunchedEffect
+        suspend fun refreshUnread() {
+            try { circleUnread = circleApi.feed(limit = 1).unreadNoticeCount }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Keep the last known count until host reconnects. */ }
+        }
+        refreshUnread()
+        while (isActive) {
+            try { circleApi.invalidations().collect { refreshUnread() } }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* The foreground stream reconnects after a short pause. */ }
+            delay(1500)
+        }
+    }
     var settingsRoot by rememberSaveable { mutableStateOf(true) }
     var checkInSubpage by rememberSaveable { mutableStateOf(false) }
     var settingsBottomInset by remember { mutableStateOf(0.dp) }
@@ -200,6 +227,10 @@ fun NativeAppShell(
         if (page in setOf("standard-voice", "pet-studio", "product/pet", "voice-recovery")) return
         if (route == "permissions" && page != "permissions") permissionAction(NativePermissionAction.CancelQueue)
         navigation.navigate(page) { launchSingleTop = true }
+    }
+    fun openCircle(authorId: String? = null, postId: String? = null) {
+        val query = listOfNotNull(authorId?.let { "author=${Uri.encode(it)}" }, postId?.let { "post=${Uri.encode(it)}" })
+        open("companion-circle" + if (query.isEmpty()) "" else query.joinToString("&", prefix = "?"))
     }
     fun root(page: String, restoreScene: Boolean = true) {
         keyboard?.hide()
@@ -602,7 +633,7 @@ fun NativeAppShell(
             popExitTransition = { if (initialState.destination.route in rootRoutes && targetState.destination.route in rootRoutes) motion.rootExit else motion.popExit }) {
             composable("messages") {
                 CompanionMessagesScreen(companions, companionModel, onOpenChat = ::openCompanion,
-                    onOpenUserProfile = { open("user-profile") }, onAddCompanion = { open("new-companion") },
+                    onOpenCircle = { openCircle() }, circleUnread = circleUnread, onAddCompanion = { open("new-companion") },
                     onOpenTasks = { open("workbench") }, taskUnreadCount = taskUnreadCount)
             }
             composable("check-in") {
@@ -852,7 +883,7 @@ fun NativeAppShell(
                     LaunchedEffect(id) { if (companions.selectedCompanionId != id) companionModel.selectCompanion(id) }
                     if (companions.selectedCompanionId == id) CompanionChatScreen(companions, companionModel, onBack = ::back,
                         onConfigureModels = { open("settings-models") },
-                        onOpenCompanionProfile = { open("profile/${Uri.encode(it)}") }, onOpenUserProfile = { open("user-profile") },
+                        onOpenCompanionProfile = { open("profile/${Uri.encode(it)}") }, onOpenCircle = { openCircle() },
                         onChooseAttachments = media.chooseAttachments?.let { choose -> { choose(id) } },
                         onOpenAttachment = media.openAttachment?.let { show -> { show(id, it) } },
                         onPlayVoice = media.playVoice?.let { play -> { play(id, it) } },
@@ -865,7 +896,18 @@ fun NativeAppShell(
                 val id = current.arguments!!.getString("id")!!
                 PersonaStageRoute(id, companions, onBack = ::back, cache = companionModel.stageCache,
                     avatar = { person, size -> CompanionAvatar(person.name, person.avatarUrl.orEmpty(), companionModel::loadImage, size = size) },
-                    animationAllowed = android.animation.ValueAnimator.areAnimatorsEnabled())
+                    animationAllowed = android.animation.ValueAnimator.areAnimatorsEnabled(), onOpenCircleHistory = ::openCircle)
+            }
+            composable("companion-circle?author={author}&post={post}", arguments = listOf(
+                navArgument("author") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("post") { type = NavType.StringType; nullable = true; defaultValue = null },
+            )) { current ->
+                CompanionCircleScreen(
+                    initialAuthorId = current.arguments?.getString("author"),
+                    initialPostId = current.arguments?.getString("post"),
+                    onBack = ::back,
+                    onUnreadCount = { circleUnread = it.coerceAtLeast(0) },
+                )
             }
             composable("profile/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { current ->
                 val id = current.arguments!!.getString("id")!!

@@ -36,7 +36,7 @@ internal fun CompanionMessageRow(
     sticker: NativeCompanionSticker?,
     loader: CompanionImageLoader,
     onProfile: () -> Unit,
-    onUserProfile: () -> Unit,
+    onUserCircle: () -> Unit,
     onMenu: (NativeCompanionMessage) -> Unit,
     onRetry: () -> Unit,
     onImage: (String, String) -> Unit,
@@ -133,8 +133,8 @@ internal fun CompanionMessageRow(
             }
             }
         }
-        if (user) CompanionAvatar(you, userProfile.avatarUrl, loader, size = 40.dp, onClick = onUserProfile,
-            label = stringResource(R.string.native_companion_my_profile))
+        if (user) CompanionAvatar(you, userProfile.avatarUrl, loader, size = 40.dp, onClick = onUserCircle,
+            label = stringResource(R.string.stage_circle_open))
         if (!user) Spacer(Modifier.width(8.dp))
     }
 }

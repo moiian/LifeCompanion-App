@@ -34,7 +34,8 @@ import java.time.ZoneId
 @Composable internal fun PersonaStageRoute(
     initialId:String,state:NativeCompanionState,onBack:()->Unit,
     avatar:@Composable (StagePerson,Dp)->Unit,
-    animationAllowed:Boolean=true,source:StageSource?=null,cache:StageCache?=null
+    animationAllowed:Boolean=true,source:StageSource?=null,cache:StageCache?=null,
+    onOpenCircleHistory:(String,String?)->Unit={_,_->}
 ){
     val context=LocalContext.current
     val api=remember(context.applicationContext){NativeCompanionClient(context.applicationContext.assets)}
@@ -93,7 +94,8 @@ import java.time.ZoneId
                         val frame=event.value
                         val id=frame.optString("companionId")
                         val type=frame.optString("kind",frame.optString("type"))
-                        if(id==selected||id.isBlank()) {
+                        if(type=="circle") generation++
+                        else if(id==selected||id.isBlank()) {
                             // A status update changes the activity badge, not the owner.
                             if(type=="status") generation++
                             else if(type in setOf("affect","profile","restore","purge","memory","deleted","persona-life"))invalidate()
@@ -177,6 +179,7 @@ import java.time.ZoneId
             onMoreTimeline={(timelinePage?:view?.timeline)?.nextCursor?.let{timelineCursor=it;timelineRequest++}},
             onChangesFilter={kind=it;cursor=null;changes=null;pageRequest++},
             onMoreChanges={changes?.nextCursor?.let{cursor=it;pageRequest++}},
-            onRefresh={invalidate()},animationAllowed=animationAllowed)
+            onRefresh={invalidate()},animationAllowed=animationAllowed,
+            onOpenCircleHistory={postId->onOpenCircleHistory(selected,postId)})
     }
 }

@@ -99,14 +99,23 @@ class NativeWorkbenchUiDeviceTest {
         capture("cold-zh-light", expectedSurface = 0xFFFEF7FF.toInt())
 
         compose.onNodeWithTag("native-workbench-back").performClick()
-        awaitTag("native-open-user-profile")
-        compose.onNodeWithTag("native-open-user-profile").performClick()
+        awaitTag("native-open-circle")
+        compose.onNodeWithTag("native-open-circle").performClick()
+        awaitTag("native-companion-circle")
+        compose.onNodeWithTag("native-root-navigation").assertDoesNotExist()
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        awaitTag("native-root-navigation")
+        compose.onNodeWithTag("native-tab-settings").performClick()
+        awaitTag("native-settings-my-profile")
+        compose.onNodeWithTag("native-settings-my-profile").performScrollTo().performClick()
         awaitTag("native-user-name")
         compose.waitUntil(15_000) { companions.state.value.runtime.ready && !companions.state.value.loading && !companions.state.value.profileSaving }
         compose.onNodeWithTag("native-user-name").assertIsDisplayed().assertIsEnabled()
         compose.onNodeWithTag("native-companion-start-runtime").assertDoesNotExist()
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         awaitTag("native-root-navigation")
+        compose.onNodeWithTag("native-tab-messages").performClick()
+        awaitTag("native-task-assistant")
         compose.onNodeWithTag("native-task-assistant").performClick()
         awaitWorkbench("zh")
 

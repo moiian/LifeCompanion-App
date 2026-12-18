@@ -145,6 +145,7 @@ public final class NativeRuntimeHost {
         String petId = "(?:default|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})";
         return path.startsWith("/droy/native/")
             || path.equals("/droy/companions") || path.startsWith("/droy/companions/") || path.startsWith("/droy/companions?")
+            || path.startsWith("/droy/circle/")
             || path.equals("/droy/setup/status") || path.equals("/droy/setup/model-test")
             || path.equals("/droy/setup/native/status") || path.equals("/droy/setup/native/identity-confirm") || path.equals("/droy/setup/native/complete")
             || path.equals("/droy/notify/plugin") || path.equals("/droy/pets") || path.equals("/droy/voice")

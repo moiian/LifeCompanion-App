@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="circle_ui_feed">Companion Circle</string>
+    <string name="circle_ui_compose">New post</string>
+    <string name="circle_ui_notices">Interactions</string>
+    <string name="circle_ui_notices_unread">Interactions, unread messages</string>
+    <string name="circle_ui_mine">My posts</string>
+    <string name="circle_ui_history">Posts</string>
+    <string name="circle_ui_history_of">Posts by %1$s</string>
+    <string name="circle_ui_back">Back</string>
+    <string name="circle_ui_publish">Publish</string>
+    <string name="circle_ui_retry">Refresh</string>
+    <string name="circle_ui_close">Dismiss</string>
+    <string name="circle_ui_discard_title">Discard this post?</string>
+    <string name="circle_ui_discard_body">Your unpublished text and photos will be removed from this draft.</string>
+    <string name="circle_ui_retry_title">Edit this draft again?</string>
+    <string name="circle_ui_retry_body">The refresh did not find this post. Check your recent posts before publishing again to avoid a duplicate.</string>
+    <string name="circle_ui_cancel">Cancel</string>
+    <string name="circle_ui_discard">Discard</string>
+    <string name="circle_ui_edit_again">Return to editing</string>
+    <string name="circle_ui_offline">Cannot reach the local service. When it reconnects, refresh and try again.</string>
+    <string name="circle_ui_unavailable">Your local session is unavailable. Reopen the service, then refresh.</string>
+    <string name="circle_ui_conflict">This interaction changed. Check the refreshed post before continuing.</string>
+    <string name="circle_ui_large">The image or request is too large. Try a smaller image.</string>
+    <string name="circle_ui_invalid">This content or image could not be used. Check it before trying again.</string>
+    <string name="circle_ui_not_found">This post, comment or profile is no longer available.</string>
+    <string name="circle_ui_forbidden">Only the owner can make this change.</string>
+    <string name="circle_ui_failed">The change could not be confirmed. Refresh to check the latest state.</string>
+    <string name="circle_ui_check_draft">The publish result is unknown. Check recent posts first; this draft will not be sent again automatically.</string>
+    <string name="circle_ui_checked_draft">No matching new post was found after refreshing. You can check again or return to editing.</string>
+    <string name="circle_ui_duplicate">Two selected photos are identical. Remove one before publishing.</string>
+    <string name="circle_ui_published">Published</string>
+    <string name="circle_ui_gallery_failed">The photo picker is unavailable. Try opening it again.</string>
+    <string name="circle_ui_write">What would you like to share?</string>
+    <string name="circle_ui_remove_photo">Remove photo %1$d</string>
+    <string name="circle_ui_add_photos">Add photos</string>
+    <string name="circle_ui_photo_count">%1$d/9 photos</string>
+    <string name="circle_ui_text_count">%1$d/2000</string>
+    <string name="circle_ui_check_again">Check recent posts</string>
+    <string name="circle_ui_photo">Photo</string>
+    <string name="circle_ui_empty_notices">No interactions yet</string>
+    <string name="circle_ui_like_notice">Liked your post</string>
+    <string name="circle_ui_reply_notice">Replied to your comment</string>
+    <string name="circle_ui_comment_notice">Commented on your post</string>
+    <string name="circle_ui_notice_body">%1$s: %2$s</string>
+    <string name="circle_ui_photo_limit">You can select up to nine photos. Only the first nine were kept.</string>
+</resources>
