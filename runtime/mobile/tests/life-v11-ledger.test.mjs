@@ -103,6 +103,25 @@ test('v2 ledger with frozen points, full store catalog and refunds survives SQLi
   }finally{store?.close();rmSync(dir,{recursive:true,force:true});}
 });
 
+test('only an explicit single-task reset removes independent XP; future coins follow 10x and prior receipts stay frozen',()=>{
+  const s=initialState();
+  applyPlan(s,{...plan,tasks:[plan.tasks[0],{...plan.tasks[0],id:'b',xp:81}]});
+  assert.equal(apply(s,'before-reset',week).event.xp,37);
+  const {xp,...task}=s.plan.tasks[0];
+  editTask(s,{expectedRevision:1,task:{...task,title:'Legacy rename'}});
+  assert.equal(s.plan.tasks[0].xp,37);
+  assert.throws(()=>editTask(s,{expectedRevision:1,task,resetXp:true}),/LIFE_PLAN_CONFLICT/);
+  for(const cmd of [{expectedRevision:2,task:{...task,xp:12},resetXp:true},{expectedRevision:2,task,resetXp:'yes'}])
+    assert.throws(()=>editTask(s,cmd),/LIFE_INVALID_DOCUMENT/);
+  editTask(s,{expectedRevision:2,task:{...task,points:4},resetXp:true});
+  assert.equal(Object.hasOwn(s.plan.tasks[0],'xp'),false);
+  assert.equal(s.plan.tasks[1].xp,81);
+  editTask(s,{expectedRevision:3,task:{...s.plan.tasks[0],points:0}});
+  assert.equal(apply(s,'after-reset',fri).event.xp,0);
+  assert.equal(s.events[0].xp,37);
+  assert.equal(apply(s,'undo-frozen',fri,'undo','before-reset').event.xp,-37);
+});
+
 test('mixed v3 ledger validates signed XP, cross-day reversal receipts, and imports only matching event prefixes',()=>{
   const old=initialState();applyPlan(old,plan);
   apply(old,'first',week);apply(old,'second',fri);

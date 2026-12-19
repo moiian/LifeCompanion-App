@@ -34,6 +34,21 @@ class LifeUiPolicyTest {
         assertEquals(0f,LifeUiPolicy.progress(5,0),0.001f)
     }
 
+    @Test fun restoreTrailKeepsRepositoryDetourButNotTransientPayloadPages() {
+        val trail=listOf("achievements","settings","sync")
+        assertEquals(trail,LifeUiPolicy.restorableTrail(trail))
+        assertEquals(listOf("achievements","settings"),LifeUiPolicy.restorableTrail(trail).dropLast(1))
+        assertEquals(trail,LifeUiPolicy.restorableTrail(trail+"review"))
+        assertEquals(listOf("shop"),LifeUiPolicy.restorableTrail(listOf("shop","edit-reward","icons")))
+        assertEquals(listOf("today"),LifeUiPolicy.restorableTrail(emptyList()))
+    }
+
+    @Test fun weekdayPreviewUsesLocalizedIsoWeekOrder() {
+        val days=listOf(7,3,1,7,0)
+        assertEquals("一、三、日",LifeUiPolicy.weekdayLabels(days,true))
+        assertEquals("Mon, Wed, Sun",LifeUiPolicy.weekdayLabels(days,false))
+    }
+
     @Test fun crossDayUndoStaysInPlanLocalIsoWeek() {
         assertTrue(LifeUiPolicy.canUndoOnDay("2026-12-31","2027-01-01","weekly_count"))
         assertTrue(LifeUiPolicy.canUndoOnDay("2027-01-04","2027-01-04","daily"))
@@ -47,15 +62,22 @@ class LifeUiPolicyTest {
         assertEquals(0,LifeUiPolicy.defaultXp(0))
         assertEquals(70,LifeUiPolicy.defaultXp(7))
         val legacy=JSONObject().put("points",0)
-        LifeUiPolicy.writeXp(legacy,null,false)
+        LifeUiPolicy.writeXp(legacy,null)
         assertFalse(legacy.has("xp"))
         val independent=JSONObject().put("points",0)
-        LifeUiPolicy.writeXp(independent,"45",true)
+        LifeUiPolicy.writeXp(independent,"45")
         assertEquals(45,independent.getInt("xp"))
-        assertTrue(LifeUiPolicy.validXpEdit("100000",false))
-        for(invalid in listOf("0","-5","100001","inf")) assertFalse(LifeUiPolicy.validXpEdit(invalid,false))
-        assertFalse(LifeUiPolicy.validXpEdit("",true))
-        assertTrue(LifeUiPolicy.validXpEdit("",false))
+        assertTrue(LifeUiPolicy.validXpEdit("100000"))
+        for(invalid in listOf("0","-5","100001","inf")) assertFalse(LifeUiPolicy.validXpEdit(invalid))
+        val cleared=LifeUiPolicy.xpInput("")
+        assertEquals(null,cleared)
+        assertTrue(LifeUiPolicy.validXpEdit(cleared))
+        LifeUiPolicy.writeXp(independent,cleared)
+        assertFalse(independent.has("xp"))
+        assertEquals("0",LifeUiPolicy.previewXp(cleared,"0"))
+        assertEquals("80",LifeUiPolicy.previewXp(cleared,"8"))
+        assertEquals("45",LifeUiPolicy.previewXp(LifeUiPolicy.xpInput("45"),"8"))
+        assertFalse(LifeUiPolicy.validXpEdit("0"))
     }
 
     @Test fun editorDoesNotPersistStaleWrongPeriodFields() {

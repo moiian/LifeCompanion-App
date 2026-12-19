@@ -100,7 +100,7 @@ internal fun LifeAchievementDestination(
         }) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
     }
-    if (state.loadFailed || (page == "achievements" && state.overview?.week == null)) {
+    if (state.loadFailed) {
         OutlinedButton({ retryLoad++ }, enabled = !state.loading) { Text(stringResource(R.string.life_a_refresh)) }
     }
     when (page) {
@@ -182,13 +182,18 @@ private fun AchievementOverviewPage(
             }
         }
     } else {
-        TextButton(goBadges) { Text(stringResource(R.string.life_a_badges)) }
+        Row {
+            TextButton(goBadges) { Text(stringResource(R.string.life_a_badges)) }
+            TextButton(goPool) { Text(stringResource(R.string.life_a_wishes_link)) }
+        }
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.life_a_milestones), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-        TextButton(goPool) { Text(stringResource(R.string.life_a_wishes_link)) }
+    if (month != null) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.life_a_milestones), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            TextButton(goPool) { Text(stringResource(R.string.life_a_wishes_link)) }
+        }
+        AchievementMilestones(month, onGift, goPool)
     }
-    if (month != null) AchievementMilestones(month, onGift)
 }
 
 @Composable
@@ -248,12 +253,17 @@ private fun AchievementStage(week: LifeCycle, emoji: String?, motion: Boolean, o
                             .drawBehind {
                                 val w = size.width
                                 val h = size.height
-                                drawRoundRect(p.card, topLeft = Offset(.07f*w,.25f*h), size = Size(.83f*w,.49f*h),
-                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(.22f*h))
-                                drawCircle(p.card, .27f*h, Offset(.34f*w,.39f*h))
-                                drawCircle(p.card, .28f*h, Offset(.62f*w,.40f*h))
-                                drawCircle(p.card, .068f*h, Offset(.81f*w,.80f*h))
-                                drawCircle(p.card, .035f*h, Offset(.93f*w,.90f*h))
+                                fun cloud(color: Color, edge: Float) {
+                                    drawRoundRect(color, topLeft = Offset(.07f*w-edge,.25f*h-edge),
+                                        size = Size(.83f*w+2*edge,.49f*h+2*edge),
+                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(.22f*h+edge))
+                                    drawCircle(color, .27f*h+edge, Offset(.34f*w,.39f*h))
+                                    drawCircle(color, .28f*h+edge, Offset(.62f*w,.40f*h))
+                                    drawCircle(color, .068f*h+edge, Offset(.81f*w,.80f*h))
+                                    drawCircle(color, .035f*h+edge, Offset(.93f*w,.90f*h))
+                                }
+                                if (p.dark) cloud(p.line, 1.dp.toPx())
+                                cloud(p.card, 0f)
                             }.padding(horizontal = 13.dp, vertical = 10.dp)) {
                             Text(emoji, fontSize = 26.sp)
                         }
@@ -344,13 +354,15 @@ private fun StageGiftBubble(gift: LifeGift, motion: Boolean, modifier: Modifier,
 
 @Composable
 private fun FeaturedGiftArtwork(big: Boolean, ready: Boolean) {
+    val dark = LocalLifePalette.current.dark
     Canvas(Modifier.size(58.dp)) {
         val w = size.width
         val h = size.height
         val edge = if (big) Color(0xFFA56339) else Color(0xFF4D7867)
         val middle = if (big) Color(0xFFE7A859) else Color(0xFFA1CDB5)
-        val bright = if (big) Color(0xFFFFE0A8) else Color(0xFFD5EADB)
-        val belt = Color(0xFFF5D794)
+        val bright = if (big) { if (dark) Color(0xFFDCB77F) else Color(0xFFFFE0A8) }
+            else { if (dark) Color(0xFFADC7B8) else Color(0xFFD5EADB) }
+        val belt = if (dark) Color(0xFFC8AF7C) else Color(0xFFF5D794)
         fun point(x: Float, y: Float) = Offset(x * w, y * h)
         fun stroke(a: Offset, b: Offset, color: Color, width: Float) = drawLine(color, a, b, width * w, StrokeCap.Round)
         drawOval(edge.copy(alpha = .12f), topLeft = point(.12f, .76f), size = Size(.76f*w, .12f*h))
@@ -385,7 +397,7 @@ private fun AchievementProgress(value: Float, color: Color = LocalLifePalette.cu
 }
 
 @Composable
-private fun AchievementMilestones(month: LifeCycle, onGift: (LifeGift) -> Unit) {
+private fun AchievementMilestones(month: LifeCycle, onGift: (LifeGift) -> Unit, goPool: () -> Unit) {
     val p = LocalLifePalette.current
     val slots = month.slots.sortedBy { it.level ?: Int.MAX_VALUE }
     val next = slots.firstOrNull { !it.claimed && !it.eligible }?.slotId
@@ -431,14 +443,14 @@ private fun AchievementMilestones(month: LifeCycle, onGift: (LifeGift) -> Unit) 
                     LifeSmall(stringResource(R.string.life_a_level, level))
                 }
                 Spacer(Modifier.width(21.dp))
-                AchievementMilestoneCard(gift, look, Modifier.weight(1f), onGift)
+                AchievementMilestoneCard(gift, look, Modifier.weight(1f), onGift, goPool)
             }
         }
     }
 }
 
 @Composable
-private fun AchievementMilestoneCard(gift: LifeGift, look: AchievementLook, modifier: Modifier, onGift: (LifeGift) -> Unit) {
+private fun AchievementMilestoneCard(gift: LifeGift, look: AchievementLook, modifier: Modifier, onGift: (LifeGift) -> Unit, goPool: () -> Unit) {
     val p = LocalLifePalette.current
     if (look == AchievementLook.Locked) {
         Row(modifier.heightIn(min = 70.dp), verticalAlignment = Alignment.CenterVertically,
@@ -479,7 +491,7 @@ private fun AchievementMilestoneCard(gift: LifeGift, look: AchievementLook, modi
                 ready -> Button({ onGift(gift) }) { Text(stringResource(R.string.life_a_open)) }
                 look == AchievementLook.Claimed -> TextButton({ onGift(gift) }) { Text(stringResource(R.string.life_a_review)) }
                 gift.status == "failed" -> TextButton({ onGift(gift) }) { Text(stringResource(R.string.life_a_retry)) }
-                gift.status == "empty_pool" -> TextButton({ onGift(gift) }) { Text(stringResource(R.string.life_a_wishes_link)) }
+                gift.status == "empty_pool" -> TextButton(goPool) { Text(stringResource(R.string.life_a_wishes_link)) }
             }
         }
     }
@@ -576,11 +588,11 @@ private fun AchievementBadgeCollection(overview: LifeAchievementOverview) {
             else if (maxWidth >= 240.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.75f) 2 else 1
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
             overview.badgeCollection.sortedBy { it.level }.chunked(columns).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { badge ->
                         val p = LocalLifePalette.current
                         Surface(
-                            modifier = Modifier.weight(1f).heightIn(min = 155.dp),
+                            modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 155.dp),
                             shape = RoundedCornerShape(14.dp), color = p.card,
                             border = androidx.compose.foundation.BorderStroke(1.dp, p.line),
                         ) {

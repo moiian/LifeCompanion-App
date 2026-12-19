@@ -133,6 +133,24 @@ test('publish, likes, threaded comments, notices and deletion obey ownership',as
   assert.deepEqual(expect(await call('GET','/notices'),200).notices,[]);
 });
 
+test('bodyless mutations accept a legacy form header; actual entities still require bounded JSON',async t=>{
+  const {call,store}=await fixture(t);
+  const own=await post(call,{text:'fixture'});
+  store.comment({actor:'alpha',postId:own.id,text:'notice fixture'});
+  const postPath='/posts/'+own.id,like=postPath+'/like',headers={'content-type':'application/x-www-form-urlencoded'};
+  assert.equal(expect(await call('POST',like,{headers}),200).post.likedByMe,true);
+  assert.deepEqual(expect(await call('POST','/notices/read',{headers}),200),{unreadNoticeCount:0});
+  assert.equal(expect(await call('DELETE',like,{headers}),200).post.likedByMe,false);
+  for(const url of [like,'/notices/read']) {
+    expect(await call('POST',url,{headers,raw:'{}'}),415,'CIRCLE_JSON_REQUIRED');
+    expect(await call('POST',url,{headers:{'content-type':''},raw:'{}'}),415,'CIRCLE_JSON_REQUIRED');
+  }
+  for(const length of [{}, {'content-length':'32769'}])
+    expect(await call('POST',like,{headers:{...headers,...length},raw:'x'.repeat(32769)}),413,'CIRCLE_REQUEST_TOO_LARGE');
+  assert.equal(store.get(own.id).likedByMe,false);
+  assert.deepEqual(expect(await call('DELETE',postPath,{headers}),200),{deleted:true});
+});
+
 test('profile policy, authenticated photos, stored references and backup setting shape',async t=>{
   const {call}=await fixture(t);
   expect(await call('GET','/profiles/me'),200);

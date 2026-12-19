@@ -30,4 +30,5 @@
     <string name="life_error_backup_missing">没有找到要恢复的云端备份。</string>
     <string name="life_error_rate">同步请求过于频繁，请稍后重试。</string>
     <string name="life_error_generic">操作未完成，请重试。</string>
+    <string name="life_restore_plan_required">请先使用上方「同步生活数据」恢复生活计划与账本。</string>
 </resources>

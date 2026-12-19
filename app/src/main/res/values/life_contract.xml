@@ -30,4 +30,5 @@
     <string name="life_error_backup_missing">The cloud backup to restore could not be found.</string>
     <string name="life_error_rate">Too many sync requests. Try again shortly.</string>
     <string name="life_error_generic">The operation could not be completed. Try again.</string>
+    <string name="life_restore_plan_required">Use “Sync life data” above to restore your plan and ledger first.</string>
 </resources>

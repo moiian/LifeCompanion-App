@@ -60,7 +60,7 @@ internal fun LifeWords.syncReason(key:String):String = when(key) {
 }
 
 @Composable internal fun LifeSyncPage(
-    connection:LifeConnectionView?,busy:Boolean,onStatus:()->Unit,onOpenSettings:(()->Unit)?,
+    connection:LifeConnectionView?,hasPlan:Boolean,busy:Boolean,onStatus:()->Unit,onOpenSettings:(()->Unit)?,
     onSync:()->Unit,onRecover:()->Unit,onAbandon:(JSONObject)->Unit,onAdvanced:()->Unit,
     onRequirements:()->Unit,onFeedback:()->Unit,onScope:(String)->Unit,onRestore:()->Unit
 ) {
@@ -117,7 +117,8 @@ internal fun LifeWords.syncReason(key:String):String = when(key) {
         LifeRow(l(R.string.life_u_d03ea3f8),enabled=!busy,onClick=onFeedback)
         LifeRow(l(R.string.life_u_8c88b69a),enabled=connected&&pending==null&&!busy){onScope("plan")}
         LifeRow(l(R.string.life_u_35b3562e),enabled=connected&&pending==null&&!busy){onScope("ledger")}
-        LifeRow(l(R.string.life_u_fb9386bb),enabled=connected&&pending==null&&!busy,onClick=onRestore)
+        LifeRow(l(R.string.life_u_fb9386bb),sub=if(hasPlan) "" else l(R.string.life_restore_plan_required),
+            enabled=hasPlan&&connected&&pending==null&&!busy,onClick=onRestore)
         LifeRow(l(R.string.life_u_ce93882b),enabled=!busy,onClick=onAdvanced)
     }
 }
@@ -181,9 +182,8 @@ internal fun lifeTaskRule(t:JSONObject,w:LifeWords):String {
     val l=w::r
     val schedule=when(t.optString("repeat")) {
         "weekly" -> l(R.string.life_u_d6951da1)+" "+(t.optJSONArray("weekdays")?.let { a -> (0 until a.length()).map { i ->
-            val d=a.optInt(i);if(w.chinese)listOf("一","二","三","四","五","六","日").getOrElse(d-1){d.toString()}
-            else listOf("Mon","Tue","Wed","Thu","Fri","Sat","Sun").getOrElse(d-1){d.toString()}
-        }.joinToString(",") }.orEmpty())
+            a.optInt(i)
+        }.let { LifeUiPolicy.weekdayLabels(it,w.chinese) } }.orEmpty())
         "weekly_count"->l(R.string.life_daily_repeat_week_count)
         "once"->t.optString("date")
         else->l(R.string.life_u_7e7ba704)

@@ -169,7 +169,9 @@ fun NativeAppShell(
         }
     }
     var settingsRoot by rememberSaveable { mutableStateOf(true) }
-    var checkInSubpage by rememberSaveable { mutableStateOf(false) }
+    // The Life entry owns this flag across a detour to repository management.
+    val checkInSubpage = if (route == "check-in") entry?.savedStateHandle
+        ?.getStateFlow("lifeSubpage", false)?.collectAsStateWithLifecycle()?.value == true else false
     var settingsBottomInset by remember { mutableStateOf(0.dp) }
     val shellDensity = LocalDensity.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -381,7 +383,6 @@ fun NativeAppShell(
     }
     LaunchedEffect(route) {
         if (route == null) return@LaunchedEffect
-        if (route != "check-in") checkInSubpage = false
         if (route == "share") shareWasOpen = true
         else if (shareWasOpen) { shareWasOpen = false; if (shareModel.state.value.visible) shareModel.cancel() }
         if (route == "permissions") permissionWasOpen = true
@@ -636,9 +637,9 @@ fun NativeAppShell(
                     onOpenCircle = { openCircle() }, circleUnread = circleUnread, onAddCompanion = { open("new-companion") },
                     onOpenTasks = { open("workbench") }, taskUnreadCount = taskUnreadCount)
             }
-            composable("check-in") {
+            composable("check-in") { lifeEntry ->
                 NativeCheckInScreen(
-                    onSubpageChanged = { checkInSubpage = it },
+                    onSubpageChanged = { subpage -> lifeEntry.savedStateHandle["lifeSubpage"] = subpage },
                     onOpenDataSettings = { open("settings-data-repository") },
                 )
             }

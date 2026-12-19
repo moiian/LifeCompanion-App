@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,9 +66,11 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     val snackbar=remember {SnackbarHostState()}
     val w=lifeWords();val l=w::r;val colors=LocalLifePalette.current
     val rootPages=LifeUiPolicy.rootPages
-    var root by rememberSaveable {mutableStateOf("today")}
-    var page by remember {mutableStateOf(root)}
-    val stack=remember {mutableStateListOf<String>()}
+    var trail by rememberSaveable(stateSaver=listSaver<List<String>,String>(
+        save={ LifeUiPolicy.restorableTrail(it) },restore={ LifeUiPolicy.restorableTrail(it) }
+    )) {mutableStateOf(listOf("today"))}
+    // Read the live trail even when pop() and go() run before the next composition.
+    val page by remember { derivedStateOf { trail.last() } }
     var view by remember {mutableStateOf<JSONObject?>(null)}
     var busy by remember {mutableStateOf(false)}
     var error by remember {mutableStateOf<Int?>(null)}
@@ -86,6 +89,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     var retryCheck by remember {mutableStateOf<JSONObject?>(null)}
 
     var history by remember {mutableStateOf<JSONObject?>(null)}
+    var historyKind by remember {mutableStateOf<String?>(null)}
     var entries by remember {mutableStateOf(emptyList<JSONObject>())}
     var statId by remember {mutableStateOf<String?>(null)}
     var statData by remember {mutableStateOf<JSONObject?>(null)}
@@ -125,13 +129,11 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     fun go(dest:String) {
         if(page==dest)return
         closeLayers();error=null
-        if(dest in rootPages){root=dest;stack.clear()}else stack.add(page)
-        page=dest
+        trail=if(dest in rootPages) listOf(dest) else trail+dest
     }
     fun pop() {
         closeLayers()
-        page=if(stack.isNotEmpty()) stack.removeAt(stack.lastIndex) else root
-        if(page in rootPages)root=page
+        if(trail.size>1)trail=trail.dropLast(1)
     }
     fun returnToSync() {
         if(page=="review"||page=="restore-review")pop()
@@ -149,18 +151,20 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     }
     suspend fun loadHistory(reset:Boolean) {
         val previous=history
-        val request=JSONObject().put("kind",recordKind).put("limit",50)
+        val kind=recordKind
+        val request=JSONObject().put("kind",kind).put("limit",50)
         if(!reset) {
+            if(kind!=historyKind)return
             val next=previous?.nextOffset()?:return
             request.put("offset",next).put("snapshot",previous.getString("snapshot"))
         }
         try {
             val data=local.history(request)
-            history=data;entries=if(reset)data.objects("entries") else entries+data.objects("entries")
+            history=data;historyKind=kind;entries=if(reset)data.objects("entries") else entries+data.objects("entries")
         } catch(e:NativeApiException) {
             if(e.code!="LIFE_HISTORY_CONFLICT"||reset)throw e
-            val data=local.history(JSONObject().put("kind",recordKind).put("limit",50))
-            history=data;entries=data.objects("entries")
+            val data=local.history(JSONObject().put("kind",kind).put("limit",50))
+            history=data;historyKind=kind;entries=data.objects("entries")
             notify(l(R.string.life_u_63fa1d65))
         }
     }
@@ -185,7 +189,8 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         onMutated={reload();history=null;entries=emptyList()},onError={error=lifeErrorResource(it)})
     val inputBlocked=busy||achievement.busy
     fun openRecords(kind:String=recordKind) {
-        recordKind=kind;history=null;entries=emptyList();go("records")
+        if(inputBlocked)return
+        recordKind=kind;go("records")
         launchAction{loadHistory(true)}
     }
     fun openStats(row:JSONObject) {
@@ -211,7 +216,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         launchAction {
             val result=if(e.task) {
                 if(e.needsGoal)local.editPlan(e.planPayload(view?.optJSONObject("requirements")?.optLong("revision")?:1L),e.revision)
-                else local.editTask(e.taskPayload(),e.revision)
+                else local.editTask(e.taskPayload(),e.revision,resetXp=e.resetXp)
             } else local.rewardAction(e.rewardPayload())
             view=result.getJSONObject("view");editor=null;pop();notify(l(R.string.life_u_d44ad77b))
         }
@@ -458,10 +463,13 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         }
     }
 
-    LaunchedEffect(Unit){launchAction{reload();if(page=="records")loadHistory(true)}}
+    LaunchedEffect(Unit){launchAction{
+        reload()
+        if(page=="records")loadHistory(true)
+        if(page=="sync")refreshConnection()
+    }}
     val subpage=page !in rootPages
-    LaunchedEffect(subpage){onSubpageChanged?.invoke(subpage)}
-    DisposableEffect(Unit){onDispose{onSubpageChanged?.invoke(false)}}
+    SideEffect { onSubpageChanged?.invoke(subpage) }
     BackHandler(enabled=subpage||page!="today"||activeTask!=null||activeReward!=null||inputBlocked){navigateBack()}
     val scroll=rememberScrollState()
     LaunchedEffect(page){scroll.scrollTo(0)}
@@ -541,7 +549,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                         onTask=::clickTask,onLong={activeTask=if(activeTask==it)null else it},onEdit=::editRow,onStats=::openStats,onUndo=::undoRow)
                     "shop"->LifeShopPage(v,activeReward,busy,onOpen={activeReward=it},onRecords={openRecords("redeem")},
                         onEdit={openEditor(false,it)},onRedeem=::redeemReward,onRefund=::refundReceipt)
-                    "records"->LifeRecordsPage(history,entries,recordKind,busy,onSelect=::openRecords,
+                    "records"->LifeRecordsPage(history,entries,recordKind,historyKind,busy,onSelect=::openRecords,
                         onMore={launchAction{loadHistory(false)}},onReload={launchAction{loadHistory(true)}},onRefund=::refundReceipt)
                     in lifeAchievementDestinations->LifeAchievementDestination(page,achievement,::go,::pop,System.identityHashCode(v))
                     "plan"->{
@@ -659,7 +667,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                                 }}
                             }
                         }
-                        LifeSyncPage(connection,busy,onStatus={launchAction{refreshConnection()}},onOpenSettings=onOpenDataSettings,
+                        LifeSyncPage(connection,plan!=null,busy,onStatus={launchAction{refreshConnection()}},onOpenSettings=onOpenDataSettings,
                             onSync={startSync()},onRecover=::recoverSync,onAbandon=::abandonSync,onAdvanced={go("advanced")},
                             onRequirements=::openRequirements,onFeedback={lastFeedback=null;go("feedback")},onScope={startSync(it)},onRestore=::previewRestore)
                     }

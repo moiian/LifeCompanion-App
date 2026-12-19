@@ -25,8 +25,9 @@
     <string name="life_daily_repeat_week_count">每周累计次数</string>
     <string name="life_daily_week_target">每周目标次数</string>
     <string name="life_daily_repeat_invalid">请选择生效的任务周期。</string>
-    <string name="life_daily_xp_help">默认 XP 是单次金币的 10 倍。</string>
-    <string name="life_daily_xp_invalid">请输入 1 至 100,000 XP；从未设置过单次 XP 的任务也可使用默认值。</string>
+    <string name="life_daily_xp_help">清空 XP 可跟随默认值：单次金币的 10 倍。</string>
+    <string name="life_once_target">目标完成次数</string>
+    <string name="life_daily_xp_invalid">请输入 1 到 100000 的 XP，或清空以使用默认值。</string>
     <string name="life_daily_week_count">%1$d/%2$d 次</string>
     <string name="life_daily_unknown_record">生活记录</string>
 </resources>

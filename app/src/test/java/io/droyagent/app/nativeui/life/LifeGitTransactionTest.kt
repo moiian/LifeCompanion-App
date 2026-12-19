@@ -30,7 +30,7 @@ class LifeGitTransactionTest {
     private fun doc(name: String) = JSONObject().put("sample", true).put("fixture", name)
     private fun entry(path: String, sha: String, mode: String = "100644", type: String = "blob") =
         JSONObject().put("path", path).put("mode", mode).put("type", type).put("sha", sha)
-    private inner class Fixture {
+    private inner class Fixture(planDocument: JSONObject = doc("existing")) {
         var head = a
         var patches = 0
         var failAfterPatch = false
@@ -41,7 +41,7 @@ class LifeGitTransactionTest {
         val bytes = mutableMapOf<String, ByteArray>()
         val newEntries = linkedMapOf<String, JSONObject>()
         val reads = mutableListOf<String>()
-        val first = doc("existing").toString().toByteArray().also { bytes[sha(it)] = it }
+        val first = planDocument.toString().toByteArray().also { bytes[sha(it)] = it }
         val planSha = sha(first)
         val client = LifeGitClient { config, path, method, body -> request(config, path, method, body) }
         private fun taskOld() = listOf(entry("plan.json", planSha, if (symbolicPlan) "120000" else "100644"),
@@ -126,6 +126,36 @@ class LifeGitTransactionTest {
         try { operation(); fail("Expected " + code) }
         catch (e: LifeSyncException) { assertEquals(code, e.code) }
     }
+    @Test fun advancedRestoreRequiresAPlanButMissingRemoteSampleKeyDoesNotThrow() = runBlocking {
+        for (view in listOf(JSONObject(),JSONObject().put("plan",JSONObject.NULL))) {
+            try { requireLocalPlanForLedgerRestore(view);fail("No local plan") }
+            catch (e:LifeSyncException) {
+                assertEquals("LIFE_RESTORE_PLAN_REQUIRED",e.code)
+                assertEquals(io.droyagent.app.R.string.life_restore_plan_required,lifeErrorResource(e))
+            }
+        }
+        val plan=JSONObject().put("sample",false)
+        assertSame(plan,requireLocalPlanForLedgerRestore(JSONObject().put("plan",plan)))
+        val f=Fixture(JSONObject().put("fixture","missing sample flag"))
+        assertFalse(f.client.snapshot(cfg,null).sample)
+        assertEquals(0,f.patches)
+    }
+
+    @Test fun explicitXpResetFlagIsOptInAndNotStoredInTheTask() = runBlocking {
+        val sent=mutableListOf<JSONObject>()
+        val client=NativeLifeClient { path,method,body ->
+            assertEquals("/droy/native/life/edit-task",path);assertEquals("POST",method)
+            sent+=body!!
+            JSONObject().put("ok",true).put("result",JSONObject())
+        }
+        val task=JSONObject().put("id","test-task").put("points",3)
+        client.editTask(task,2);client.editTask(task,2,resetXp=true)
+        assertFalse(sent[0].has("resetXp"))
+        assertTrue(sent[1].getBoolean("resetXp"))
+        assertFalse(sent[1].getJSONObject("task").has("xp"))
+        assertFalse(task.has("resetXp"))
+    }
+
     @Test fun fourDocumentsOneNonForcedRefAndUnrelatedFilesPreserved() = runBlocking {
         val f = Fixture()
         val preview = f.client.snapshot(cfg, true)

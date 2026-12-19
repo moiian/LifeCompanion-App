@@ -10,7 +10,7 @@ export function upgradePlan(plan){
   return normalizePlan({...plan,schema_version:2,tasks:plan.tasks.map(t=>({...t,icon:t.icon??'task',
     category:t.category??'general',target:t.target??1,enabled:t.enabled??true}))});
 }
-export function editPlan(state,input){
+export function editPlan(state,input,resetXpFor=null){
   shape(input,['expectedRevision','plan']);
   const old=state.plan,expected=int(input.expectedRevision,0,Number.MAX_SAFE_INTEGER);
   if(expected!==(old?.revision??0))fail('LIFE_PLAN_CONFLICT');
@@ -21,7 +21,7 @@ export function editPlan(state,input){
   const upgraded=upgradePlan(requested);
   const next=normalizePlan({...upgraded,tasks:upgraded.tasks.map(t=>{
     const xp=previous.get(t.id)?.xp;
-    return t.xp===undefined&&xp!==undefined?{...t,xp}:t;
+    return t.id!==resetXpFor&&t.xp===undefined&&xp!==undefined?{...t,xp}:t;
   })});
   if(old){
     if(next.sample!==old.sample||next.zone!==old.zone||next.requirements_revision<old.requirements_revision)fail('LIFE_PLAN_CONFLICT');
@@ -35,11 +35,14 @@ export function editPlan(state,input){
   applyPlan(state,next);return {changed:true,plan:state.plan};
 }
 export function editTask(state,input){
-  shape(input,['expectedRevision','task']);
+  shape(input,['expectedRevision','task'],['resetXp']);
+  const reset=Object.hasOwn(input,'resetXp') && bool(input.resetXp);
+  if(reset && (!input.task || Object.hasOwn(input.task,'xp')))fail('LIFE_INVALID_DOCUMENT');
   if(!state.plan)fail('LIFE_TASK_NOT_FOUND');
   const plan=upgradePlan(state.plan),index=plan.tasks.findIndex(t=>t.id===input.task?.id);
+  if(reset && index<0)fail('LIFE_TASK_NOT_FOUND');
   if(index<0)plan.tasks.push(input.task);else plan.tasks[index]=input.task;
-  return editPlan(state,{expectedRevision:input.expectedRevision,plan});
+  return editPlan(state,{expectedRevision:input.expectedRevision,plan},reset?input.task.id:null);
 }
 export function savePreferences(state,input){
   shape(input,['layout','sound','haptic','animation']);

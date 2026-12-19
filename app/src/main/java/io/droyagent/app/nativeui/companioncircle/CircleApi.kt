@@ -31,7 +31,7 @@ internal class CircleApi(
         json(page("authors/${id(authorId)}/posts", cursor, limit), parse = CircleJson::feed)
     suspend fun notices(cursor: String? = null, limit: Int = 20): CircleNoticeFeed =
         json(page("notices", cursor, limit), parse = CircleJson::notices)
-    suspend fun markNoticesRead(): Int = json("notices/read", "POST") { it.getInt("unreadNoticeCount") }
+    suspend fun markNoticesRead(): Int = json("notices/read", "POST", JSONObject()) { it.getInt("unreadNoticeCount") }
     suspend fun profile(ownerId: String): CircleProfile = json("profiles/${id(ownerId)}", parse = CircleJson::profile)
     suspend fun updateCoverPreset(ownerId: String, presetId: String?): CircleProfile =
         patchProfile(ownerId, "coverPresetId", presetId)
@@ -65,7 +65,9 @@ internal class CircleApi(
     ) { CircleJson.post(it.getJSONObject("post")) }
     suspend fun deletePost(postId: String) = json("posts/${id(postId)}", "DELETE") { Unit }
     suspend fun setLiked(postId: String, liked: Boolean): CirclePost =
-        json("posts/${id(postId)}/like", if (liked) "POST" else "DELETE") { CircleJson.post(it.getJSONObject("post")) }
+        json("posts/${id(postId)}/like", if (liked) "POST" else "DELETE", if (liked) JSONObject() else null) {
+            CircleJson.post(it.getJSONObject("post"))
+        }
     suspend fun addComment(postId: String, text: String, replyToCommentId: String? = null): CircleComment =
         json("posts/${id(postId)}/comments", "POST", JSONObject().put("text", text).apply {
             if (replyToCommentId != null) put("replyToCommentId", id(replyToCommentId))

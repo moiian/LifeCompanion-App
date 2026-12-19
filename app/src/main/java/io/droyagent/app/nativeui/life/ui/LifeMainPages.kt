@@ -3,7 +3,6 @@ package io.droyagent.app.nativeui.life.ui
 import io.droyagent.app.R
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -67,12 +66,12 @@ import java.time.LocalDate
         val columns=LifeUiPolicy.gridColumns(maxWidth.value,androidx.compose.ui.platform.LocalDensity.current.fontScale)
         Column(verticalArrangement=Arrangement.spacedBy(9.dp)) {
             daily.chunked(columns).forEach { group ->
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                     group.forEach { row ->
                         val id=row.optString("id")
                         key(id) {
                             LifeTaskCard(row,horizontal=columns==1,weekly=false,expanded=activeTask==id,busy=busy,
-                                canEdit=id in tasks,modifier=Modifier.weight(1f),
+                                canEdit=id in tasks,modifier=Modifier.weight(1f).fillMaxHeight(),
                                 onClick={if(activeTask!=null)onClose() else onTask(row)},onLong={onLong(id)},
                                 onEdit={onEdit(row)},onStats={onStats(row)},onUndo={onUndo(row)},onClose=onClose)
                         }
@@ -102,19 +101,24 @@ import java.time.LocalDate
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun LifeTaskCredit(points:Int,xp:Int,horizontal:Boolean) {
     val p=LocalLifePalette.current
     val earned=signed(points)
     val description=androidx.compose.ui.res.stringResource(R.string.life_daily_coins_delta,earned)
-    FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp,if(horizontal)Alignment.Start else Alignment.CenterHorizontally),
-        verticalArrangement=Arrangement.spacedBy(1.dp),modifier=Modifier.fillMaxWidth()) {
+    val xpLabel=androidx.compose.ui.res.stringResource(R.string.life_daily_xp_delta,signed(xp))
+    val coins:@Composable ()->Unit = {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp),
             modifier=Modifier.clearAndSetSemantics { contentDescription=description }) {
             LifeArtwork("coins",15.dp)
-            Text(earned,color=p.gold,fontWeight=FontWeight.Normal,fontSize=11.sp)
+            Text(earned,color=p.gold,fontWeight=FontWeight.Normal,fontSize=11.sp,maxLines=1)
         }
-        LifeSmall("· "+androidx.compose.ui.res.stringResource(R.string.life_daily_xp_delta,signed(xp)))
+    }
+    if(horizontal) Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically) {
+        coins()
+        Text("· "+xpLabel,color=p.muted,fontSize=12.sp,maxLines=1)
+    } else Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(2.dp)) {
+        coins()
+        LifeSmall(xpLabel)
     }
 }
 
@@ -135,11 +139,12 @@ import java.time.LocalDate
     }
     val minHeight=if(horizontal) 94.dp else 125.dp
     val points=row.optInt("points"); val xp=row.optInt("xp",LifeUiPolicy.defaultXp(points))
-    Surface(modifier.heightIn(min=minHeight).testTag("life-task-"+row.optString("id")),
+    val gridHeight=if(horizontal) Modifier else Modifier.fillMaxHeight()
+    Surface(modifier.then(gridHeight).heightIn(min=minHeight).testTag("life-task-"+row.optString("id")),
         color=if(done)p.done else p.card,shape=RoundedCornerShape(16.dp),
         border=androidx.compose.foundation.BorderStroke(1.dp,p.line),shadowElevation=if(p.dark)0.dp else 1.dp) {
-        Box(Modifier.fillMaxWidth().heightIn(min=minHeight)) {
-            val body=Modifier.fillMaxWidth().heightIn(min=minHeight).align(Alignment.Center).then(
+        Box(Modifier.fillMaxWidth().then(gridHeight).heightIn(min=minHeight)) {
+            val body=Modifier.fillMaxWidth().then(gridHeight).heightIn(min=minHeight).align(Alignment.Center).then(
                 if(expanded) Modifier.clearAndSetSemantics {} else Modifier.combinedClickable(
                     enabled=!busy,
                     onClickLabel=l(if(done||archive)R.string.life_daily_task_detail else R.string.life_daily_complete),
@@ -266,7 +271,7 @@ import java.time.LocalDate
 }
 
 @Composable internal fun LifeRecordsPage(
-    data:JSONObject?,entries:List<JSONObject>,selected:String,busy:Boolean,onSelect:(String)->Unit,
+    data:JSONObject?,entries:List<JSONObject>,selected:String,loadedKind:String?,busy:Boolean,onSelect:(String)->Unit,
     onMore:()->Unit,onReload:()->Unit,onRefund:(JSONObject)->Unit
 ) {
     val w=lifeWords();val l=w::r
@@ -288,7 +293,7 @@ import java.time.LocalDate
     }
     LifeSegments(listOf(l(R.string.life_u_ef22c1d2),l(R.string.life_u_5e361ba4),l(R.string.life_u_7571522c),l(R.string.life_daily_achievements)),
         LifeUiPolicy.recordKinds.indexOf(selected).coerceAtLeast(0),!busy){onSelect(LifeUiPolicy.recordKinds[it])}
-    if(data!=null) {
+    if(data!=null && loadedKind==selected) {
         LifeRecordRows(entries,data.optString("zone"),data.optString("day"),busy,onRefund)
         if(data.nextOffset()!=null) LifeButton(l(R.string.life_u_1ad89e21),!busy,modifier=Modifier.fillMaxWidth(),onClick=onMore)
         LifeSmall(entries.size.toString()+"/"+data.optInt("total")+" "+l(R.string.life_u_d9009591))
