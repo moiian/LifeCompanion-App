@@ -26,8 +26,9 @@
     <string name="life_daily_repeat_week_count">Weekly total</string>
     <string name="life_daily_week_target">Check-ins per week</string>
     <string name="life_daily_repeat_invalid">Choose a supported schedule.</string>
-    <string name="life_daily_xp_help">Default XP is ten times the coin reward.</string>
-    <string name="life_daily_xp_invalid">Enter 1 to 100,000 XP, or keep the default if XP has never been set.</string>
+    <string name="life_daily_xp_help">Clear XP to use the default: ten times the coin reward.</string>
+    <string name="life_once_target">Target count</string>
+    <string name="life_daily_xp_invalid">Enter 1 to 100,000 XP, or clear it to use the default.</string>
     <string name="life_daily_week_count">%1$d/%2$d check-ins</string>
     <string name="life_daily_unknown_record">Life activity</string>
 </resources>

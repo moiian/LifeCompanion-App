@@ -11,6 +11,14 @@ internal object LifeUiPolicy {
     val periods=listOf("daily","weekly","weekly_count","once")
     val recordKinds=listOf("all","check_in","redeem","achievement")
 
+    // Only recover screens that can be rebuilt from a fresh local read. Never save
+    // an editor buffer, Git preview, confirmation, or other transient payload.
+    fun restorableTrail(pages:List<String>):List<String> {
+        val root=pages.firstOrNull()?.takeIf { it in rootPages } ?: return listOf("today")
+        val safe=setOf("settings","plan","sync","advanced","archived","badges","wishes","seasons","feedback")
+        return listOf(root)+pages.drop(1).takeWhile { it in safe }
+    }
+
     fun gridColumns(widthDp:Float,fontScale:Float):Int =
         if(widthDp < 270f || fontScale >= 1.8f) 1
         else if(widthDp < 330f || fontScale >= 1.3f) 2 else 3
@@ -35,13 +43,24 @@ internal object LifeUiPolicy {
     fun progress(count:Int,target:Int):Float = if(target>0) (count.toFloat()/target).coerceIn(0f,1f) else 0f
 
     fun defaultXp(points:Int):Int = points.coerceIn(0,1000)*10
-    fun validXpEdit(override:String?,originallyExplicit:Boolean):Boolean =
-        if(override.isNullOrEmpty()) !originallyExplicit else override.toIntOrNull()?.let { it in 1..MAX_TASK_XP }==true
+    fun validXpEdit(override:String?):Boolean =
+        override == null || override.toIntOrNull()?.let { it in 1..MAX_TASK_XP }==true
 
-    /** A null override stays inferred. An inferred zero is never sent as an explicit XP value. */
-    fun writeXp(task:JSONObject,override:String?,originallyExplicit:Boolean) {
-        require(validXpEdit(override,originallyExplicit))
-        if(!override.isNullOrEmpty()) task.put("xp",override.toInt())
+    fun xpInput(value:String):String? = value.filter { it in '0'..'9' }.ifEmpty { null }
+    fun previewXp(override:String?,points:String):String = override ?: defaultXp(points.toIntOrNull() ?: 0).toString()
+
+    /** No explicit zero: missing XP tracks future coin edits and is never stored as a fixed 10x value. */
+    fun writeXp(task:JSONObject,override:String?) {
+        require(validXpEdit(override))
+        if(override==null) task.remove("xp") else task.put("xp",override.toInt())
+    }
+
+    fun weekdayLabels(days:Iterable<Int>,chinese:Boolean):String {
+        val locale=if(chinese) java.util.Locale.SIMPLIFIED_CHINESE else java.util.Locale.ENGLISH
+        val style=if(chinese) java.time.format.TextStyle.NARROW else java.time.format.TextStyle.SHORT
+        return days.filter { it in 1..7 }.distinct().sorted().joinToString(if(chinese) "、" else ", ") {
+            java.time.DayOfWeek.of(it).getDisplayName(style,locale)
+        }
     }
 
     fun recordGroups(entries:List<JSONObject>):Map<String,List<JSONObject>> =

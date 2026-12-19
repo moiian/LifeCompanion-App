@@ -127,6 +127,7 @@ internal fun lifeErrorCodeResource(code: String?): Int = when (code) {
     "LIFE_WISH_EXISTS", "LIFE_TASK_ID_REUSED", "LIFE_SAMPLE_ID_CONFLICT" -> R.string.life_error_already_exists
     "LIFE_INVALID_ACHIEVEMENT", "LIFE_INVALID_DOCUMENT", "LIFE_ZONE_CONFLICT", "LIFE_PLAN_SCHEMA_DOWNGRADE", "LIFE_SCHEMA_UNSUPPORTED" -> R.string.life_error_invalid
     "LIFE_EVENT_CONFLICT", "LIFE_HISTORY_CONFLICT", "LIFE_LEDGER_CONFLICT", "LIFE_PLAN_CONFLICT", "LIFE_REQUIREMENTS_CONFLICT", "LIFE_REWARD_CONFLICT", "LIFE_STALE_DAY", "LIFE_STALE_PLAN", "LIFE_SYNC_CONFLICT", "LIFE_GIT_CONFLICT" -> R.string.life_error_refresh
+    "LIFE_RESTORE_PLAN_REQUIRED" -> R.string.life_restore_plan_required
     "LIFE_PLAN_REQUIRED", "LIFE_SOURCE_REQUIRED" -> R.string.life_error_plan
     "LIFE_REWARD_BALANCE" -> R.string.life_error_balance
     "LIFE_ALREADY_REFUNDED" -> R.string.life_error_already_refunded

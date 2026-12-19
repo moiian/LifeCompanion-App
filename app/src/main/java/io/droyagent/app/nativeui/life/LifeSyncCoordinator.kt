@@ -32,7 +32,7 @@ internal class LifeSyncCoordinator(
         return LifeConnectionView(connection, local.syncStatus(connection.repositoryId))
     }
     private fun preferredSample(view: JSONObject): Boolean? =
-        view.optJSONObject("plan")?.getBoolean("sample") ?: view.optJSONObject("requirements")?.getBoolean("sample")
+        view.optJSONObject("plan")?.optBoolean("sample", false) ?: view.optJSONObject("requirements")?.optBoolean("sample", false)
 
     /** scope=all is the only primary sync action. Advanced operations use the
      * same planner and CAS, but select exactly one document. choices are
@@ -87,9 +87,9 @@ internal class LifeSyncCoordinator(
      * feedback and no automatic historical check-in encouragement. */
     suspend fun previewRestore(): LifeLedgerRestorePreview = gate.withLock { shared.withVerified { cfg ->
         if (!local.syncStatus(cfg.id).isNull("pending")) throw LifeSyncException("LIFE_SYNC_PENDING")
-        val plan = local.view().optJSONObject("plan") ?: throw LifeSyncException("LIFE_TASK_NOT_FOUND")
+        val plan = requireLocalPlanForLedgerRestore(local.view())
         val config = LifeGitConfig(cfg.repository, cfg.id, cfg.token)
-        val snapshot = git.snapshot(config, plan.getBoolean("sample"))
+        val snapshot = git.snapshot(config, plan.optBoolean("sample", false))
         val file = LifeFile.ledger(snapshot.sample)
         val remote = snapshot.files[file] ?: throw LifeSyncException("LIFE_GIT_MISSING")
         val feedback = snapshot.files[LifeFile.FEEDBACK]?.json
@@ -112,6 +112,9 @@ internal class LifeSyncCoordinator(
         }
     }
 }
+
+internal fun requireLocalPlanForLedgerRestore(view: JSONObject): JSONObject =
+    view.optJSONObject("plan") ?: throw LifeSyncException("LIFE_RESTORE_PLAN_REQUIRED")
 
 /** Called only inside the credential lock, after the user confirmed this exact preview.
  * Preflight and final Git proofs are equally mandatory for a download-only recovery. */

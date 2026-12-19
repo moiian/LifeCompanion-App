@@ -13,12 +13,13 @@ function fields(value, allowed, required=[]) {
 }
 async function body(req,max=32*1024) {
   const input=[], mime=req.headers['content-type']??'';
-  if(mime&&!/^application\/json(?:\s*;|$)/i.test(mime))throw circleError('CIRCLE_JSON_REQUIRED',415);
   if(Number(req.headers['content-length'])>max)throw circleError('CIRCLE_REQUEST_TOO_LARGE',413);
   let n=0;
   for await(const chunk of req.iterator({destroyOnReturn:false})){const buf=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);n+=buf.length;
     if(n>max)throw circleError('CIRCLE_REQUEST_TOO_LARGE',413); input.push(buf);}
+  // Android may supply its default form header even when no entity was sent.
   if(!n)return {};
+  if(!/^application\/json(?:\s*;|$)/i.test(mime))throw circleError('CIRCLE_JSON_REQUIRED',415);
   try {return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(input)));}
   catch{throw circleError('CIRCLE_INVALID_JSON');}
 }

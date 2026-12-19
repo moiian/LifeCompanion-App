@@ -59,7 +59,7 @@ async function fixture(t) {
     for(let i=0;i<100&&!jobs.has(key);i++)await delay(5);
     const j=jobs.get(key);assert.ok(j);jobs.delete(key);await j.fn();
   }
-  return {rt,call,ok,step,calls,wakes,profile};
+  return {rt,call,ok,step,calls,wakes,profile,jobs};
 }
 test('actual native session boundary: cross-origin, absent token, query strings, methods and extra fields cannot reach achievement writes',async t=>{
   const f=await fixture(t);
@@ -80,6 +80,37 @@ test('actual native session boundary: cross-origin, absent token, query strings,
   assert.deepEqual(initial,{week:null,month:null,historyUnclaimed:0,affect:null});
   assert.equal(badgeCollection.length,10);assert.ok(badgeCollection.every(b=>!b.unlocked&&b.seasonsEarned===0));
   assert.deepEqual(await f.ok('/achievements/history',{}),{items:[],nextOffset:null,total:0});
+});
+
+test('first accepted completion arms the worker without opening achievements; duplicates, undo and foreground chat never start an inference',async t=>{
+  const f=await fixture(t);
+  // Seed in an isolated store without scheduling through the import/edit routes.
+  await f.ok(''); const s=f.rt.lifeCheckIn;
+  let now=time; s.now=()=>now;
+  s.import({...plan,end_date:'2032-03-15'});
+  const day=() => new Date(now).toISOString().slice(0,10);
+  const check=(event_id,type='complete')=>({task_id:'test_task',revision:1,day:day(),type,event_id});
+  const key='life-achievement-claim';
+  const take=async()=>{
+    for(let i=0;i<100&&!f.jobs.has(key);i++)await delay(5);
+    const job=f.jobs.get(key);assert.ok(job,'gift job was armed without achievements UI');f.jobs.delete(key);return job;
+  };
+  f.rt.hasBusyForegroundChat=()=>true;
+  assert.equal((await f.ok('/check-in',check('first'))).receipt.changed,true);
+  assert.equal(f.calls.length,0);
+  await (await take()).fn();
+  assert.equal(f.calls.length,0);
+  assert.equal((await f.ok('/check-in',check('first'))).receipt.changed,false);
+  assert.equal((await f.ok('/check-in',check('second'))).receipt.changed,true);
+  assert.equal((await f.ok('/check-in',check('undo','undo'))).receipt.changed,true);
+  await delay(15); assert.equal(f.jobs.has(key),false);
+  now+=7*86400000;
+  assert.equal((await f.ok('/check-in',check('next_week'))).receipt.changed,true);
+  await (await take()).fn();
+  const committed=s.store.read();
+  assert.equal(committed.achievements.cycles.filter(c=>c.kind==='week').length,2);
+  assert.equal(committed.achievements.cycles.filter(c=>c.kind==='week'&&c.partners.some(Boolean)).length,2);
+  assert.equal(f.calls.length,0); assert.equal(f.wakes.length,0);
 });
 
 test('native UI calls + scheduler + SQLite: secret before reveal, one zero-coin receipt/DM intent after double click, history and old client remain usable',async t=>{

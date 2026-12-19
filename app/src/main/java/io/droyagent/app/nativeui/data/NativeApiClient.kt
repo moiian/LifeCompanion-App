@@ -56,6 +56,20 @@ class NativeApiClient {
     }
 }
 
+/** A JSON write without fields is an empty object; a bodyless DELETE remains a true no-output request. */
+internal fun writeNativeJsonRequest(connection: HttpURLConnection, method: String, body: JSONObject?) {
+    connection.requestMethod = method
+    val json = body?.toString() ?: when (method) {
+        "POST", "PUT", "PATCH" -> "{}"
+        else -> return
+    }
+    val payload = json.toByteArray(StandardCharsets.UTF_8)
+    connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+    connection.doOutput = true
+    connection.setFixedLengthStreamingMode(payload.size)
+    connection.outputStream.use { it.write(payload) }
+}
+
 sealed interface NativeTransportEvent {
     data object Opened : NativeTransportEvent
     data class Frame(val value: JSONObject) : NativeTransportEvent
@@ -110,14 +124,7 @@ class NativeLocalTransport {
         val endpoint = NativeRuntimeHost.connection() ?: throw NativeApiException("runtime_unavailable")
         val connection = endpoint.open(path)
         try {
-            connection.requestMethod = method
-            if (body != null) {
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                val payload = body.toString().toByteArray(StandardCharsets.UTF_8)
-                connection.setFixedLengthStreamingMode(payload.size)
-                connection.outputStream.use { it.write(payload) }
-            }
+            writeNativeJsonRequest(connection, method, body)
             currentCoroutineContext().ensureActive()
             val status = connection.responseCode
             if (status !in 200..299) throw NativeApiException(NativeHttpErrors.code(status,

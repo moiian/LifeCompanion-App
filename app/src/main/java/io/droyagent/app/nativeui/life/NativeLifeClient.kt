@@ -74,8 +74,10 @@ internal class NativeLifeClient(
         JSONObject().put("plan", plan).put("expectedRevision", expectedRevision))
     suspend fun editPlan(plan: JSONObject, expectedRevision: Long) = call("/edit-plan",
         JSONObject().put("plan", plan).put("expectedRevision", expectedRevision))
-    suspend fun editTask(task: JSONObject, expectedRevision: Long) = call("/edit-task",
-        JSONObject().put("task", task).put("expectedRevision", expectedRevision))
+    suspend fun editTask(task: JSONObject, expectedRevision: Long, resetXp: Boolean = false) = call("/edit-task",
+        JSONObject().put("task", task).put("expectedRevision", expectedRevision).apply {
+            if (resetXp) put("resetXp", true)
+        })
     suspend fun checkIn(value: JSONObject) = call("/check-in", value)
     suspend fun rewardAction(value: JSONObject) = call("/reward-action", value)
     suspend fun preferences(value: JSONObject) = call("/preferences", value)
@@ -301,7 +303,7 @@ internal class LifeGitClient(private val fixtureRequest: ((LifeGitConfig, String
         val entries = taskEntries(config, treeEntries(config, tree))
         val plan = optionalPinned(config, LifeFile.PLAN, ref, entries)
         val requirements = optionalPinned(config, LifeFile.REQUIREMENTS, ref, entries)
-        val sample = preferredSample ?: plan?.json?.getBoolean("sample") ?: requirements?.json?.getBoolean("sample") ?: false
+        val sample = preferredSample ?: plan?.json?.optBoolean("sample", false) ?: requirements?.json?.optBoolean("sample", false) ?: false
         val feedback = optionalPinned(config, LifeFile.FEEDBACK, ref, entries)
         val ledger = LifeFile.ledger(sample)
         LifeRemoteSnapshot(config.id, ref, tree, sample, mapOf(LifeFile.PLAN to plan, LifeFile.REQUIREMENTS to requirements,

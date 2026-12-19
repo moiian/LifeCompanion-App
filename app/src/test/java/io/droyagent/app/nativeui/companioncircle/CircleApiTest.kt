@@ -107,6 +107,8 @@ class CircleApiTest {
         assertEquals(setOf("mime", "base64"), calls[0].body!!.keys().asSequence().toSet())
         assertEquals(mediaId, calls[1].body!!.getJSONArray("imageIds").getString(0))
         assertEquals(setOf("text", "imageIds"), calls[1].body!!.keys().asSequence().toSet())
+        for (i in listOf(2, 7)) assertEquals("{}", calls[i].body!!.toString())
+        for (i in listOf(3, 5, 6)) assertNull(calls[i].body)
         assertEquals("comment-2", calls[4].body!!.getString("replyToCommentId"))
         assertEquals(setOf("coverPresetId"), calls[9].body!!.keys().asSequence().toSet())
         assertTrue(calls[10].body!!.has("coverMediaId") && calls[10].body!!.isNull("coverMediaId"))

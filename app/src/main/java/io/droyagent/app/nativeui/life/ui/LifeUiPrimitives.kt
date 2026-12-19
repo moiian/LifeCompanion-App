@@ -164,9 +164,9 @@ internal val LocalLifePalette = staticCompositionLocalOf {
         }
     }
 }
-@Composable internal fun LifeField(label:String,value:String,onChange:(String)->Unit,enabled:Boolean=true,multiline:Boolean=false,max:Int=120) {
+@Composable internal fun LifeField(label:String,value:String,onChange:(String)->Unit,enabled:Boolean=true,multiline:Boolean=false,max:Int=120,placeholder:String?=null) {
     OutlinedTextField(value=value,onValueChange={if(it.length<=max) onChange(it)},modifier=Modifier.fillMaxWidth(),
-        label={Text(label)},enabled=enabled,singleLine=!multiline,minLines=if(multiline) 3 else 1,maxLines=if(multiline) 8 else 1,
+        label={Text(label)},placeholder=placeholder?.let { { Text(it) } },enabled=enabled,singleLine=!multiline,minLines=if(multiline) 3 else 1,maxLines=if(multiline) 8 else 1,
         shape=RoundedCornerShape(8.dp))
 }
 @Composable internal fun LifeToggle(label:String,checked:Boolean,enabled:Boolean=true,onChange:(Boolean)->Unit) {

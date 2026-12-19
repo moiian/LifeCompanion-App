@@ -1,4 +1,5 @@
 import {TextDecoder} from 'node:util';
+import {achievementPeriods} from './life/achievement.mjs';
 import {createLifeAchievements} from './life/achievement-api.mjs';
 import {LifeService} from './life/service.mjs';
 import {MAX_DOCUMENT_BYTES,lifeError} from './life/contract.mjs';
@@ -21,7 +22,15 @@ const codes=new Set(['LIFE_INVALID_DOCUMENT','LIFE_STALE_PLAN','LIFE_PLAN_CONFLI
   'LIFE_ACHIEVEMENT_NOT_READY','LIFE_ACHIEVEMENT_NOT_RETRYABLE','LIFE_WISH_EXISTS','LIFE_WISH_NOT_FOUND','LIFE_WISH_LIMIT']);
 /** Called only after the shared native API's requireMobileSession succeeds. */
 export function createNativeLife(ctx){
-  let service,achievements;
+  let service,achievements,lastGiftPeriod;
+  // Only a newly committed real completion can wake the gift worker. One signal
+  // per local week/month pair suffices; plan/wish edits and retries arm separately.
+  const afterCompletion=receipt=>{
+    const e=receipt.event;
+    if(!receipt.changed || e?.type!=='complete' || e.sample!==false)return;
+    const {week,month}=achievementPeriods(e.day), key=week.key+'/'+month.key;
+    if(key!==lastGiftPeriod){achievements.arm();lastGiftPeriod=key;}
+  };
   const get=()=>{
     const rt=ctx.get?.('droyCompanions')??ctx.droyCompanions;
     if(!rt||rt.closed||typeof rt.directory!=='string'||!rt.maintenance)fail('LIFE_NOT_READY');
@@ -33,7 +42,7 @@ export function createNativeLife(ctx){
       // A failure in the optional life feature must not stop normal chat startup.
       try{get().arm();achievements.arm();}catch{ctx.logger?.warn('LIFE_START_NOT_READY');}
     },
-    dispose(){achievements?.close();service?.close();service=achievements=undefined;},
+    dispose(){achievements?.close();service?.close();service=achievements=lastGiftPeriod=undefined;},
     async handle(req,res,signal){
       try{
         const url=new URL(req.url,'http://127.0.0.1'),path=url.pathname;
@@ -54,12 +63,12 @@ export function createNativeLife(ctx){
             case '/achievements/claim':result=await achievements.claim(input);break;
             case '/preview':result=s.preview(input);break;
             case '/import':s.import(input);result=await s.view();break;
-            case '/action':s.action(input);result=await s.view();break;
+            case '/action':afterCompletion(s.action(input));result=await s.view();break;
             case '/preview-checked':result=s.previewChecked(input);break;
             case '/import-checked':s.importChecked(input);result=await s.view();break;
             case '/edit-plan':{const receipt=s.editPlan(input);result={receipt,view:await s.view()};break;}
             case '/edit-task':{const receipt=s.editTask(input);result={receipt,view:await s.view()};break;}
-            case '/check-in':{const receipt=s.checkIn(input);result={receipt,view:await s.view()};break;}
+            case '/check-in':{const receipt=s.checkIn(input);afterCompletion(receipt);result={receipt,view:await s.view()};break;}
             case '/preferences':s.preferences(input);result=await s.view();break;
             case '/history':result=s.history(input);break;
             case '/statistics':result=s.statistics(input);break;
