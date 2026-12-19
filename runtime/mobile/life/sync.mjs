@@ -1,7 +1,8 @@
 // Deterministic one-click sync planner and durable local receipt. No network or credentials here.
 import {shape,int,bool,id,rev,lifeError,normalizePlan,normalizeRequirements,normalizeLedger,
-  applyPlan,ledgerDocument,feedbackDocument,assertLedgerExtension,assertLegacyFeedback,validInstance,date,timestamp,MAX_DOCUMENT_BYTES} from './contract.mjs';
+  applyPlan,ledgerDocument,feedbackDocument,assertLedgerExtension,assertLegacyFeedback,restoreLedger,validInstance,date,timestamp,MAX_DOCUMENT_BYTES} from './contract.mjs';
 import {hash,equal,upgradePlan} from './product.mjs';
+import {achievementSnapshot,normalizeAchievementSnapshot,restoreAchievementSnapshot} from './achievement-storage.mjs';
 const fail=code=>{throw lifeError(code);};
 const keys=['plan','requirements','feedback','ledger'];
 const sha=x=>{if(typeof x!=='string'||!/^[a-f0-9]{40}$/.test(x))fail('LIFE_INVALID_DOCUMENT');return x;};
@@ -11,9 +12,18 @@ const checked=doc=>{
   return doc;
 };
 const domain=s=>s.plan?.sample??s.requirements?.sample??null;
+function achievementFingerprint(snapshot){
+  if(!hasProgress(snapshot))return null;
+  const stable=(rows,key)=>[...rows].sort((a,b)=>key(a)<key(b)?-1:key(a)>key(b)?1:0);
+  const sample=(row,key)=>(row.sample?'1:':'0:')+key;
+  return {version:snapshot.version,
+    wishes:stable(snapshot.wishes,r=>sample(r,r.id)),cycles:stable(snapshot.cycles,r=>sample(r,r.key)),
+    slots:stable(snapshot.slots,r=>sample(r,r.id)),badges:stable(snapshot.badges,r=>sample(r,r.cycleKey+'-'+r.level))};
+}
 export function localFingerprint(s){
+  const achievements=achievementFingerprint(s.achievements);
   return hash({plan:s.plan,requirements:s.requirements,events:s.events,rewards:s.rewards??[],
-    redemptions:s.redemptions??[],refunds:s.refunds??[]});
+    redemptions:s.redemptions??[],refunds:s.refunds??[],...(achievements?{achievements}:{})});
 }
 function syncState(s){
   return s.sync??={baselines:[],pending:null,last:null};
@@ -52,7 +62,7 @@ function normalizeRemote(input){
   const docs={plan:d.plan===null?null:normalizePlan(checked(d.plan)),
     requirements:d.requirements===null?null:normalizeRequirements(checked(d.requirements)),
     feedback:d.feedback===null?null:normalizeFeedback(checked(d.feedback)),
-    ledger:d.ledger===null?null:normalizeLedger(checked(d.ledger))};
+    ledger:d.ledger===null?null:normalizeSyncLedger(d.ledger)};
   return {...input,docs};
 }
 function changedBaseline(old,local,remote){
@@ -136,6 +146,77 @@ function requirementChoice(local,remote,base,decision,epoch){
   }
   return {local,remote};
 }
+// The native Git coordinator copies only existing, fixed Task paths. Keep the
+// optional v11 snapshot inside its size-limited, domain-verified ledger blob.
+export function normalizeSyncLedger(input){
+  checked(input);
+  const {achievements,...ledger}=input??{};
+  const validated=normalizeLedger(ledger);
+  if(achievements===undefined)return validated;
+  if(validated.schema_version!==3)fail('LIFE_INVALID_DOCUMENT');
+  let snapshot;
+  try{snapshot=normalizeAchievementSnapshot(achievements,{sample:validated.sample});}
+  catch(e){if(e?.code?.startsWith('LIFE_'))fail('LIFE_INVALID_DOCUMENT');throw e;}
+  return checked({...validated,achievements:snapshot});
+}
+const hasProgress=snapshot=>!!snapshot&&['wishes','cycles','slots','badges'].some(k=>snapshot[k].length);
+const withSnapshot=(ledger,snapshot)=>hasProgress(snapshot)?checked({...ledger,schema_version:3,refunds:ledger.refunds??[],achievements:snapshot}):ledger;
+export function syncLedgerDocument(state){
+  const ledger=ledgerDocument(state);
+  return withSnapshot(ledger,achievementSnapshot(state,ledger.sample));
+}
+// A baseline can prove which side edited mutable rows; it cannot authorize
+// loss of already earned badges, frozen cycle rules, or secret bindings.
+function retainsAchievement(older,newer,{strict=false}={}){
+  if(!hasProgress(older))return true;
+  if(!hasProgress(newer))return false;
+  const entries=[
+    ['wishes',r=>r.id,(a,b)=>!strict||equal(a,b)],
+    ['cycles',r=>r.kind+':'+r.key,(a,b)=>equal({...a,closed:null,partners:[]},{...b,closed:null,partners:[]})&&
+      a.partners.every((p,i)=>p===null||equal(p,b.partners[i]))&&(!a.closed||equal(a.closed,b.closed))],
+    ['slots',r=>r.id,(a,b)=>equal({...a,phase:null,attempt:0,partner:null,binding:null,claimed:null},{...b,phase:null,attempt:0,partner:null,binding:null,claimed:null})&&
+      (!a.partner||equal(a.partner,b.partner))&&(!a.binding||equal(a.binding,b.binding))&&(!a.claimed||equal(a.claimed,b.claimed))&&b.attempt>=a.attempt],
+    ['badges',r=>r.cycleKey+':'+r.level,(a,b)=>equal(a,b)],
+  ];
+  return entries.every(([k,key,kept])=>{
+    const rows=new Map(newer[k].map(r=>[key(r),r]));
+    return older[k].every(a=>rows.has(key(a))&&kept(a,rows.get(key(a))));
+  });
+}
+const sameSnapshot=(a,b)=>equal(hasProgress(a)?a:null,hasProgress(b)?b:null);
+const achievementHash=snapshot=>hasProgress(snapshot)?hash(snapshot):null;
+function pickSnapshot(local,remote,baseline){
+  const a=local.achievements,b=remote?.achievements;
+  if(sameSnapshot(a,b))return a;
+  if(!hasProgress(b))return a; // legacy v1/v2 cannot erase fitted v11 state
+  if(!hasProgress(a))return b;
+  const known=baseline&&Object.hasOwn(baseline,'achievements');
+  const localChanged=!known||achievementHash(a)!==baseline.achievements;
+  const remoteChanged=!known||achievementHash(b)!==baseline.achievements;
+  if(known&&localChanged&&remoteChanged)fail('LIFE_LEDGER_CONFLICT');
+  if((!known||!localChanged)&&retainsAchievement(a,b,{strict:!known}))return b;
+  if((!known||!remoteChanged)&&retainsAchievement(b,a,{strict:!known}))return a;
+  fail('LIFE_LEDGER_CONFLICT');
+}
+export function visibleLedger(ledger){
+  const {achievements,...publicFields}=ledger;
+  return publicFields;
+}
+export function publicSyncWrites(writes){
+  return writes.ledger?{...writes,ledger:visibleLedger(writes.ledger)}:writes;
+}
+export function assertSyncLedgerExtension(older,newer){
+  assertLedgerExtension(older,newer);
+  if(!retainsAchievement(older.achievements,newer.achievements,{strict:true}))fail('LIFE_LEDGER_CONFLICT');
+}
+export function restoreSyncLedger(state,document,{baselineAccepted=false}={}){
+  const remote=normalizeSyncLedger(document),local=syncLedgerDocument(state);
+  if(remote.achievements&&!retainsAchievement(local.achievements,remote.achievements,{strict:!baselineAccepted}))
+    fail('LIFE_LEDGER_CONFLICT');
+  const balance=restoreLedger(state,visibleLedger(remote));
+  if(remote.achievements)restoreAchievementSnapshot(state,remote.achievements,remote.sample);
+  return balance;
+}
 function compatibleExtension(a,b){
   try{assertLedgerExtension(a,b);return true;}catch{return false;}
 }
@@ -149,6 +230,13 @@ function ledgerSummary(d){
   if(!d)return null;
   return {revision:d.revision,events:d.events.length,rewards:d.rewards.map(({id,title,cost,enabled})=>({id,title,cost,enabled})),
     redemptions:d.redemptions.length,refunds:(d.refunds??[]).length,
+    check_ins:d.events.filter(e=>e.type==='complete').length-d.events.filter(e=>e.type==='undo').length,
+    xp:d.events.reduce((n,e)=>n+(e.xp??e.points*10),0),
+    wishes:d.achievements?.wishes.length??0,
+    achievement_weeks:d.achievements?.cycles.filter(c=>c.kind==='week').length??0,
+    achievement_months:d.achievements?.cycles.filter(c=>c.kind==='month').length??0,
+    achievement_badges:d.achievements?.badges.length??0,
+    achievement_gifts:d.achievements?.slots.filter(s=>s.claimed).length??0,
     balance:d.events.reduce((n,e)=>n+e.points,0)-d.redemptions.reduce((n,e)=>n+e.cost,0)+(d.refunds??[]).reduce((n,e)=>n+e.cost,0)};
 }
 function versioned(local,remote){
@@ -160,8 +248,9 @@ export function syncPreview(state,input,epoch){
   shape(input,['remote'],['choices','scope']);
   const remote=normalizeRemote(input.remote),choices=input.choices??{},scope=input.scope??'all';
   if(!['all',...keys].includes(scope))fail('LIFE_INVALID_DOCUMENT');
-  shape(choices,[],['plan','requirements']);
-  for(const value of Object.values(choices))if(!['local','remote'].includes(value))fail('LIFE_INVALID_DOCUMENT');
+  shape(choices,[],['plan','requirements','ledger']);
+  for(const [key,value] of Object.entries(choices))
+    if(!(key==='ledger'?['keep_separate']:['local','remote']).includes(value))fail('LIFE_INVALID_DOCUMENT');
   if(state.sync?.pending)fail('LIFE_SYNC_PENDING');
   const {repo_id,head,sample,docs}=remote,expected=localFingerprint(state),base=baselineFor(state,repo_id,sample);
   const result={repo_id,head,sample,scope,expected,items:{},writes:{},next_plan:state.plan,next_requirements:state.requirements,
@@ -208,43 +297,85 @@ export function syncPreview(state,input,epoch){
   }
   let localLedger=null,localFeedback=null;
   if(draft.plan){
-    try{localLedger=ledgerDocument(draft);localFeedback=checked(feedbackDocument(draft,1));}
+    try{localLedger=syncLedgerDocument(draft);localFeedback=checked(feedbackDocument(draft,1));}
     catch(e){mark('ledger','conflict',e?.code??'LIFE_SYNC_CONFLICT');mark('feedback','blocked','ledger');return result;}
   }
   result.local_ledger=ledgerSummary(localLedger);result.remote_ledger=ledgerSummary(docs.ledger);
-  const blockedLedger=()=>{
-    const l=docs.ledger;
-    if(!localLedger)return l||docs.feedback?'no_compatible_plan':null;
-    if(base?.docs?.ledger?.remote&&!l||base?.docs?.feedback?.remote&&!docs.feedback)return 'remote_deleted';
-    if(remoteInvalid(base?.docs?.ledger,l)||remoteInvalid(base?.docs?.feedback,docs.feedback))return 'remote_revision_conflict';
-    if(l&&l.plan_revision>localLedger.plan_revision)return 'sync_plan_first';
-    if(l&&!compatibleExtension(l,localLedger)){
-      if(compatibleExtension(localLedger,{...l,plan_revision:Math.max(localLedger.plan_revision,l.plan_revision)})){
-        try{verifyFeedbackPrefix(docs.feedback,l);}catch{return 'unknown_feedback';}
-        result.requires_restore=true;return null;
-      }
-      return 'ledger_diverged';
-    }
-    try{verifyFeedbackPrefix(docs.feedback,localLedger);}catch{return 'unknown_feedback';}
-    return null;
+  const rejectLedger=reason=>{
+    mark('ledger','conflict',reason);mark('feedback','blocked',reason);
+    if(!['ledger_diverged','achievements_diverged'].includes(reason)||!selected('ledger'))return result;
+    result.ledger_choices=['keep_separate'];
+    if(choices.ledger!=='keep_separate')return result;
+    // Auditable explicit confirmation, not an overwrite or acknowledgement
+    // of synchronization. The entire attempt is a no-op for both copies.
+    result.writes={};result.next_plan=state.plan;result.next_requirements=state.requirements;
+    mark('plan','not_selected');mark('requirements','not_selected');
+    mark('ledger','keep_separate',reason);mark('feedback','not_selected');
+    result.ready=true;result.keep_separate=true;
+    return result;
   };
-  const problem=blockedLedger();
-  if(problem){mark('ledger','conflict',problem);mark('feedback','blocked',problem);return result;}
-  if(result.requires_restore){mark('ledger','restore_required');mark('feedback','blocked','restore_required');}
-  else if(localLedger){
-    for(const [name,local] of [['ledger',localLedger],['feedback',localFeedback]]){
-      if(!selected(name)){mark(name,'not_selected');continue;}
-      const v=versioned(local,docs[name]);
-      if(v.write){result.writes[name]=v.doc;finalRemote[name]=v.doc;mark(name,'upload');}
-      else mark(name,'unchanged');
+  const remoteLedger=docs.ledger;
+  if(!localLedger&&(remoteLedger||docs.feedback))return rejectLedger('no_compatible_plan');
+  if(base?.docs?.ledger?.remote&&!remoteLedger||base?.docs?.feedback?.remote&&!docs.feedback)return rejectLedger('remote_deleted');
+  if(remoteInvalid(base?.docs?.ledger,remoteLedger)||remoteInvalid(base?.docs?.feedback,docs.feedback))
+    return rejectLedger('remote_revision_conflict');
+  if(localLedger){
+    if(remoteLedger?.plan_revision>localLedger.plan_revision)return rejectLedger('sync_plan_first');
+    let facts=localLedger;
+    if(remoteLedger&&!compatibleExtension(remoteLedger,localLedger)){
+      if(!compatibleExtension(localLedger,{...remoteLedger,plan_revision:localLedger.plan_revision}))
+        return rejectLedger('ledger_diverged');
+      facts=remoteLedger;
     }
-  }else {mark('ledger','unchanged');mark('feedback','unchanged');}
+    try{verifyFeedbackPrefix(docs.feedback,facts);}catch{return rejectLedger('unknown_feedback');}
+    const usesRemoteFacts=facts===remoteLedger;
+    let effectiveLedger;
+    try{
+      effectiveLedger=withSnapshot(visibleLedger(facts),pickSnapshot(localLedger,remoteLedger,base?.docs?.ledger));
+    }catch{return rejectLedger('achievements_diverged');}
+    result.requires_restore=facts!==localLedger||!sameSnapshot(localLedger.achievements,effectiveLedger.achievements);
+    if(result.requires_restore&&!selected('ledger')){
+      mark('ledger','restore_required');mark('feedback','blocked','restore_required');return result;
+    }
+    if(result.requires_restore){
+      try{
+        restoreSyncLedger(draft,effectiveLedger,{baselineAccepted:true});
+        result.restore_ledger=effectiveLedger;
+        result.restore_summary=ledgerSummary(effectiveLedger);
+        localLedger=syncLedgerDocument(draft);
+        localFeedback=checked(feedbackDocument(draft,1));
+      }catch(e){return rejectLedger(e?.code??'LIFE_SYNC_CONFLICT');}
+      mark('ledger','restore');
+      if(!selected('feedback'))mark('feedback','not_selected');
+      else if(usesRemoteFacts)mark('feedback','unchanged');
+      else{
+        const v=versioned(localFeedback,docs.feedback);
+        if(v.write){result.writes.feedback=v.doc;finalRemote.feedback=v.doc;mark('feedback','upload');}
+        else mark('feedback','unchanged');
+      }
+      // Do not rewrite downloaded history unnecessarily. If the other side
+      // has newer facts but lacks a local, safely compatible snapshot append,
+      // keep the append in the same confirmed Git commit as other writes.
+      if(!sameSnapshot(remoteLedger?.achievements,effectiveLedger.achievements)||!usesRemoteFacts){
+        const v=versioned(localLedger,remoteLedger);
+        if(v.write){result.writes.ledger=v.doc;finalRemote.ledger=v.doc;}
+      }
+    }else{
+      for(const [name,local] of [['ledger',localLedger],['feedback',localFeedback]]){
+        if(!selected(name)){mark(name,'not_selected');continue;}
+        const v=versioned(local,docs[name]);
+        if(v.write){result.writes[name]=v.doc;finalRemote[name]=v.doc;mark(name,'upload');}
+        else mark(name,'unchanged');
+      }
+    }
+  }else{mark('ledger','unchanged');mark('feedback','unchanged');}
   result.ready=true;
   const pairs={plan:[draft.plan,finalRemote.plan],requirements:[draft.requirements,finalRemote.requirements],
     ledger:[localLedger,finalRemote.ledger],feedback:[localFeedback,finalRemote.feedback]};
   result.baseline={repo_id,sample,head,docs:{...(base?.docs??{}),
-    ...Object.fromEntries(keys.filter(selected).map(k=>[k,baseDoc(...pairs[k])]))},
-    local_fingerprint:scope==='all'&&!result.requires_restore?localFingerprint(draft):null};
+    ...Object.fromEntries(keys.filter(selected).map(k=>[k,{...baseDoc(...pairs[k]),
+      ...(k==='ledger'?{achievements:achievementHash(pairs.ledger[1]?.achievements)}:{})}]))},
+    local_fingerprint:scope==='all'?localFingerprint(draft):null};
   return result;
 }
 export function beginSync(state,preview,target,epoch){
@@ -254,7 +385,8 @@ export function beginSync(state,preview,target,epoch){
     (Object.keys(preview.writes).length===0)!==(target===preview.head))fail('LIFE_SYNC_CONFLICT');
   s.pending={repo_id:preview.repo_id,sample:preview.sample,parent:preview.head,target,expected:preview.expected,
     next_plan:preview.next_plan,next_requirements:preview.next_requirements,baseline:preview.baseline,
-    scope:preview.scope,items:preview.items,requires_restore:preview.requires_restore,started_at:new Date(epoch).toISOString()};
+    scope:preview.scope,items:preview.items,requires_restore:preview.requires_restore,
+    restore_ledger:preview.restore_ledger,restore_summary:preview.restore_summary,keep_separate:preview.keep_separate,started_at:new Date(epoch).toISOString()};
   return publicPending(s.pending);
 }
 function publicPending(p){
@@ -268,17 +400,24 @@ export function finishSync(state,input,epoch){
   // Native coordinator has verified target is reachable from current main.
   // A new local write never rolls back. Its next preview compares fresh state.
   const current=localFingerprint(state)===p.expected;
-  if(current){
+  const legacyUnresolved=p.requires_restore&&!p.restore_ledger;
+  // A later Task edit invalidates downloaded content, even if the previously
+  // confirmed commit is reachable. Leave local data intact and re-preview.
+  const apply=current&&!p.keep_separate&&!(p.restore_ledger&&remoteChanged);
+  if(apply){
     if(p.next_plan&&!equal(state.plan,p.next_plan))applyPlan(state,p.next_plan);
     state.requirements=p.next_requirements;
-    const base={...p.baseline,head:p.target,last_success_at:p.scope==='all'&&!p.requires_restore&&!remoteChanged?new Date(epoch).toISOString():baselineFor(state,p.repo_id,p.sample)?.last_success_at??null};
+    if(p.restore_ledger)restoreSyncLedger(state,p.restore_ledger,{baselineAccepted:true});
+    const base={...p.baseline,head:p.target,last_success_at:p.scope==='all'&&!legacyUnresolved&&!remoteChanged?
+      new Date(epoch).toISOString():baselineFor(state,p.repo_id,p.sample)?.last_success_at??null};
     s.baselines??=[];
     s.baselines=s.baselines.filter(x=>x.repo_id!==p.repo_id||x.sample!==p.sample);
     s.baselines.push(base);if(s.baselines.length>8)s.baselines.shift();
   }
-  const status=current&&!p.requires_restore&&!remoteChanged?'success':'partial';
+  const status=apply&&!legacyUnresolved&&!remoteChanged?'success':'partial';
   s.last={repo_id:p.repo_id,sample:p.sample,head:p.target,at:new Date(epoch).toISOString(),status,
-    scope:p.scope,reason:!current?'local_changed':remoteChanged?'remote_changed':p.requires_restore?'restore_required':null,items:p.items};
+    scope:p.scope,reason:!current?'local_changed':remoteChanged?'remote_changed':p.keep_separate?'ledger_kept_separate':legacyUnresolved?'restore_required':null,items:p.items,
+    ...(p.restore_summary?{restore_summary:p.restore_summary,restored:status==='success'}:{})};
   s.pending=null;
   return s.last;
 }

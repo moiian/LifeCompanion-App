@@ -1,7 +1,9 @@
+import {giftFeedbackFact} from './gift-feedback.mjs';
 // Deterministic local check-in contract. No model, network or tool execution.
 export const MAX_DOCUMENT_BYTES=256*1024;
 export const MAX_EVENTS=20000;
 export const EXPIRY_MS=300000;
+export const MAX_TASK_XP=100000;
 export function lifeError(code='LIFE_INVALID_DOCUMENT') { return Object.assign(new Error(code),{code}); }
 const fail=code=>{throw lifeError(code);};
 const invalid=()=>fail();
@@ -38,11 +40,11 @@ export function normalizePlan(o) {
     return {id:id(g.id),title:str(g.title,120),description:str(g.description,1200,true)};
   }));
   const tasks=unique(list(o.tasks,64).map(t=>{
-    shape(t,['id','goal_id','title','description','completion','repeat','points',...(o.schema_version===2?['icon','category','target','enabled']:[])],['weekdays','date','time_window']);
+    shape(t,['id','goal_id','title','description','completion','repeat','points',...(o.schema_version===2?['icon','category','target','enabled']:[])],['weekdays','date','time_window',...(o.schema_version===2?['xp']:[])]);
     const task={id:id(t.id),goal_id:id(t.goal_id),title:str(t.title,120),description:str(t.description,1200,true),
       completion:str(t.completion,500),repeat:t.repeat,points:int(t.points,0,1000)};
     if(!goals.some(g=>g.id===task.goal_id)||(!sample&&task.id.startsWith('demo_')))invalid();
-    if(!['daily','weekly','once'].includes(task.repeat))invalid();
+    if(!['daily','weekly','once',...(o.schema_version===2?['weekly_count']:[])].includes(task.repeat))invalid();
     if(task.repeat==='weekly'){
       task.weekdays=[...new Set(list(t.weekdays,7).map(d=>int(d,1,7)))].sort((a,b)=>a-b);
       if(!task.weekdays.length||Object.hasOwn(t,'date'))invalid();
@@ -54,6 +56,7 @@ export function normalizePlan(o) {
       if(start>=end)invalid();task.time_window={start,end};
     }
     if(o.schema_version===2)Object.assign(task,{icon:id(t.icon),category:id(t.category),target:int(t.target,1,99),enabled:bool(t.enabled)});
+    if(Object.hasOwn(t,'xp'))task.xp=int(t.xp,1,MAX_TASK_XP);
     return task;
   }));
   return boundedDocument({schema_version:o.schema_version,plan_id:'life',revision:rev(o.revision),requirements_revision:rev(o.requirements_revision),
@@ -70,12 +73,19 @@ export function dayAt(epoch,zoneName) {
   const p=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:zoneName,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(epoch)).map(x=>[x.type,x.value]));
   return p.year+'-'+p.month+'-'+p.day;
 }
+// Calendar arithmetic on local date keys is independent of DST and UTC offsets.
+export const dateShift=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+export const weekStartAt=day=>dateShift(day,-((new Date(day+'T00:00:00Z').getUTCDay()+6)%7));
+export const weekDaysRemaining=day=>7-((new Date(day+'T00:00:00Z').getUTCDay()+6)%7);
+export const effectiveTaskXp=task=>task.xp??task.points*10;
+export const checkinXp=event=>event.xp??event.points*10;
+const sameOccurrence=(row,task,day)=>task?.repeat==='weekly_count'?weekStartAt(row.day)===weekStartAt(day):row.day===day;
 export function tasksOn(plan,day) {
   if(!plan||day<plan.start_date||day>plan.end_date)return [];
   const weekday=(new Date(day+'T00:00:00Z').getUTCDay()+6)%7+1;
-  return plan.tasks.filter(t=>t.enabled!==false&&(t.repeat==='daily'||t.repeat==='once'&&t.date===day||t.repeat==='weekly'&&t.weekdays.includes(weekday)));
+  return plan.tasks.filter(t=>t.enabled!==false&&(t.repeat==='daily'||t.repeat==='weekly_count'||t.repeat==='once'&&t.date===day||t.repeat==='weekly'&&t.weekdays.includes(weekday)));
 }
-export function initialState(){return {version:2,plan:null,events:[],settings:{companion_ids:[],enabled:false},batches:[],requirements:null,rewards:[],redemptions:[],refunds:[],task_registry:[],sync:{baselines:[],pending:null,last:null},preferences:{layout:'grid',sound:true,haptic:true,animation:true}};}
+export function initialState(){return {version:3,plan:null,events:[],settings:{companion_ids:[],enabled:false},batches:[],requirements:null,rewards:[],redemptions:[],refunds:[],task_registry:[],sync:{baselines:[],pending:null,last:null},preferences:{layout:'grid',sound:true,haptic:true,animation:true}};}
 export function taskRegistry(state){
   const known=new Map((state.task_registry??[]).map(r=>[r.id,r.sample]));
   for(const e of state.events)if(!known.has(e.task_id))known.set(e.task_id,e.sample);
@@ -127,14 +137,14 @@ export function normalizeSettings(input) {
 export function setSettings(state,input) {
   const next=normalizeSettings(input);
   for(const b of state.batches)if(['pending','claimed','sent'].includes(b.status)
-    &&(!next.enabled||!next.companion_ids.includes(b.companion_id)))b.status='suppressed';
+    &&!b.gift_delivery&&(!next.enabled||!next.companion_ids.includes(b.companion_id)))b.status='suppressed';
   state.settings=next;
 }
 function batchAdd(state,key,sample,epoch,batchId) {
   const settings=normalizeSettings(state.settings);
   if(typeof sample!=='boolean'||state.plan?.sample!==sample||!settings.enabled)return;
   for(const [index,target] of settings.companion_ids.entries()){
-    let b=state.batches.find(x=>x.status==='pending'&&x.companion_id===target&&x.expires>epoch&&x.event_ids.length<64);
+    let b=state.batches.find(x=>!x.gift_delivery&&x.status==='pending'&&x.companion_id===target&&x.expires>epoch&&x.event_ids.length<64);
     if(!b){b={id:batchId+':'+index,companion_id:target,status:'pending',first:epoch,due:epoch,expires:epoch+EXPIRY_MS,event_ids:[]};state.batches.push(b);}
     b.event_ids.push(key);
     // Pending facts can join an already eligible batch; never delay its due time.
@@ -166,9 +176,13 @@ function redeemedSnapshot(reward,version) {
 export function batchFacts(state,b,epoch) {
   const settings=normalizeSettings(state.settings);
   if(!b||!['pending','claimed','sent'].includes(b.status)||epoch>=b.expires
-    ||!settings.enabled||!settings.companion_ids.includes(b.companion_id))return [];
+    ||!b.gift_delivery&&(!settings.enabled||!settings.companion_ids.includes(b.companion_id)))return [];
   const sample=state.plan?.sample;
   if(typeof sample!=='boolean')return [];
+  if(b.gift_delivery)return b.event_ids.flatMap(key=>{
+    const fact=giftFeedbackFact(state,key,b,feedbackDescription);
+    return fact?.sample===sample?[fact]:[];
+  });
   const active=activeCompletions(state.events),events=new Map([...active.values()].filter(e=>e.sample===sample).map(e=>[e.event_id,e]));
   const refunded=new Set((state.refunds??[]).map(r=>r.redemption_id));
   const rewards=new Map((state.redemptions??[]).filter(r=>r.sample===sample&&!refunded.has(r.id)).map(r=>[rewardKey(r.id),r]));
@@ -196,22 +210,25 @@ export function applyAction(state,input,epoch,batchId) {
   }
   const plan=state.plan;if(!plan||revision!==plan.revision)fail('LIFE_STALE_PLAN');
   const day=dayAt(epoch,plan.zone),instance_id=input.instance_id,parts=instance_id.split('@');
-  if(parts.length!==2||parts[1].split('#')[0]!==day)fail('LIFE_STALE_DAY');
+  if(parts.length!==2)fail('LIFE_STALE_DAY');
   const task_id=id(parts[0]),task=tasksOn(plan,day).find(t=>t.id===task_id);
-  if(!validInstance(instance_id,task_id,day,plan.schema_version===2||type==='undo'))invalid();
+  const occurrenceDay=parts[1].split('#')[0];
+  const weeklyUndo=type==='undo'&&plan.tasks.find(t=>t.id===task_id)?.repeat==='weekly_count';
+  if(occurrenceDay!==day&&(!weeklyUndo||date(occurrenceDay)>day||weekStartAt(occurrenceDay)!==weekStartAt(day)))fail('LIFE_STALE_DAY');
+  if(!validInstance(instance_id,task_id,occurrenceDay,plan.schema_version===2||type==='undo'))invalid();
   const active=activeCompletions(state.events).get(instance_id);
   if(type==='complete'&&!task)fail('LIFE_TASK_NOT_FOUND');
   if(type==='complete'&&!active){
-    if([...activeCompletions(state.events).values()].filter(e=>e.sample===plan.sample&&e.task_id===task_id&&e.day===day).length>=(task.target??1))fail('LIFE_TASK_FULL');
+    if([...activeCompletions(state.events).values()].filter(e=>e.sample===plan.sample&&e.task_id===task_id&&sameOccurrence(e,task,day)).length>=(task.target??1))fail('LIFE_TASK_FULL');
     if(plan.schema_version===2&&instance_id!==nextInstance(state,task_id,day))fail('LIFE_EVENT_CONFLICT');
   }
   if(active&&active.sample!==plan.sample)fail('LIFE_SAMPLE_ID_CONFLICT');
   if(type==='undo'&&!active||type==='complete'&&active)return {changed:false,event:null};
   if(state.events.length>=MAX_EVENTS)fail('LIFE_HISTORY_FULL');
-  const base=type==='complete'?{title:task.title,points:task.points,sample:plan.sample}:{title:active.title,points:-active.points,sample:active.sample};
-  const event={event_id,instance_id,task_id,day,type,revision,at:new Date(epoch).toISOString(),...base,
+  const base=type==='complete'?{title:task.title,points:task.points,sample:plan.sample,xp:effectiveTaskXp(task)}:{title:active.title,points:-active.points,sample:active.sample,xp:-checkinXp(active)||0};
+  const event={event_id,instance_id,task_id,day:occurrenceDay,type,revision,at:new Date(epoch).toISOString(),...base,
     ...(type==='complete'&&plan.schema_version===2?{icon:task.icon}:type==='undo'&&active.icon?{icon:active.icon}:{}),
-    ...(type==='undo'&&(plan.schema_version===2||instance_id.includes('#'))?{undo_of:active.event_id}:{})};
+    ...(type==='undo'&&(plan.schema_version===2||instance_id.includes('#')||weeklyUndo)?{undo_of:active.event_id}:{})};
   state.events.push(event);
   if(type==='complete')batchAdd(state,event.event_id,event.sample,epoch,batchId);
   else cancelFact(state,active.event_id);
@@ -235,6 +252,7 @@ export function nextInstance(state,task,day){
   }
   return max?base+'#'+(max+1):base;
 }
+const pZone=state=>state.plan?.zone??'UTC';
 // Product endpoint: caller gives task/date, not a fabricated occurrence.
 // The generated occurrence is fixed by its durable event receipt.
 export function applyCheckIn(state,input,epoch,batchId){
@@ -244,7 +262,7 @@ export function applyCheckIn(state,input,epoch,batchId){
   if(Object.hasOwn(input,'target_event_id'))id(input.target_event_id);
   const prior=state.events.find(e=>e.event_id===key);
   if(prior){
-    if(prior.task_id!==task||prior.day!==day||prior.revision!==revision||prior.type!==input.type||
+    if(prior.task_id!==task||(prior.type==='undo'?dayAt(Date.parse(prior.at),pZone(state)):prior.day)!==day||prior.revision!==revision||prior.type!==input.type||
       input.target_event_id&&prior.undo_of!==input.target_event_id&&!(
         !prior.undo_of&&state.events.slice(0,state.events.indexOf(prior)).findLast(e=>e.instance_id===prior.instance_id)?.event_id===input.target_event_id))fail('LIFE_EVENT_CONFLICT');
     return {changed:false,event:prior};
@@ -253,13 +271,14 @@ export function applyCheckIn(state,input,epoch,batchId){
   if(dayAt(epoch,p.zone)!==day)fail('LIFE_STALE_DAY');
   let instance;
   if(input.type==='undo'){
-    const active=[...activeCompletions(state.events).values()].filter(e=>e.sample===p.sample&&e.task_id===task&&e.day===day);
+    const metadata=p.tasks.find(x=>x.id===task);
+    const active=[...activeCompletions(state.events).values()].filter(e=>e.sample===p.sample&&e.task_id===task&&e.day<=day&&sameOccurrence(e,metadata,day));
     const chosen=input.target_event_id?active.find(e=>e.event_id===id(input.target_event_id)):active.at(-1);
     if(!chosen)return {changed:false,event:null};
     instance=chosen.instance_id;
   }else{
     const t=tasksOn(p,day).find(t=>t.id===task);if(!t)fail('LIFE_TASK_NOT_FOUND');
-    if([...activeCompletions(state.events).values()].filter(e=>e.sample===p.sample&&e.task_id===task&&e.day===day).length>=(t.target??1))return {changed:false,event:null};
+    if([...activeCompletions(state.events).values()].filter(e=>e.sample===p.sample&&e.task_id===task&&sameOccurrence(e,t,day)).length>=(t.target??1))return {changed:false,event:null};
     instance=p.schema_version===2?nextInstance(state,task,day):task+'@'+day;
   }
   return applyAction(state,{event_id:key,instance_id:instance,revision,type:input.type},epoch,batchId);
@@ -396,20 +415,23 @@ function rewardView(state,r){
 }
 export function lifeView(state,epoch) {
   const p=state.plan,active=activeCompletions(state.events.filter(e=>e.sample===(p?.sample===true)));
-  const day=p?dayAt(epoch,p.zone):null;
+  const day=p?dayAt(epoch,p.zone):null,remaining=day?weekDaysRemaining(day):null;
   const rows=tasksOn(p,day).map(t=>{
-    const instance_id=t.id+'@'+day,entries=[...active.values()].filter(e=>e.task_id===t.id&&e.day===day);
+    const instance_id=t.id+'@'+day,entries=[...active.values()].filter(e=>e.task_id===t.id&&e.day<=day&&sameOccurrence(e,t,day));
     return {...t,icon:t.icon??'task',category:t.category??'general',target:t.target??1,enabled:true,instance_id,
-      count:entries.length,done:entries.length>=(t.target??1),earned:entries.reduce((n,e)=>n+e.points,0),active_event_ids:entries.map(e=>e.event_id),archived:false};
+      xp:effectiveTaskXp(t),count:entries.length,completed:entries.length,done:entries.length>=(t.target??1),
+      earned:entries.reduce((n,e)=>n+e.points,0),earned_xp:entries.reduce((n,e)=>n+checkinXp(e),0),
+      ...(t.repeat==='weekly_count'?{week_days_remaining:remaining}:{}),active_event_ids:entries.map(e=>e.event_id),archived:false};
   });
   for(const e of active.values())if(e.day===day&&!rows.some(r=>r.id===e.task_id)){
     const entries=[...active.values()].filter(x=>x.day===day&&x.task_id===e.task_id);
     rows.push({id:e.task_id,title:e.title,description:'',completion:'',icon:e.icon??'task',category:'general',target:1,enabled:false,
-      instance_id:e.task_id+'@'+day,count:entries.length,done:true,earned:entries.reduce((n,x)=>n+x.points,0),points:e.points,
+      instance_id:e.task_id+'@'+day,count:entries.length,completed:entries.length,done:true,earned:entries.reduce((n,x)=>n+x.points,0),points:e.points,
+      xp:checkinXp(e),earned_xp:entries.reduce((n,x)=>n+checkinXp(x),0),
       active_event_ids:entries.map(x=>x.event_id),archived:true});
   }
   const sample=p?.sample===true,balance=rewardBalance(state,sample);
-  return {plan:p,day,rows,points:Math.max(0,balance),balance,history:state.events.filter(e=>e.sample===sample).slice(-100).reverse(),
+  return {plan:p,day,rows,week_days_remaining:remaining,points:Math.max(0,balance),balance,history:state.events.filter(e=>e.sample===sample).slice(-100).reverse(),
     rewards:(state.rewards??[]).filter(r=>r.sample===sample&&r.enabled).map(r=>rewardView(state,r)),archived_rewards:(state.rewards??[]).filter(r=>r.sample===sample&&!r.enabled).map(r=>rewardView(state,r)),redemptions:(state.redemptions??[]).filter(r=>r.sample===sample).slice(-100).reverse(),
     refunds:(state.refunds??[]).filter(r=>r.sample===sample).slice(-100).reverse(),
     preferences:state.preferences??{layout:'grid',sound:true,haptic:true,animation:true},
@@ -432,27 +454,30 @@ function normalizeRewardSnapshot(r){
   return {title:str(r.title,120),cost:int(r.cost,1,100000),enabled:bool(r.enabled),icon:id(r.icon),description:str(r.description,1200,true)};
 }
 export function normalizeLedger(input) {
-  shape(input,['schema_version','revision','sample','plan_id','plan_revision','zone','events','rewards','redemptions',...(input?.schema_version===2?['refunds']:[])]);
-  if(![1,2].includes(input.schema_version)||input.plan_id!=='life')invalid();
-  const v2=input.schema_version===2;
+  shape(input,['schema_version','revision','sample','plan_id','plan_revision','zone','events','rewards','redemptions',...([2,3].includes(input?.schema_version)?['refunds']:[])]);
+  if(![1,2,3].includes(input.schema_version)||input.plan_id!=='life')invalid();
+  const v2=input.schema_version>=2,v3=input.schema_version===3;
   const sample=bool(input.sample),zoneName=zone(input.zone),plan_revision=rev(input.plan_revision);
   const active=new Map(),seen=new Set(),slots=new Map();
   const events=list(input.events,MAX_EVENTS).map(e=>{
-    shape(e,['event_id','instance_id','task_id','day','type','revision','at','title','points','sample'],v2?['icon','undo_of']:[]);
+    shape(e,['event_id','instance_id','task_id','day','type','revision','at','title','points','sample'],v3?['icon','undo_of','xp']:v2?['icon','undo_of']:[]);
     const event_id=id(e.event_id),task_id=id(e.task_id),day=date(e.day),at=timestamp(e.at),revision=rev(e.revision),title=str(e.title,120),points=int(e.points,-1000,1000);
-    if(e.sample!==sample||!validInstance(e.instance_id,task_id,day,v2)||seen.has(event_id)||revision>plan_revision||dayAt(Date.parse(at),zoneName)!==day)invalid();
+    const actionDay=dayAt(Date.parse(at),zoneName);
+    const crossDayUndo=v3&&e.type==='undo'&&typeof e.undo_of==='string'&&day<=actionDay&&weekStartAt(day)===weekStartAt(actionDay);
+    const xp=Object.hasOwn(e,'xp')?int(e.xp,-MAX_TASK_XP,MAX_TASK_XP):undefined;
+    if(e.sample!==sample||!validInstance(e.instance_id,task_id,day,v2)||seen.has(event_id)||revision>plan_revision||actionDay!==day&&!crossDayUndo)invalid();
     if(!sample&&task_id.startsWith('demo_'))invalid();
     const prev=active.get(e.instance_id);
     const icon=e.icon===undefined?undefined:id(e.icon),undo=e.undo_of===undefined?undefined:id(e.undo_of);
     if(e.type==='complete'){
       const key=task_id+'@'+day,slot=e.instance_id===key?1:Number(e.instance_id.split('#')[1]),max=slots.get(key)??0;
-      if(prev||points<0||undo!==undefined||(icon!==undefined||slot>1)&&slot!==max+1)invalid();
-      slots.set(key,Math.max(max,slot));active.set(e.instance_id,{title,points,event_id,icon});
+      if(prev||points<0||(xp!==undefined&&(xp<0||xp===0&&points!==0))||undo!==undefined||(icon!==undefined||slot>1)&&slot!==max+1)invalid();
+      slots.set(key,Math.max(max,slot));active.set(e.instance_id,{title,points,event_id,icon,xp});
     }
-    else if(e.type==='undo'){if(!prev||points!==-prev.points||title!==prev.title||icon!==prev.icon||undo!==undefined&&undo!==prev.event_id||e.instance_id.includes('#')&&undo===undefined)invalid();active.delete(e.instance_id);}
+    else if(e.type==='undo'){if(!prev||points!==-prev.points||(xp!==undefined||prev.xp!==undefined)&&xp!==-checkinXp(prev)||title!==prev.title||icon!==prev.icon||undo!==undefined&&undo!==prev.event_id||e.instance_id.includes('#')&&undo===undefined)invalid();active.delete(e.instance_id);}
     else invalid();
     seen.add(event_id);
-    return {event_id,instance_id:e.instance_id,task_id,day,type:e.type,revision,at,title,points,sample,...(icon===undefined?{}:{icon}),...(undo===undefined?{}:{undo_of:undo})};
+    return {event_id,instance_id:e.instance_id,task_id,day,type:e.type,revision,at,title,points,sample,...(icon===undefined?{}:{icon}),...(undo===undefined?{}:{undo_of:undo}),...(xp===undefined?{}:{xp})};
   });
   const rewards=unique(list(input.rewards,128).map(r=>{
     shape(r,['id','title','cost','sample','enabled',...(r.version!==undefined&&v2?['version','icon','description','history']:[])]);if(r.sample!==sample)invalid();
@@ -492,8 +517,9 @@ export function ledgerDocument(state,revision=1) {
   const p=state.plan;if(!p)fail('LIFE_TASK_NOT_FOUND');
   const filter=rows=>rows.filter(r=>r.sample===p.sample);
   const events=filter(state.events),rewards=filter(state.rewards??[]),redemptions=filter(state.redemptions??[]),refunds=filter(state.refunds??[]);
-  const v2=p.schema_version===2||events.some(e=>e.icon||e.undo_of||e.instance_id.includes('#'))||rewards.some(r=>r.version)||redemptions.some(r=>r.reward_version)||refunds.length>0;
-  return normalizeLedger({schema_version:v2?2:1,revision,sample:p.sample,plan_id:p.plan_id,plan_revision:p.revision,zone:p.zone,
+  const v3=events.some(e=>Object.hasOwn(e,'xp'));
+  const v2=v3||p.schema_version===2||events.some(e=>e.icon||e.undo_of||e.instance_id.includes('#'))||rewards.some(r=>r.version)||redemptions.some(r=>r.reward_version)||refunds.length>0;
+  return normalizeLedger({schema_version:v3?3:v2?2:1,revision,sample:p.sample,plan_id:p.plan_id,plan_revision:p.revision,zone:p.zone,
     events,rewards,redemptions,...(v2?{refunds}:{})});
 }
 function prefix(a,b){return a.length<=b.length&&a.every((row,i)=>same(row,b[i]));}

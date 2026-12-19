@@ -13,7 +13,11 @@ const action=(s,event_id,type='complete',extra={},at=epoch)=>applyCheckIn(s,{eve
 const target=(s,count)=>editTask(s,{expectedRevision:s.plan.revision,task:{...upgradePlan(s.plan).tasks[0],target:count}});
 test('old plan/first event remains exact; multi-slot check-ins, frozen points, exact undo, target reduction and stale day',()=>{
   const s=fixture();setSettings(s,{companion_id:'fixture',enabled:true});
-  const first=action(s,'one').event;assert.equal(first.instance_id,'a@'+day);assert.equal(s.plan.schema_version,1);
+  action(s,'one');
+  // Simulate persisted pre-v11 data; the live path now freezes XP even if a
+  // legacy v1 plan caused the check-in.
+  delete s.events[0].xp;
+  const first=structuredClone(s.events[0]);assert.equal(first.instance_id,'a@'+day);assert.equal(s.plan.schema_version,1);
   assert.equal(feedbackDocument(s,1).schema_version,1);assert.equal(ledgerDocument(s).schema_version,1);
   target(s,3);assert.equal(s.plan.schema_version,2);assert.deepEqual(s.events[0],first);
   assert.equal(action(s,'two').event.instance_id,'a@'+day+'#2');
@@ -28,7 +32,7 @@ test('old plan/first event remains exact; multi-slot check-ins, frozen points, e
   const four=action(s,'four').event;assert.equal(four.instance_id,'a@'+day+'#4');assert.equal(four.points,5);
   assert.equal(rewardBalance(s,true),7);assert.equal(s.events[0].title,'A');
   assert.throws(()=>action(s,'tomorrow','complete',{},epoch+86400000),/LIFE_STALE_DAY/);
-  const ledger=ledgerDocument(s);assert.equal(ledger.schema_version,2);assert.equal(feedbackDocument(s,3).schema_version,2);
+  const ledger=ledgerDocument(s);assert.equal(ledger.schema_version,3);assert.equal(feedbackDocument(s,3).schema_version,2);
   const copy=initialState();applyPlan(copy,s.plan);assert.equal(restoreLedger(copy,ledger),7);
   assert.equal(copy.batches.length,0);assert.deepEqual(copy.events,normalizeLedger(ledger).events);
   assert.equal(restoreLedger(copy,ledger),7);

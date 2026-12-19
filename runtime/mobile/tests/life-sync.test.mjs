@@ -58,13 +58,17 @@ test('requirements conflict, cancellation and known remote deletion remain expli
  const missing=preview(s,remote({...same.docs,plan:null},C));assert.equal(missing.ready,false);assert.equal(missing.items.plan.reason,'remote_deleted');
  const bad=preview(s,remote({...same.docs,ledger:null},C),{requirements:'local'});assert.equal(bad.ready,false);assert.equal(bad.items.ledger.reason,'remote_deleted');
 });
-test('fresh device sees restore required and does not overwrite legacy feedback or ledger',()=>{
+test('fresh device restores the old ledger in the single confirmed transaction, without writing remote files',()=>{
  const owner=fixture();act(owner,'one');applyReward(owner,{type:'add',reward_id:'r',title:'Reward',cost:2},epoch);
  applyReward(owner,{type:'redeem',reward_id:'r',redemption_id:'x'},epoch);
  const cloud=remote({plan,requirements,feedback:feedbackDocument(owner,2),ledger:ledgerDocument(owner,2)});
  const fresh=initialState(),p=preview(fresh,cloud);assert.equal(p.ready,true);assert.equal(p.requires_restore,true);
- assert.equal(p.items.ledger.action,'restore_required');assert.equal(p.writes.ledger,undefined);assert.equal(p.writes.feedback,undefined);
- assert.equal(confirm(fresh,p,A).status,'partial');assert.equal(rewardBalance(fresh,true),0);assert.equal(fresh.plan.title,plan.title);
+ assert.equal(p.items.ledger.action,'restore');assert.equal(p.writes.ledger,undefined);assert.equal(p.writes.feedback,undefined);
+ assert.equal(p.restore_summary.check_ins,1);
+ const result=confirm(fresh,p,A);assert.equal(result.status,'success');assert.equal(result.restored,true);
+ assert.equal(rewardBalance(fresh,true),4);assert.equal(fresh.plan.title,plan.title);
+ assert.deepEqual(fresh.events,owner.events);assert.deepEqual(fresh.requirements,owner.requirements);
+ assert.deepEqual(fresh.redemptions,owner.redemptions);assert.deepEqual(fresh.batches,[]);
  const legacyOnly=preview(initialState(),remote({...cloud.docs,ledger:null}));
  assert.equal(legacyOnly.ready,false);assert.equal(legacyOnly.items.ledger.reason,'unknown_feedback');
  const wrongDomain=preview(fixture(),remote({plan:{...plan,sample:false}},A,1,true));
@@ -99,4 +103,60 @@ test('later Task change after proven commit returns partial; no remote update is
  const s=fixture(),p=preview(s,remote());beginSync(s,p,B,epoch);
  const receipt=finishSync(s,{repo_id:1,target:B,head:C,remote_changed:true},epoch);
  assert.equal(receipt.status,'partial');assert.equal(receipt.reason,'remote_changed');assert.equal(syncStatus(s,1).dirty,true);
+});
+
+
+test('strict-prefix ledger is restored; divergent branches do not overwrite either device',()=>{
+ const owner=fixture();act(owner,'one');
+ const catalog=(s)=>applyReward(s,{type:'add',reward_id:'wish',title:'Synthetic',cost:2},epoch);
+ catalog(owner);applyReward(owner,{type:'redeem',reward_id:'wish',redemption_id:'purchase'},epoch);
+ applyReward(owner,{type:'refund',redemption_id:'purchase',refund_id:'returned'},epoch);
+ const cloud=remote({plan,requirements,feedback:feedbackDocument(owner,2),ledger:ledgerDocument(owner,2)});
+ for(const divergent of [false,true]){
+   const local=fixture();act(local,divergent?'independent':'one');catalog(local);
+   const before=structuredClone(local),p=preview(local,cloud);
+   assert.deepEqual(local,before);
+   if(divergent){assert.equal(p.ready,false);assert.equal(p.items.ledger.reason,'ledger_diverged');continue;}
+   assert.equal(p.ready,true);assert.equal(confirm(local,p,A).restored,true);
+   assert.deepEqual(local.refunds,owner.refunds);assert.deepEqual(local.redemptions,owner.redemptions);
+   assert.deepEqual(local.rewards,owner.rewards);assert.equal(rewardBalance(local,true),6);
+ }
+});
+
+test('changed remote Task head or changed local ledger invalidates confirmed recovery and permits fresh preview',()=>{
+ const owner=fixture();act(owner,'one');
+ const cloud=remote({plan,requirements,feedback:feedbackDocument(owner,1),ledger:ledgerDocument(owner,1)});
+ for(const changed of ['remote_changed','local_changed']){
+   const fresh=initialState(),p=preview(fresh,cloud);beginSync(fresh,p,A,epoch);
+   if(changed==='local_changed'){applyPlan(fresh,plan);act(fresh,'independent');}
+   const before=localFingerprint(fresh);
+   const out=finishSync(fresh,{repo_id:1,target:A,head:changed==='remote_changed'?B:A,remote_changed:changed==='remote_changed'},epoch);
+   assert.equal(out.status,'partial');assert.equal(out.reason,changed);assert.equal(out.restored,false);
+   assert.equal(localFingerprint(fresh),before);assert.equal(syncStatus(fresh,1).pending,null);
+   assert.equal(preview(fresh,cloud).ready,changed==='remote_changed');
+ }
+});
+
+
+test('explicit keep_separate confirms a no-write/no-restore receipt and leaves both forks unresolved',()=>{
+ const owner=fixture();act(owner,'cloud');
+ const local=fixture();act(local,'different');const fingerprint=localFingerprint(local);
+ const cloud=remote({plan,requirements,feedback:feedbackDocument(owner,1),ledger:ledgerDocument(owner,1)});
+ const unresolved=preview(local,cloud);assert.equal(unresolved.ready,false);assert.deepEqual(unresolved.ledger_choices,['keep_separate']);
+ assert.throws(()=>preview(local,cloud,{ledger:'remote'}),/LIFE_INVALID_DOCUMENT/);
+ const keep=preview(local,cloud,{ledger:'keep_separate'});
+ assert.equal(keep.ready,true);assert.equal(keep.items.ledger.action,'keep_separate');assert.deepEqual(keep.writes,{});
+ beginSync(local,keep,A,epoch);
+ const result=finishSync(local,{repo_id:1,target:A,head:C,remote_changed:false},epoch+1);
+ assert.equal(result.status,'partial');assert.equal(result.reason,'ledger_kept_separate');
+ assert.equal(localFingerprint(local),fingerprint);assert.equal(syncStatus(local,1).dirty,true);
+ assert.equal(preview(local,cloud).items.ledger.reason,'ledger_diverged');
+});
+
+test('eligible confirmed restore can complete after the repo advances outside the verified Task paths',()=>{
+ const owner=fixture();act(owner,'cloud');
+ const local=initialState(), cloud=remote({plan,requirements,feedback:feedbackDocument(owner,1),ledger:ledgerDocument(owner,1)});
+ beginSync(local,preview(local,cloud),A,epoch);
+ const result=finishSync(local,{repo_id:1,target:A,head:C,remote_changed:false},epoch+1);
+ assert.equal(result.status,'success');assert.equal(result.restored,true);assert.deepEqual(local.events,owner.events);
 });

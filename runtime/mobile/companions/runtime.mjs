@@ -234,6 +234,7 @@ export class CompanionRuntime {
   }
   beginChat(id) {
     this.circleCognition?.preempt();
+    this.lifeCheckIn?.giftAi?.preempt();
     const state=this.state(id),operation={};state.chatOperations.add(operation);
     const settled=this.maintenance.begin('chat',id);
     return ()=>{
@@ -503,7 +504,7 @@ export class CompanionRuntime {
   prepareCompanionCall(model,signal,kind,summaryAttempt=0,learningMaxTokens) {
     return this.ctx.llm.prepareCall(model,signal,(controls,info)=>{
       const adjusted=smallWindowControls(controls,info,kind,summaryAttempt);
-      if(kind==='memory-learning'||kind==='persona-dynamic'||kind==='circle-cognition') {
+      if(kind==='memory-learning'||kind==='persona-dynamic'||kind==='circle-cognition'||kind==='life-achievement-claim') {
         const window=info?.context?.contextWindow;
         const cap=Number.isSafeInteger(learningMaxTokens)&&learningMaxTokens>0
           ?(Number.isSafeInteger(window)&&window>0?Math.min(learningMaxTokens,Math.floor(window/4)):learningMaxTokens)
@@ -1709,6 +1710,7 @@ export class CompanionRuntime {
       const profile=await this.store.getProfile(id);
       if(message.stickerId&&!this.stickers(profile,{all:true}).some(item=>item.id===message.stickerId))return false;
       if(!currentDraft.proactive)return true;
+      if(currentDraft.proactive.lifeBatchId&&!this.lifeGiftPartnerVisible(id,currentDraft.proactive.lifeBatchId))fail('COMPANION_PROACTIVE_SUPERSEDED');
       if(currentDraft.proactive.lifeBatchId&&(!this.lifeCheckIn?.validBatch(id,currentDraft.proactive.lifeBatchId)||state.stopPending||state.chatCancelRequested))fail('COMPANION_PROACTIVE_SUPERSEDED');
       const clock=await this.clock(publishSignal),saved=await this.store.getState(id);
       const staleProactiveMs=this.options.proactiveDraftMaxAgeMs??5*60_000;
@@ -1724,7 +1726,7 @@ export class CompanionRuntime {
       try {result=await publishReply({store:this.store,companionId:id,draft,signal:publishSignal,
         beforeAppend:stored=>{
           const batch=stored.proactive?.lifeBatchId;
-          if(batch&&this.lifeCheckIn?.beginDelivery?.(id,batch)===false)fail('COMPANION_PROACTIVE_SUPERSEDED');
+          if(batch&&(!this.lifeGiftPartnerVisible(id,batch)||this.lifeCheckIn?.beginDelivery?.(id,batch)===false))fail('COMPANION_PROACTIVE_SUPERSEDED');
         },
         onSent:()=>{sentInThisPublish++;this.emit(id,'message');},
         beforeSend:async({message,draft:currentDraft})=>{
@@ -1770,8 +1772,8 @@ export class CompanionRuntime {
             const lifeSnapshot=this.lifeCheckIn?.store?.read?.();
             if(capturedCompletions?.length) {
               const batch=lifeSnapshot?.batches?.find?.(b=>b.id===draft.proactive.lifeBatchId);
-              const isReward=Boolean(capturedCompletions?.some?.(c=>c?.kind==='reward_redeemed')
-                ||batch?.event_ids?.some?.(e=>String(e).includes('reward')));
+              const isReward=Boolean(capturedCompletions?.some?.(c=>['reward_redeemed','achievement_gift'].includes(c?.kind))
+                ||batch?.event_ids?.some?.(e=>/^(reward|gift):/u.test(e)));
               await this.recordSettledLifeReceipt(id,{
                 root:draft.proactive.lifeBatchId,
                 kind:isReward?'reward':'checkin',
@@ -2483,13 +2485,17 @@ export class CompanionRuntime {
     state.chatWaitScheduled=true;
     state.waitTimer=this.maintenance.recovery('wait:'+id,deadline,()=>{state.chatWaitScheduled=false;return this.wake(id,saved.pendingIntent).catch(error=>this.report(id,error));},{unref:true});
   }
+  lifeGiftPartnerVisible(id,batchId) {
+    if(!batchId?.startsWith('gift-'))return true;
+    return this.store.circleDirectory(this.locale()).some(p=>p.id===id&&!p.hidden);
+  }
   async wake(id,intent) {
     const finish=this.beginChat(id);
     try {
     if (this.closed||this.state(id).stopPending) return false;
     const live=this.state(id),revision=intent.expectedRevision??live.revision,continuingWait=intent.kind==='wait';
     const lifeBatchId=intent.kind==='life_check_in'?intent.lifeBatchId:null;
-    if(intent.kind==='life_check_in'&&(!lifeBatchId||!this.lifeCheckIn?.validBatch(id,lifeBatchId)||live.chatCancelRequested||live.proactiveIntent))return false;
+    if(intent.kind==='life_check_in'&&(!lifeBatchId||!this.lifeGiftPartnerVisible(id,lifeBatchId)||!this.lifeCheckIn?.validBatch(id,lifeBatchId)||live.chatCancelRequested||live.proactiveIntent))return false;
     if(live.revision!==revision)return false;
     const saved=continuingWait?await this.store.getState(id):null;
     if(continuingWait&&(!saved.waitingUntil||JSON.stringify(saved.pendingIntent)!==JSON.stringify(intent)))return;
@@ -3272,6 +3278,7 @@ export class CompanionRuntime {
     this.ctx.logger.warn('COMPANION_RUNTIME_FAILED: '+(legacyStepError(error)?'LEGACY_STEP':'FAILED'));
   }
   async close() {
+    this.lifeCheckIn?.giftAi?.close();
     if(this.closed)return;
     this.closed=true;this.plannerAdmission?.stop();this.maintenance.close();this.lifetime.abort();this.restoreController?.();
     if(this._finalAdmissionDelegate&&this._finalAdmissionDelegate.current===this.finalAdmissionGuard)this._finalAdmissionDelegate.current=null;

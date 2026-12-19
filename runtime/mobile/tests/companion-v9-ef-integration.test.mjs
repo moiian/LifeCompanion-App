@@ -311,3 +311,123 @@ test('a second check-in during Replyer aborts the unsent draft and commits one c
   assert.equal(messages.length,1);
   assert.doesNotMatch(messages[0].text,/stale|BUBBLE/);
 });
+
+test('V11 A3: real companion route privately prepares a gift, then one explicit claim wakes and sends one bounded native DM', async t=>{
+  const {createGiftAi}=await import('../life/gift-ai.mjs');
+  const {enqueueGiftFeedback}=await import('../life/gift-feedback.mjs');
+  const {achievementOverview,claimAchievement,editWish}=await import('../life/achievement.mjs');
+  const dir=await mkdtemp(join(tmpdir(),'life-v11-gift-native-'));
+  const requests=[],timers=new Set(), secondGeneration=Promise.withResolvers(), releaseSecond=Promise.withResolvers();
+  let generationCount=0;
+  const fx=makeRuntimeFixture(dir,{generateFn:async req=>{
+    requests.push(req);
+    if(req.sessionId?.startsWith('life-gift:')){
+      if(++generationCount===2){secondGeneration.resolve(req.signal);await releaseSecond.promise;}
+      return JSON.stringify({
+        choice:0,teaser:'warm',revealMessage:'You’ve made time for what matters.',fulfillment:'companion',
+      });
+    }
+    return 'A bedtime story starts with a forest clearing.';
+  }});
+  const store=await CompanionStore.open({directory:dir});
+  const rt=new CompanionRuntime({ctx:fx.ctx,store,directory:dir,options:{
+    getClock:async()=>({now:fx.getClock(),timeZone:'UTC'}),bubbleDelayMs:0,
+  }});
+  await rt.initialize();
+  t.mock.method(rt,'queueDynamic',()=>{});
+  await rt.start();
+  const svc=new LifeService(rt,{store:new LifeStore(join(dir,'life')),now:fx.getClock});
+  t.mock.method(svc,'arm',()=>{});
+  const ai=createGiftAi(svc,{setTimer(fn){timers.add(fn);return fn;},clearTimer(fn){timers.delete(fn);}});
+  svc.giftAi=ai;
+  t.after(async()=>{releaseSecond.resolve();ai.close();svc.close();await rt.close();await store.close();await rm(dir,{recursive:true,force:true});});
+  const {id}=(await store.profiles())[0],today=fx.todayUtc();
+  await store.updateProfile(id,{model:{provider:'fixture',model:'synthetic-model'},settings:{
+    proactiveEnabled:true,quietHours:{enabled:false,start:'22:00',end:'09:00'},
+  }});
+  const agent=await rt.agent(id);
+  rt.state(id).chatObservedIdle.add(agent);
+  svc.import({schema_version:1,plan_id:'life',revision:1,requirements_revision:1,sample:false,
+    title:'Synthetic',zone:'UTC',start_date:today,end_date:today,goals:[{id:'g',title:'Day',description:''}],
+    tasks:['one','two','three'].map(key=>({id:key,goal_id:'g',title:key,description:'',completion:'manual',repeat:'daily',points:1}))});
+  const privateTitle='Dusk Forest Fixture';
+  const secretDesc='🪴'.repeat(150)+'a'.repeat(150);
+  svc.store.mutate(s=>editWish(s,{type:'add',id:'wish-private',title:privateTitle,icon:'🎁',tier:'weekly_small',description:secretDesc},fx.getClock()));
+  const at=new Date(fx.getClock()), hour=at.getUTCHours();
+  const asHour=h=>String(h%24).padStart(2,'0')+':00';
+  await store.updateProfile(id,{settings:{quietHours:{enabled:true,start:asHour(hour),end:asHour(hour+1)}}});
+  ai.arm();
+  const quietCallback=[...timers].at(-1);
+  quietCallback();
+  for(let i=0;i<100&&[...timers].at(-1)===quietCallback;i++)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(requests.length,0,'Do not call a model during the partner’s quiet hours');
+  assert.ok(svc.store.read().achievements.slots.every(slot=>slot.attempt===0));
+  await store.updateProfile(id,{settings:{quietHours:{enabled:false,start:'22:00',end:'09:00'}}});
+  ai.arm();
+  [...timers].at(-1)();
+  let week;
+  for(let i=0;i<100;i++){
+    week=achievementOverview(svc.store.read(),fx.getClock()).week;
+    if(week?.slots[0].partner&&week.slots[0].preparing===false)break;
+    await new Promise(resolve=>setTimeout(resolve,5));
+  }
+  assert.equal(requests.length,1);
+  assert.ok(requests[0].sessionId.startsWith('life-gift:'));
+  assert.equal(requests[0].provider,'fixture');
+  const observation=await rt.getAffectObservation(id), stage=await ai.projection(id);
+  assert.equal(stage?.primaryBadge?.key,observation.simulated?.primaryBadge?.key);
+  assert.equal(stage?.mood?.key,observation.simulated?.mood?.key);
+  assert.doesNotMatch(JSON.stringify(stage),/peerRelations|wish-private|Dusk Forest Fixture/);
+  assert.doesNotMatch(JSON.stringify(week),/Dusk Forest Fixture|wish-private|made time|UNBOUNDED-SENTINEL/);
+  assert.equal((await store.listMessages(id)).messages.length,0);
+  for(const task of ['one','two','three'])svc.action({type:'complete',instance_id:task+'@'+today,revision:1,event_id:'ev-'+task});
+  const slotId=week.slots[0].slotId;
+  const claim=()=>svc.store.mutate(s=>{
+    const result=claimAchievement(s,fx.getClock(),slotId);
+    if(result.newClaim)enqueueGiftFeedback(s,result.gift,fx.getClock());
+    return result;
+  });
+  assert.equal(claim().gift.wishTitle,privateTitle);
+  assert.equal(claim().newClaim,false);
+  await svc.dispatch();
+  assert.equal(agent.followups.length,1);
+  const intent=rt.state(id).proactiveIntent;
+  assert.equal(intent.completions[0].kind,'achievement_gift');
+  assert.equal([...intent.completions[0].description].length,300);
+  assert.doesNotMatch(JSON.stringify(agent.followups),/UNBOUNDED-SENTINEL|wish-private/);
+  const reply=await agent.registeredTools.get('companion_reply').execute({msg_id:'',reply_reference:'Respond to the gift acceptance.'},
+    {signal:new AbortController().signal,concludeTurn(){}});
+  assert.equal(reply.delivered,true);
+  const messages=(await store.listMessages(id)).messages;
+  assert.equal(messages.length,1);
+  assert.match(messages[0].text,/forest clearing/);
+  assert.equal(svc.store.read().batches.filter(b=>b.gift_delivery).length,1);
+  await svc.dispatch();
+  assert.equal(agent.followups.length,1);
+
+  // Opening a different companion's foreground lane cancels a physical gift
+  // stream with no persistence from its eventual stale output.
+  await rt.finishTurn(await store.sessionOwner(agent.id),{data:{reason:{kind:'completed'}}});
+  ai.arm();
+  [...timers].at(-1)();
+  const signal=await Promise.race([secondGeneration.promise,new Promise((_,reject)=>{
+    setTimeout(()=>reject(Error('missing synthetic generation')),2000).unref();
+  })]);
+  const endChat=rt.beginChat('different-companion-fixture');
+  assert.equal(signal.aborted,true);
+  releaseSecond.resolve();endChat();
+  for(let i=0;i<100;i++){
+    week=achievementOverview(svc.store.read(),fx.getClock()).week;
+    if(week.slots[1].status==='failed')break;
+    await new Promise(resolve=>setTimeout(resolve,5));
+  }
+  assert.equal(week.slots[1].status,'failed');
+  assert.equal(generationCount,2);
+  assert.doesNotMatch(JSON.stringify(week.slots[1]),/Dusk Forest Fixture|wish-private|made time/);
+  const readAffect=t.mock.method(rt,'getAffectObservation');
+  await store.updateConversation(id,{action:'hide'});
+  assert.equal(await ai.projection(id),null);
+  assert.equal(readAffect.mock.callCount(),0);
+  assert.equal(rt.lifeGiftPartnerVisible(id,svc.store.read().batches.find(b=>b.gift_delivery).id),false);
+  assert.equal(claim().gift.partner.id,id,'Hiding does not rewrite the historical donor');
+});
