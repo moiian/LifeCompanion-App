@@ -1,9 +1,11 @@
+import {dayAt} from './contract.mjs';
+import {updateAchievements} from './achievement.mjs';
 import {randomUUID,createHash} from 'node:crypto';
 import {join,dirname} from 'node:path';
 import {LifeStore} from './store.mjs';
-import {applyPlan,applyAction,applyCheckIn,lifeView,setSettings,batchFacts,normalizeRequirements,feedbackDocument,lifeError,normalizePlan,applyReward,normalizeSettings,saveRequirements,patchRequirements,lifeQuery,ledgerDocument,normalizeLedger,assertLedgerExtension,assertLegacyFeedback,restoreLedger} from './contract.mjs';
+import {applyPlan,applyAction,applyCheckIn,lifeView,setSettings,batchFacts,normalizeRequirements,feedbackDocument,lifeError,normalizePlan,applyReward,normalizeSettings,saveRequirements,patchRequirements,lifeQuery,assertLegacyFeedback} from './contract.mjs';
 import {editPlan,editTask,savePreferences,historyPage,taskStatistics,upgradePlan} from './product.mjs';
-import {syncPreview,beginSync,finishSync,abandonSync,syncStatus,localFingerprint} from './sync.mjs';
+import {syncPreview,beginSync,finishSync,abandonSync,syncStatus,localFingerprint,publicSyncWrites,visibleLedger,normalizeSyncLedger,syncLedgerDocument,assertSyncLedgerExtension,restoreSyncLedger} from './sync.mjs';
 import {isQuietTime} from '../companions/dialogue.mjs';
 import {localizedProfile} from '../companions/profiles.mjs';
 const KEY='life-check-in';
@@ -27,7 +29,24 @@ export class LifeService {
     return {...s,hook_ready:this.hookReady,companions:profiles.map(p=>({id:p.id,name:localizedProfile(p,this.runtime.locale()).name,proactive:p.settings?.proactiveEnabled===true}))};
   }
   preview(input){return normalizePlan(input);}
-  import(input){this.store.mutate(s=>applyPlan(s,input));this.arm();}
+  mutatePlan(write) {
+    const now=this.now();
+    return this.store.mutate(s=>{
+      const previous=s.plan;
+      const active=plan=>{
+        if(!plan)return false;
+        const today=dayAt(now,plan.zone);
+        return plan.start_date<=today&&today<=plan.end_date;
+      };
+      const wasActive=active(previous);
+      if(previous)updateAchievements(s,now);
+      const result=write(s);
+      const activating=active(s.plan)&&(!wasActive||previous?.sample!==s.plan.sample);
+      updateAchievements(s,now,undefined,{activating});
+      return result;
+    });
+  }
+  import(input){this.mutatePlan(s=>applyPlan(s,input));this.arm();}
   traceAction(result,positive){
     if(!result.changed)return;
     if(!positive){this.trace('undo');return;}
@@ -37,14 +56,16 @@ export class LifeService {
   mutateEvent(apply,input) {
     const now=this.now(),superseded=[];
     const result=this.store.mutate(state=>{
+      if(apply!==applyReward)updateAchievements(state,now);
       const result=apply(state,input,now,this.uuid());
+      if(result.changed&&apply!==applyReward)updateAchievements(state,now);
       if(!result.changed||!['complete','redeem'].includes(input.type))return result;
       const key=result.receipt?'reward:'+result.receipt.id:result.event?.event_id;
       for(const next of state.batches) {
-        if(next.status!=='pending'||!next.event_ids.includes(key))continue;
+        if(next.gift_delivery||next.status!=='pending'||!next.event_ids.includes(key))continue;
         const id=next.companion_id,previous=this.unpublished.get(id);
         const old=state.batches.find(b=>b.id===previous&&b.companion_id===id);
-        if(old?.status!=='claimed'||old.message_ids?.length)continue;
+        if(old?.status!=='claimed'||old.gift_delivery||old.message_ids?.length)continue;
         const facts=batchFacts(state,old,now);
         if(!facts.length||facts.length+next.event_ids.length>64)continue;
         // Rotate the claim identity atomically with the event. Stale drafts and
@@ -77,10 +98,10 @@ export class LifeService {
   }
   previewChecked(input){return this.checkedImport(this.store.read(),input);}
   importChecked(input){
-    this.store.mutate(s=>this.checkedImport(s,input));this.arm();
+    this.mutatePlan(s=>this.checkedImport(s,input));this.arm();
   }
-  editPlan(input){const r=this.store.mutate(s=>editPlan(s,input));this.arm();return r;}
-  editTask(input){const r=this.store.mutate(s=>editTask(s,input));this.arm();return r;}
+  editPlan(input){const r=this.mutatePlan(s=>editPlan(s,input));this.arm();return r;}
+  editTask(input){const r=this.mutatePlan(s=>editTask(s,input));this.arm();return r;}
   checkIn(input){const r=this.mutateEvent(applyCheckIn,input);this.traceAction(r,input.type==='complete');this.arm();return r;}
   preferences(input){return this.store.mutate(s=>savePreferences(s,input));}
   history(input){return historyPage(this.store.read(),input,this.now());}
@@ -91,8 +112,8 @@ export class LifeService {
     this.syncCandidate={preview_id,preview,expires:this.now()+600000};
     // No token, local fingerprint or persistent receipt before user confirms.
     // Exact proposed upload documents are visible for user review; confirm uses the server-side candidate.
-    const {expected,writes,baseline,next_plan,next_requirements,...visible}=preview;
-    return {...visible,preview_id,write_count:Object.keys(writes).length,upload_documents:writes,proposed_plan:next_plan,proposed_requirements:next_requirements};
+    const {expected,writes,baseline,next_plan,next_requirements,restore_ledger,...visible}=preview;
+    return {...visible,preview_id,write_count:Object.keys(writes).length,upload_documents:publicSyncWrites(writes),proposed_plan:next_plan,proposed_requirements:next_requirements};
   }
   syncCandidateFor(input){
     const c=this.syncCandidate;
@@ -143,29 +164,29 @@ export class LifeService {
   query(input){return lifeQuery(this.store.read(),input,this.now());}
   ledgerPreview(input){
     fields(input,Object.hasOwn(input??{},'remotePlan')?['mode','remote','feedback','remotePlan']:['mode','remote','feedback']);
-    const s=this.store.read(),local=ledgerDocument(s),remote=input.remote===null?null:normalizeLedger(input.remote);
+    const s=this.store.read(),local=syncLedgerDocument(s),remote=input.remote===null?null:normalizeSyncLedger(input.remote);
     if(Object.hasOwn(input,'remotePlan')){
       if(input.mode!=='restore'||!input.remotePlan)fail('LIFE_PLAN_CONFLICT');
       const p=normalizePlan(input.remotePlan),current=s.plan;
       if(p.revision>current.revision||JSON.stringify({...p,revision:1})!==JSON.stringify({...current,revision:1}))fail('LIFE_PLAN_CONFLICT');
     }
     if(input.mode==='upload'){
-      if(remote)assertLedgerExtension(remote,local);
+      if(remote)assertSyncLedgerExtension(remote,local);
       assertLegacyFeedback(input.feedback,local);
-      const unchanged=!!remote&&digest({...remote,revision:1})===digest(local);
-      return {document:{...local,revision:unchanged?remote.revision:(remote?.revision??0)+1},unchanged};
+      const unchanged=!!remote&&digest({...visibleLedger(remote),revision:1})===digest(visibleLedger(local));
+      return {document:{...visibleLedger(local),revision:unchanged?remote.revision:(remote?.revision??0)+1},unchanged};
     }
     if(input.mode!=='restore'||!remote)fail('LIFE_INVALID_DOCUMENT');
     assertLegacyFeedback(input.feedback,remote);
     const expected=digest(local);
-    const balance=restoreLedger(s,remote); // only a detached store read
-    return {document:remote,expected,balance};
+    const balance=restoreSyncLedger(s,remote); // only a detached store read
+    return {document:visibleLedger(remote),expected,balance};
   }
   ledgerRestore(input){
     fields(input,['document','expected']);
     const result=this.store.mutate(s=>{
-      if(input.expected!==digest(ledgerDocument(s)))fail('LIFE_LEDGER_CONFLICT');
-      return {balance:restoreLedger(s,input.document)};
+      if(input.expected!==digest(syncLedgerDocument(s)))fail('LIFE_LEDGER_CONFLICT');
+      return {balance:restoreSyncLedger(s,input.document)};
     });
     this.arm();return result;
   }

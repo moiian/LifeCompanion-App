@@ -4,6 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -28,7 +31,6 @@ import io.droyagent.app.R
 import io.droyagent.app.nativeui.data.NativeApiException
 import io.droyagent.app.nativeui.life.*
 import io.droyagent.app.nativeui.life.ui.*
-import io.droyagent.app.nativeui.settings.DataRepositoryException
 import io.droyagent.app.nativeui.settings.DataRepositoryState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -39,13 +41,6 @@ import java.util.UUID
 
 private data class LifeConfirmation(val title:String,val body:String,val label:String,val operation:suspend ()->Unit)
 private data class CheckedImport(val document:JSONObject,val expectedRevision:Long)
-private fun lifeFailure(e:Exception):String = when(e) {
-    is LifeSyncException->e.code
-    is NativeApiException->e.code
-    is DataRepositoryException->e.code
-    is org.json.JSONException->"LIFE_INVALID_DOCUMENT"
-    else->"LIFE_INVALID_OR_UNAVAILABLE"
-}
 private fun currentRevision(v:JSONObject?)=v?.optJSONObject("plan")?.optLong("revision")?:0L
 private fun normalizedTask(t:JSONObject)=t.copyJson().apply {
     if(!has("icon"))put("icon","task")
@@ -69,18 +64,17 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     val scope=rememberCoroutineScope()
     val snackbar=remember {SnackbarHostState()}
     val w=lifeWords();val l=w::r;val colors=LocalLifePalette.current
-    val rootPages=listOf("today","shop","records")
+    val rootPages=LifeUiPolicy.rootPages
     var root by rememberSaveable {mutableStateOf("today")}
     var page by remember {mutableStateOf(root)}
     val stack=remember {mutableStateListOf<String>()}
     var view by remember {mutableStateOf<JSONObject?>(null)}
     var busy by remember {mutableStateOf(false)}
-    var error by remember {mutableStateOf<String?>(null)}
-    var filter by rememberSaveable {mutableStateOf("all")}
+    var error by remember {mutableStateOf<Int?>(null)}
     var recordKind by rememberSaveable {mutableStateOf("all")}
     var activeTask by remember {mutableStateOf<String?>(null)}
     var activeReward by remember {mutableStateOf<String?>(null)}
-    var filterDialog by remember {mutableStateOf(false)}
+    var filterDialog by remember {mutableStateOf(false)} // Shop-only catalog filter.
     var detail by remember {mutableStateOf<JSONObject?>(null)}
     var editor by remember {mutableStateOf<LifeEditorState?>(null)}
     var confirm by remember {mutableStateOf<LifeConfirmation?>(null)}
@@ -130,7 +124,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     fun closeLayers(){activeTask=null;activeReward=null;filterDialog=false;detail=null}
     fun go(dest:String) {
         if(page==dest)return
-        closeLayers()
+        closeLayers();error=null
         if(dest in rootPages){root=dest;stack.clear()}else stack.add(page)
         page=dest
     }
@@ -149,7 +143,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         scope.launch {
             try{operation()}
             catch(e:CancellationException){throw e}
-            catch(e:Exception){error=lifeFailure(e)}
+            catch(e:Exception){error=lifeErrorResource(e)}
             finally{busy=false}
         }
     }
@@ -179,7 +173,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         val old=statPage?:return;val next=old.nextOffset()?:return
         val id=statId?:return
         try {
-            val data=local.history(JSONObject().put("kind","checkin").put("task_id",id).put("offset",next)
+            val data=local.history(JSONObject().put("kind","check_in").put("task_id",id).put("offset",next)
                 .put("snapshot",old.getString("snapshot")).put("limit",50))
             statPage=data;statEntries=statEntries+data.objects("entries")
         }catch(e:NativeApiException) {
@@ -187,6 +181,9 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
             loadStats(weekOffset);notify(l(R.string.life_u_f7076ff6))
         }
     }
+    val achievement=rememberLifeAchievementController(local,view?.optJSONObject("preferences"),
+        onMutated={reload();history=null;entries=emptyList()},onError={error=lifeErrorResource(it)})
+    val inputBlocked=busy||achievement.busy
     fun openRecords(kind:String=recordKind) {
         recordKind=kind;history=null;entries=emptyList();go("records")
         launchAction{loadHistory(true)}
@@ -258,21 +255,25 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                     val exactId=event.getString("event_id")
                     val taskId=event.getString("task_id")
                     val eventDay=event.getString("day")
-                    val msg=event.optString("title")+" "+signed(event.optInt("points"))+" "+l(R.string.life_u_97e2ff6d)
+                    val msg=w.format(R.string.life_v11_task_change,event.optString("title"),signed(event.optInt("points")),signed(event.optInt("xp")))
                     scope.launch {
                         snackbar.currentSnackbarData?.dismiss()
                         val action=snackbar.showSnackbar(msg,actionLabel=l(R.string.life_u_75df9085),duration=SnackbarDuration.Short)
                         if(action==SnackbarResult.ActionPerformed&&!busy&&retryCheck==null) {
-                            if(view?.textOrNull("day")==eventDay) {
-                                requestForTask(taskId,"undo",exactId)?.let { undo ->
-                                    // Use the same receipt handling, but undo never creates a new completion.
-                                    retryCheck=undo
-                                    launchAction {
+                            launchAction {
+                                // Midnight can fall inside a Snackbar. Re-read the plan-local day and
+                                // require the original event to still be active in this exact period.
+                                val fresh=local.view();view=fresh
+                                val row=fresh.objects("rows").firstOrNull{it.optString("id")==taskId}
+                                if(row!=null && exactId in row.strings("active_event_ids") &&
+                                    LifeUiPolicy.canUndoOnDay(eventDay,fresh.optString("day"),row.optString("repeat"))) {
+                                    requestForTask(taskId,"undo",exactId)?.let { undo ->
+                                        retryCheck=undo
                                         val res=local.checkIn(undo);view=res.getJSONObject("view");retryCheck=null
-                                        notify(if(res.getJSONObject("receipt").optBoolean("changed"))l(R.string.life_u_de27cb76)else l(R.string.life_u_1de502ca))
+                                        notify(if(res.getJSONObject("receipt").optBoolean("changed"))l(R.string.life_u_de27cb76) else l(R.string.life_u_1de502ca))
                                     }
-                                }
-                            } else notify(l(R.string.life_u_5acbc8c1))
+                                } else notify(l(R.string.life_u_5acbc8c1))
+                            }
                         }
                     }
                 } else notify(l(R.string.life_u_de27cb76))
@@ -281,8 +282,20 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     }
     fun undoRow(row:JSONObject) {
         if(retryCheck!=null){notify(l(R.string.life_u_4ed77d49));return}
+        val id=row.optString("id")
         val target=row.strings("active_event_ids").lastOrNull()?:return
-        requestForTask(row.optString("id"),"undo",target)?.let(::executeCheck)
+        launchAction {
+            val fresh=local.view();view=fresh
+            val current=fresh.objects("rows").firstOrNull { it.optString("id")==id }
+            if(current==null||target !in current.strings("active_event_ids")) {
+                notify(l(R.string.life_u_5acbc8c1))
+            } else requestForTask(id,"undo",target)?.let { undo ->
+                retryCheck=undo
+                val response=local.checkIn(undo)
+                view=response.getJSONObject("view");retryCheck=null;activeTask=null
+                notify(if(response.getJSONObject("receipt").optBoolean("changed"))l(R.string.life_u_de27cb76) else l(R.string.life_u_1de502ca))
+            }
+        }
     }
     fun clickTask(row:JSONObject) {
         if(row.optBoolean("done")||row.optBoolean("archived")){detail=row;return}
@@ -295,13 +308,13 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         val req=JSONObject().put("type","redeem").put("reward_id",r.getString("id"))
             .put("expectedVersion",r.optInt("version",1)).put("expectedCost",cost).put("redemption_id",id)
         confirm=LifeConfirmation(l(R.string.life_u_15f3a7c5),
-            r.optString("title")+"\n"+l(R.string.life_u_ee518b73)+cost+"\n"+l(R.string.life_u_c89a5c42)+((view?.optInt("points")?:0)-cost),
+            r.optString("title")+"\n"+l(R.string.life_u_ee518b73)+cost+"\n"+l(R.string.life_u_c89a5c42)+((view?.optInt("balance")?:0)-cost),
             l(R.string.life_u_b0199bb4)) {
             val result=local.rewardAction(req);val updated=result.getJSONObject("view");view=updated
             activeReward=null
             if(LifeUiPolicy.celebrate(result.getJSONObject("receipt").optBoolean("changed"),"redeem")) {
                 feedbackFor(updated,true)
-                celebration=JSONObject().put("title",r.optString("title")).put("balance",updated.optInt("points"))
+                celebration=JSONObject().put("title",r.optString("title")).put("balance",updated.optInt("balance"))
             }else notify(l(R.string.life_u_dc6ce6cc))
         }
     }
@@ -345,21 +358,39 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     fun startSync(scopeName:String="all") {
         launchAction{syncResult=null;previewSync(scopeName)}
     }
-    suspend fun refreshAfterSync() {
-        try{reload();refreshConnection()}catch(e:CancellationException){throw e}catch(e:Exception){error=lifeFailure(e)}
+    suspend fun refreshAfterSync(synced:Boolean=false) {
+        // Read only. No check-in, redeem, gift claim or celebration callback here.
+        suspend fun read(block:suspend ()->Unit) {
+            try { block() } catch(e:CancellationException){throw e} catch(e:Exception){error=lifeErrorResource(e)}
+        }
+        if(synced) {
+            history=null; entries=emptyList(); activeTask=null; activeReward=null
+            retryCheck=null; celebration=null
+        }
+        read { reload() }
+        if(synced) {
+            read { achievement.refreshAfterRestore() }
+            read { loadHistory(true) }
+        }
+        read { refreshConnection() }
     }
     fun doConfirmSync() {
         val p=syncPreview?:return
-        if(!LifeUiPolicy.canConfirmSync(p.ready,busy))return
-        // Do not retry a potentially published commit. Durable pending receipts go through recover().
+        if(!LifeSyncDisplay.canConfirm(p.document,p.reviewedChoices,choices,inputBlocked))return
+        // No replay on ambiguous publish; recover only the original durable receipt.
         syncPreview=null;choices=emptyMap();returnToSync()
         launchAction {
-            try {syncResult=sync.confirm(p)}
-            finally {refreshAfterSync()}
+            syncResult=null
+            try { syncResult=sync.confirm(p) }
+            finally {refreshAfterSync(LifeSyncDisplay.successful(syncResult))}
         }
     }
     fun recoverSync() {
-        launchAction{syncResult=null;try{syncResult=sync.recover()}finally{refreshAfterSync()}}
+        launchAction {
+            syncResult=null
+            try {syncResult=sync.recover()}
+            finally {refreshAfterSync(LifeSyncDisplay.successful(syncResult))}
+        }
     }
     fun abandonSync(p:JSONObject) {
         confirm=LifeConfirmation(l(R.string.life_u_377f486d),
@@ -374,7 +405,11 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     fun restoreLedger() {
         val p=restorePreview?:return
         restorePreview=null;returnToSync()
-        launchAction{try{view=sync.confirmRestore(p);notify(l(R.string.life_u_b81f7a35))}finally{refreshAfterSync()}}
+        launchAction {
+            var restored=false
+            try {view=sync.confirmRestore(p);restored=true;notify(l(R.string.life_u_b81f7a35))}
+            finally {refreshAfterSync(restored)}
+        }
     }
     fun manualPreview() {
         if(paste.isBlank())return
@@ -405,7 +440,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         pop()
     }
     fun navigateBack() {
-        if(busy)return
+        if(inputBlocked)return
         when {
             celebration!=null->celebration=null
             confirm!=null->confirm=null
@@ -427,14 +462,15 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     val subpage=page !in rootPages
     LaunchedEffect(subpage){onSubpageChanged?.invoke(subpage)}
     DisposableEffect(Unit){onDispose{onSubpageChanged?.invoke(false)}}
-    BackHandler(enabled=subpage||page!="today"||activeTask!=null||activeReward!=null||busy){navigateBack()}
+    BackHandler(enabled=subpage||page!="today"||activeTask!=null||activeReward!=null||inputBlocked){navigateBack()}
     val scroll=rememberScrollState()
     LaunchedEffect(page){scroll.scrollTo(0)}
     val v=view
     val plan=v?.optJSONObject("plan")
     val prefs=v?.optJSONObject("preferences")
     val title=when(page) {
-        "today"->l(R.string.life_u_bc9061b1);"shop"->l(R.string.life_u_c12ab1e5);"records"->l(R.string.life_u_44663abe)
+        in rootPages->l(R.string.life_v11_life_title)
+        in lifeAchievementDestinations->l(lifeAchievementPageTitle(page,achievement.wishEdit!=null))
         "plan"->l(R.string.life_u_da0472c5);"settings"->l(R.string.life_u_0c36fe98);"sync"->l(R.string.life_u_2bc3df8b)
         "requirements"->l(R.string.life_u_50791133);"feedback"->l(R.string.life_u_d03ea3f8)
         "advanced"->l(R.string.life_u_82f80754);"archived"->l(R.string.life_u_e83e7070)
@@ -447,39 +483,35 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     }
     Box(Modifier.fillMaxSize().background(colors.bg).statusBarsPadding().testTag("native-check-in")) {
         Column(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxWidth().background(colors.card)) {
+            Column(Modifier.fillMaxWidth().background(colors.bg)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp).heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically) {
-                    if(subpage)LifeTool("‹",l(R.string.life_u_b1d257a2),!busy,::navigateBack)
-                    Text(title,Modifier.weight(1f).padding(start=4.dp),fontSize=19.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    if(subpage)LifeTool("‹",l(R.string.life_u_b1d257a2),!inputBlocked,::navigateBack)
+                    Text(title,Modifier.weight(1f).padding(start=4.dp),fontSize=if(subpage)20.sp else 28.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
                     when(page) {
                         "today"->{
                             LifeTool("+",l(R.string.life_u_c231c20e),v!=null&&!busy){openEditor(true)}
-                            LifeTool(if(prefs?.optString("layout")=="list")"▦" else "☷",l(R.string.life_u_f607987d),prefs!=null&&!busy){
-                                savePreference("layout",if(prefs?.optString("layout")=="list")"grid" else "list")
-                            }
-                            LifeTool("▽",l(R.string.life_u_b8972a75),v!=null&&!busy){filterDialog=true}
-                            LifeTool("⚙",l(R.string.life_u_0c36fe98),v!=null&&!busy){go("settings")}
+                            LifeTool("⚙",l(R.string.life_u_0c36fe98),v!=null&&!inputBlocked){go("settings")}
                         }
                         "shop"->{
                             LifeTool("+",l(R.string.life_u_7788e3ca),v!=null&&!busy){openEditor(false)}
                             LifeTool("▽",l(R.string.life_u_4866918c),v!=null&&!busy){filterDialog=true}
-                            LifeTool("⚙",l(R.string.life_u_0c36fe98),v!=null&&!busy){go("settings")}
+                            LifeTool("⚙",l(R.string.life_u_0c36fe98),v!=null&&!inputBlocked){go("settings")}
                         }
-                        "records"->LifeTool("⚙",l(R.string.life_u_0c36fe98),v!=null&&!busy){go("settings")}
+                        "records","achievements"->LifeTool("⚙",l(R.string.life_u_0c36fe98),v!=null&&!inputBlocked){go("settings")}
                         "plan"->LifeTool("↻",l(R.string.life_u_62543bcb),v!=null&&!busy){startSync()}
                         "edit-task","edit-reward"->TextButton(onClick=::saveEditor,enabled=!busy){Text(l(R.string.life_u_db11d3ed))}
                         "sync"->LifeTool("↻",l(R.string.life_u_152c1856),!busy){launchAction{refreshConnection()}}
                     }
                 }
                 if(!subpage) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                        listOf(l(R.string.life_u_82433601),l(R.string.life_u_c12ab1e5),l(R.string.life_u_aa76e484)).forEachIndexed{i,label->
+                    Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                        listOf(l(R.string.life_u_82433601),l(R.string.life_a_tab),l(R.string.life_u_c12ab1e5),l(R.string.life_u_aa76e484)).forEachIndexed{i,label->
                             val dest=rootPages[i];val selected=page==dest
-                            Column(Modifier.weight(1f).clickable(enabled=!busy) { if(dest=="records")openRecords() else go(dest) },horizontalAlignment=Alignment.CenterHorizontally) {
+                            Column(Modifier.weight(1f).selectable(selected=selected,enabled=!inputBlocked,role=Role.Tab) { if(dest=="records")openRecords() else go(dest) },horizontalAlignment=Alignment.CenterHorizontally) {
                                 Box(Modifier.heightIn(min=44.dp),contentAlignment=Alignment.Center) {
                                     Text(label,fontSize=14.sp,fontWeight=if(selected)FontWeight.Bold else FontWeight.Normal,color=if(selected)colors.primary else colors.muted)
                                 }
-                                Box(Modifier.fillMaxWidth().height(3.dp).background(if(selected)colors.primary else Color.Transparent))
+                                Box(Modifier.fillMaxWidth().height(2.dp).background(if(selected)colors.primary else Color.Transparent))
                             }
                         }
                     }
@@ -487,10 +519,10 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                 HorizontalDivider(color=colors.line)
                 if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(start=12.dp,end=12.dp,top=13.dp,bottom=24.dp),
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(start=16.dp,end=16.dp,top=14.dp,bottom=24.dp),
                 verticalArrangement=Arrangement.spacedBy(9.dp)) {
-                error?.let{code->
-                    LifeNote(w.error(code)+" ("+code.takeIf{it.matches(Regex("[A-Z0-9_]{1,80}"))}.orEmpty()+")")
+                error?.let{resource->
+                    LifeNote(l(resource))
                     if(retryCheck==null)TextButton(enabled=!busy,onClick={launchAction{
                         reload();if(page=="records")loadHistory(true);if(page=="stats")loadStats(weekOffset);if(page=="sync")refreshConnection()
                     }}){Text(l(R.string.life_u_1a917b31))}
@@ -505,26 +537,13 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                 if(v==null) {
                     if(!busy)LifeButton(l(R.string.life_u_ea4c8c55),primary=true,modifier=Modifier.fillMaxWidth()){launchAction{reload()}}
                 } else when(page) {
-                    "today"->LifeTodayPage(v,filter,activeTask,busy,onPlan={go("plan")},onShop={go("shop")},onClose=::closeLayers,
-                        onTask=::clickTask,onLong={activeTask=if(activeTask==it)null else it},onEdit=::editRow,onStats=::openStats,onUndo=::undoRow,onClearFilter={filter="all"})
-                    "shop"->LifeShopPage(v,activeReward,busy,onOpen={activeReward=it},onRecords={openRecords("reward")},
+                    "today"->LifeTodayPage(v,activeTask,busy,onShop={go("shop")},onClose=::closeLayers,
+                        onTask=::clickTask,onLong={activeTask=if(activeTask==it)null else it},onEdit=::editRow,onStats=::openStats,onUndo=::undoRow)
+                    "shop"->LifeShopPage(v,activeReward,busy,onOpen={activeReward=it},onRecords={openRecords("redeem")},
                         onEdit={openEditor(false,it)},onRedeem=::redeemReward,onRefund=::refundReceipt)
-                    "records"->{
-                        val data=history
-                        if(data!=null) {
-                            LifePanel{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                Column(Modifier.weight(1f)){LifeSmall(l(R.string.life_u_b4332899));LifeCoins(data.optInt("points"),true)}
-                                Column(horizontalAlignment=Alignment.End){LifeSmall(l(R.string.life_u_54c50d7c));Text(signed(data.optInt("today_income")),fontWeight=FontWeight.SemiBold)}
-                            };if(data.optBoolean("sample"))LifeSmall(l(R.string.life_u_92022371))}
-                        }
-                        val kinds=listOf("all","checkin","reward")
-                        LifeSegments(listOf(l(R.string.life_u_ef22c1d2),l(R.string.life_u_5e361ba4),l(R.string.life_u_7571522c)),kinds.indexOf(recordKind),!busy){openRecords(kinds[it])}
-                        if(data!=null){
-                            LifeRecordRows(entries,data.optString("zone"),data.optString("day"),busy,::refundReceipt)
-                            if(data.nextOffset()!=null)LifeButton(l(R.string.life_u_1ad89e21),!busy,modifier=Modifier.fillMaxWidth()){launchAction{loadHistory(false)}}
-                            LifeSmall(entries.size.toString()+"/"+data.optInt("total")+" "+l(R.string.life_u_d9009591))
-                        }else if(!busy)LifeButton(l(R.string.life_u_7895f210),modifier=Modifier.fillMaxWidth()){launchAction{loadHistory(true)}}
-                    }
+                    "records"->LifeRecordsPage(history,entries,recordKind,busy,onSelect=::openRecords,
+                        onMore={launchAction{loadHistory(false)}},onReload={launchAction{loadHistory(true)}},onRefund=::refundReceipt)
+                    in lifeAchievementDestinations->LifeAchievementDestination(page,achievement,::go,::pop,System.identityHashCode(v))
                     "plan"->{
                         if(plan==null){
                             LifeNote(l(R.string.life_u_924ec20e))
@@ -633,7 +652,8 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                         syncResult?.let{result->
                             LifePanel{Text(when(result.optString("status")){
                                 "success"->l(R.string.life_u_c66adbd8);"partial"->l(R.string.life_u_cb708218);"unknown"->l(R.string.life_u_ea614756);else->l(R.string.life_u_c962f5f8)
-                            },fontWeight=FontWeight.SemiBold);result.textOrNull("reason")?.let{LifeNote(w.syncReason(it))}
+                            },fontWeight=FontWeight.SemiBold);if(LifeSyncDisplay.restored(result))LifeNote(l(R.string.life_v11_restored))
+                                result.textOrNull("reason")?.let{LifeNote(w.syncReason(it))}
                                 result.optJSONObject("items")?.let{items->listOf("plan","requirements","feedback","ledger").forEach{key->
                                     items.optJSONObject(key)?.let{LifeSmall(w.documentName(key)+" · "+w.syncAction(it.optString("action")))}
                                 }}
@@ -649,7 +669,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
                         LifePanel{Text(p.repository,fontWeight=FontWeight.SemiBold);LifeSmall(p.file.path)
                             LifeNote(l(R.string.life_u_54e1c767))
                             LifeSmall(l(R.string.life_u_be2c58b6)+p.balance)
-                            LifeDocumentSummary("ledger",p.document);LifeRawDocument(l(R.string.life_u_d47b41e2),p.document)}
+                            LifeDocumentSummary("ledger",p.document)}
                         LifeButton(l(R.string.life_u_a3d5c14c),!busy,primary=true,modifier=Modifier.fillMaxWidth(),onClick=::restoreLedger)
                         TextButton(onClick=::navigateBack,enabled=!busy){Text(l(R.string.life_u_e2f391e7))}
                     }
@@ -701,24 +721,16 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
         }
         SnackbarHost(snackbar,Modifier.align(Alignment.BottomCenter).padding(12.dp))
     }
-    if(filterDialog)AlertDialog(onDismissRequest={filterDialog=false},title={Text(l(R.string.life_u_b8972a75))},text={
-        Column(Modifier.verticalScroll(rememberScrollState())){
-            if(page=="shop"){
-                LifeRow(l(R.string.life_u_e3196bae)){filterDialog=false;activeReward=null}
-                LifeRow(l(R.string.life_u_910ccc06)){filterDialog=false;go("archived")}
-            }else{
-                val groups=view?.objects("rows").orEmpty().map{it.optString("category","general")}.distinct()
-                (listOf("all" to l(R.string.life_u_ef22c1d2),"todo" to l(R.string.life_u_cc19e09f),"done" to l(R.string.life_u_057deee0))+
-                    groups.map{"group:"+it to w.group(it)}).forEach{(key,label)->
-                    LifeRow(label,if(filter==key)"✓" else ""){filter=key;filterDialog=false;activeTask=null}
-                }
-            }
+    if(filterDialog&&page=="shop")AlertDialog(onDismissRequest={filterDialog=false},title={Text(l(R.string.life_u_4866918c))},text={
+        Column {
+            LifeRow(l(R.string.life_u_e3196bae)){filterDialog=false;activeReward=null}
+            LifeRow(l(R.string.life_u_910ccc06)){filterDialog=false;go("archived")}
         }
     },confirmButton={TextButton(onClick={filterDialog=false}){Text(l(R.string.life_u_2bb2cb1d))}})
     detail?.let{row->
         AlertDialog(onDismissRequest={detail=null},title={Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){LifeArtwork(row.optString("icon","task"),34.dp);Text(row.optString("title"))}},
             text={Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                Text(row.optString("description"));LifeSmall(lifeTaskRule(row,w));LifeCoins(row.optInt("points"))
+                Text(row.optString("description"));LifeSmall(lifeTaskRule(row,w));LifeCoins(row.optInt("points"));LifeSmall(w.format(R.string.life_v11_detail_xp,row.optInt("xp",row.optInt("points")*10)))
                 if(row.optString("completion").isNotBlank())Text(l(R.string.life_u_564bbefc)+row.optString("completion"))
                 row.optJSONObject("time_window")?.let{LifeSmall(it.optString("start")+"–"+it.optString("end"))}
             }},
@@ -727,7 +739,7 @@ fun NativeCheckInScreen(onSubpageChanged:((Boolean)->Unit)?=null,onOpenDataSetti
     }
     confirm?.let{c->
         AlertDialog(onDismissRequest={if(!busy)confirm=null},title={Text(c.title)},text={Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
-            Text(c.body);if(busy)LinearProgressIndicator(Modifier.fillMaxWidth());error?.let{LifeNote(w.error(it))}
+            Text(c.body);if(busy)LinearProgressIndicator(Modifier.fillMaxWidth());error?.let{LifeNote(l(it))}
         }},confirmButton={TextButton(enabled=!busy,onClick={launchAction{c.operation();confirm=null}}){Text(c.label)}},
             dismissButton={TextButton(enabled=!busy,onClick={confirm=null}){Text(l(R.string.life_u_e2f391e7))}})
     }

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="life_daily_today">日常任务</string>
+    <string name="life_daily_week">周常任务</string>
+    <string name="life_daily_no_daily">今天没有安排任务。</string>
+    <string name="life_daily_no_weekly">还没有周常任务。</string>
+    <string name="life_daily_shop_balance">金币余额 %1$d，进入商店</string>
+    <plurals name="life_daily_days_left">
+        <item quantity="other">还剩 %1$d 天</item>
+    </plurals>
+    <string name="life_daily_coins_delta">%1$s 金币</string>
+    <string name="life_daily_xp_delta">%1$s XP</string>
+    <string name="life_daily_task_progress">已完成 %1$d 次，共需 %2$d 次</string>
+    <string name="life_daily_task_detail">查看任务详情</string>
+    <string name="life_daily_complete">打卡一次</string>
+    <string name="life_daily_close_actions">关闭任务操作</string>
+    <string name="life_daily_achievements">成就</string>
+    <string name="life_daily_net_today">今日净金币</string>
+    <string name="life_daily_checkin_today">今日打卡净收入：%1$s 金币 · %2$s XP</string>
+    <string name="life_daily_gift_record">成就礼物</string>
+    <string name="life_daily_xp_per_checkin">单次 XP</string>
+    <string name="life_daily_xp_per_value">每次打卡 %1$d XP</string>
+    <string name="life_daily_total_xp">累计 %1$s XP</string>
+    <string name="life_daily_repeat_week_days">每周指定日期</string>
+    <string name="life_daily_repeat_week_count">每周累计次数</string>
+    <string name="life_daily_week_target">每周目标次数</string>
+    <string name="life_daily_repeat_invalid">请选择生效的任务周期。</string>
+    <string name="life_daily_xp_help">默认 XP 是单次金币的 10 倍。</string>
+    <string name="life_daily_xp_invalid">请输入 1 至 100,000 XP；从未设置过单次 XP 的任务也可使用默认值。</string>
+    <string name="life_daily_week_count">%1$d/%2$d 次</string>
+    <string name="life_daily_unknown_record">生活记录</string>
+</resources>

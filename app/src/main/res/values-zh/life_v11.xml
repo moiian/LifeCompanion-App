@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="life_v11_life_title">生活</string>
+    <string name="life_v11_restore_action">恢复到本机</string>
+    <string name="life_v11_keep_action">各自保留（不覆盖）</string>
+    <string name="life_v11_achievements_diverged">本机与云端的成就历史各自有改动，不能用其中一份覆盖另一份。</string>
+    <string name="life_v11_kept_detail">两份历史已各自保留；未上传、未恢复，也未覆盖。</string>
+    <string name="life_v11_ledger_blocked">请先处理账本问题，再同步反馈。</string>
+    <string name="life_v11_keep_help">请选择后重新预览，再确认。两份历史都不会被改写。</string>
+    <string name="life_v11_keep_review">确认后本机与云端各自保留。本次为部分同步，不代表已恢复。</string>
+    <string name="life_v11_restore_confirm">确认后将一次性恢复上述云端账本与成就数据，不会重播庆祝、音效或伙伴反馈。</string>
+    <string name="life_v11_restore_missing">恢复摘要不完整，请重新预览后再确认。</string>
+    <string name="life_v11_restore_summary">将恢复的数据</string>
+    <string name="life_v11_restore_account">金币余额 %1$d · 净 XP %2$d</string>
+    <string name="life_v11_restore_events">有效打卡 %1$d · 兑换 %2$d · 退款 %3$d</string>
+    <string name="life_v11_restore_periods">愿望 %1$d · 周期数 %2$d 周 / %3$d 月</string>
+    <string name="life_v11_restore_awards">徽章 %1$d · 已收下礼物 %2$d</string>
+    <string name="life_v11_restored">云端账本与成就数据已恢复到本机。</string>
+    <string name="life_v11_unknown_status">状态暂不可用</string>
+    <string name="life_v11_task_change">%1$s · %2$s 金币 · %3$s XP</string>
+    <string name="life_v11_detail_xp">单次打卡 %1$d XP</string>
+    <string name="life_v11_growth_percent">本级进度 %1$d%%</string>
+</resources>

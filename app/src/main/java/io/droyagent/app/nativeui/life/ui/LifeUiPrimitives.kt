@@ -11,8 +11,12 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,6 +52,7 @@ internal fun signed(n:Int) = if (n > 0) "+$n" else n.toString()
 
 internal class LifeWords(val chinese:Boolean,private val resources:android.content.res.Resources) {
     fun r(id:Int):String = resources.getString(id)
+    fun format(id:Int,vararg values:Any):String = resources.getString(id,*values)
     fun group(id:String) = when(id) {
         "general" -> r(R.string.life_u_68cfc1e3)
         "health" -> r(R.string.life_u_2133ae29)
@@ -71,26 +76,7 @@ internal class LifeWords(val chinese:Boolean,private val resources:android.conte
     fun time(at:String,zone:String):String = try {
         Instant.parse(at).atZone(ZoneId.of(zone)).format(DateTimeFormatter.ofPattern("HH:mm"))
     } catch (_:Exception) { at }
-    fun error(code:String):String = when(code) {
-        "LIFE_TASK_FULL" -> r(R.string.life_u_4500c85c)
-        "LIFE_STALE_DAY","LIFE_STALE_PLAN","LIFE_PLAN_CONFLICT","LIFE_HISTORY_CONFLICT" ->
-            r(R.string.life_u_5dc1c25c)
-        "LIFE_REWARD_CONFLICT","LIFE_REWARD_NOT_FOUND","LIFE_ALREADY_REFUNDED","LIFE_REWARD_BALANCE" ->
-            r(R.string.life_u_0b6486fd)
-        "LIFE_SYNC_PENDING","LIFE_GIT_UNCONFIRMED" ->
-            r(R.string.life_u_83db8f12)
-        "LIFE_SYNC_CONFLICT","LIFE_GIT_CONFLICT","LIFE_LEDGER_CONFLICT","LIFE_REQUIREMENTS_CONFLICT","LIFE_SAMPLE_ID_CONFLICT","LIFE_ZONE_CONFLICT" ->
-            r(R.string.life_u_e3575598)
-        "LIFE_HISTORY_FULL","LIFE_REWARD_LIMIT","LIFE_FEEDBACK_TOO_LARGE" ->
-            r(R.string.life_u_154da3a3)
-        "LIFE_INVALID_DOCUMENT","LIFE_SCHEMA_UNSUPPORTED","LIFE_PLAN_SCHEMA_DOWNGRADE" ->
-            r(R.string.life_u_09d26735)
-        "LIFE_GIT_AUTH","LIFE_GIT_PRIVATE","LIFE_GIT_CONFIG","DATA_REPOSITORY_UNCONFIGURED" ->
-            r(R.string.life_u_a73db80b)
-        "LIFE_GIT_NETWORK","LIFE_GIT_HTTP","LIFE_GIT_RATE" ->
-            r(R.string.life_u_09372324)
-        else -> r(R.string.life_u_1e6722ca)
-    }
+
 }
 @Composable internal fun lifeWords():LifeWords {
     val locale=LocalConfiguration.current.locales[0]
@@ -100,18 +86,18 @@ internal class LifeWords(val chinese:Boolean,private val resources:android.conte
 internal data class LifePalette(val bg:Color,val card:Color,val text:Color,val muted:Color,val line:Color,val primary:Color,
     val tint:Color,val done:Color,val green:Color,val gold:Color,val dark:Boolean)
 internal val LocalLifePalette = staticCompositionLocalOf {
-    LifePalette(Color(0xFFEAF2F0),Color.White,Color(0xFF283332),Color(0xFF526361),Color(0xFFDBE4E1),
-        Color(0xFF4279A6),Color(0xFFE1EEF9),Color(0xFFE1F0E4),Color(0xFF377650),Color(0xFF805D0D),false)
+    LifePalette(Color(0xFFF4F5F1),Color.White,Color(0xFF26382F),Color(0xFF58665E),Color(0xFFE1E6DF),
+        Color(0xFF427664),Color(0xFFE8F1EC),Color(0xFFE1F0E4),Color(0xFF377650),Color(0xFFB88620),false)
 }
 @Composable internal fun LifeStyle(content:@Composable ()->Unit) {
     val dark=MaterialTheme.colorScheme.surface.luminance()<0.45f
-    val p=if(dark) LifePalette(Color(0xFF1C2527),Color(0xFF283437),Color(0xFFEDF2EF),Color(0xFFA6B6B4),
-        Color(0xFF3B484A),Color(0xFF83B9E4),Color(0xFF314C60),Color(0xFF2A4435),Color(0xFF99D4A8),Color(0xFFF5D37C),true)
-    else LifePalette(Color(0xFFEAF2F0),Color.White,Color(0xFF283332),Color(0xFF526361),Color(0xFFDBE4E1),
-        Color(0xFF4279A6),Color(0xFFE1EEF9),Color(0xFFE1F0E4),Color(0xFF377650),Color(0xFF805D0D),false)
+    val p=if(dark) LifePalette(Color(0xFF182321),Color(0xFF23312E),Color(0xFFEDF2EF),Color(0xFFA6B6B4),
+        Color(0xFF3B4A43),Color(0xFF9ACBB1),Color(0xFF293B34),Color(0xFF2A4435),Color(0xFF99D4A8),Color(0xFFF5D37C),true)
+    else LifePalette(Color(0xFFF4F5F1),Color.White,Color(0xFF26382F),Color(0xFF58665E),Color(0xFFE1E6DF),
+        Color(0xFF427664),Color(0xFFE8F1EC),Color(0xFFE1F0E4),Color(0xFF377650),Color(0xFFB88620),false)
     val original=MaterialTheme.colorScheme
     CompositionLocalProvider(LocalLifePalette provides p) {
-        MaterialTheme(colorScheme=original.copy(primary=p.primary,onPrimary=if(dark) Color(0xFF182C3A) else Color.White,
+        MaterialTheme(colorScheme=original.copy(primary=p.primary,onPrimary=if(dark) Color(0xFF182B21) else Color.White,
             surface=p.card,onSurface=p.text,onSurfaceVariant=p.muted,surfaceVariant=p.tint,background=p.bg,onBackground=p.text,
             primaryContainer=p.tint,onPrimaryContainer=p.text,outline=p.line,secondaryContainer=p.tint,onSecondaryContainer=p.text)) {
             content()
@@ -120,7 +106,7 @@ internal val LocalLifePalette = staticCompositionLocalOf {
 }
 @Composable internal fun LifePanel(modifier:Modifier=Modifier,padding:Int=12,content:@Composable ColumnScope.()->Unit) {
     val p=LocalLifePalette.current
-    Surface(modifier.fillMaxWidth(),shape=RoundedCornerShape(12.dp),color=p.card,
+    Surface(modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),color=p.card,
         border=androidx.compose.foundation.BorderStroke(1.dp,p.line),shadowElevation=if(p.dark) 0.dp else 1.dp) {
         Column(Modifier.padding(padding.dp),verticalArrangement=Arrangement.spacedBy(6.dp),content=content)
     }
@@ -129,7 +115,7 @@ internal val LocalLifePalette = staticCompositionLocalOf {
     Text(text,modifier,color=LocalLifePalette.current.muted,fontSize=12.sp)
 }
 @Composable internal fun LifeHeading(text:String) {
-    Text(text,Modifier.padding(start=3.dp,top=5.dp),color=LocalLifePalette.current.muted,fontSize=13.sp,fontWeight=FontWeight.SemiBold)
+    Text(text,Modifier.padding(start=2.dp,top=8.dp),color=LocalLifePalette.current.text,fontSize=17.sp,fontWeight=FontWeight.SemiBold)
 }
 @Composable internal fun LifeNote(text:String) {
     val p=LocalLifePalette.current
@@ -143,7 +129,9 @@ internal val LocalLifePalette = staticCompositionLocalOf {
 }
 @Composable internal fun LifeTool(glyph:String,label:String,enabled:Boolean=true,onClick:()->Unit) {
     IconButton(onClick=onClick,enabled=enabled,modifier=Modifier.size(48.dp).semantics { contentDescription=label }) {
-        Text(glyph,fontSize=23.sp,fontWeight=FontWeight.Medium,color=if(enabled) LocalLifePalette.current.text else LocalLifePalette.current.muted)
+        Box(Modifier.size(36.dp).background(LocalLifePalette.current.tint,CircleShape),contentAlignment=Alignment.Center) {
+            Text(glyph,fontSize=21.sp,fontWeight=FontWeight.Medium,color=if(enabled) LocalLifePalette.current.text else LocalLifePalette.current.muted)
+        }
     }
 }
 @Composable internal fun LifeRow(title:String,detail:String="",sub:String="",enabled:Boolean=true,onClick:()->Unit) {
@@ -162,13 +150,13 @@ internal val LocalLifePalette = staticCompositionLocalOf {
     val p=LocalLifePalette.current
     Button(onClick=onClick,enabled=enabled,modifier=modifier.heightIn(min=48.dp),shape=RoundedCornerShape(9.dp),
         colors=ButtonDefaults.buttonColors(containerColor=if(primary) p.primary else p.tint,
-            contentColor=if(primary&&!p.dark) Color.White else p.text)) { Text(label) }
+            contentColor=if(primary) {if(p.dark)p.bg else Color.White} else p.text)) { Text(label) }
 }
 @Composable internal fun LifeSegments(labels:List<String>,selected:Int,enabled:Boolean=true,onSelect:(Int)->Unit) {
     val p=LocalLifePalette.current
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+    Row(Modifier.fillMaxWidth().selectableGroup(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
         labels.forEachIndexed { i,label ->
-            Surface(modifier=Modifier.weight(1f).heightIn(min=48.dp).clip(RoundedCornerShape(8.dp)).clickable(enabled=enabled){onSelect(i)},
+            Surface(modifier=Modifier.weight(1f).heightIn(min=48.dp).clip(RoundedCornerShape(8.dp)).selectable(selected=i==selected,enabled=enabled,role=Role.Tab){onSelect(i)},
                 shape=RoundedCornerShape(8.dp),color=if(i==selected) p.tint else p.card,
                 border=androidx.compose.foundation.BorderStroke(1.dp,p.line)) {
                 Box(Modifier.padding(8.dp),contentAlignment=Alignment.Center) { Text(label,fontSize=13.sp,fontWeight=if(i==selected) FontWeight.SemiBold else FontWeight.Normal) }
