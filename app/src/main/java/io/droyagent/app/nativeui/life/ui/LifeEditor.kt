@@ -31,6 +31,10 @@ internal class LifeEditorState(
     var name by mutableStateOf(original?.optString("title").orEmpty())
     var icon by mutableStateOf(original?.optString("icon",if(task) "task" else "reward") ?: if(task) "task" else "reward")
     var cost by mutableStateOf((original?.optInt(if(task) "points" else "cost") ?: 1).toString())
+    private val originallyExplicitXp=task && original?.has("xp")==true && original.isNull("xp")==false
+    private var xpOverride by mutableStateOf(if(originallyExplicitXp) original?.optInt("xp")?.toString() else null)
+    val xpText get()=xpOverride ?: LifeUiPolicy.defaultXp(cost.toIntOrNull() ?: 0).toString()
+    fun changeXp(value:String) { xpOverride=value.filter { it in '0'..'9' } }
     var description by mutableStateOf(original?.optString("description").orEmpty())
     var completion by mutableStateOf(original?.optString("completion").orEmpty())
     var category by mutableStateOf(original?.optString("category","general") ?: "general")
@@ -48,7 +52,7 @@ internal class LifeEditorState(
     var sample by mutableStateOf(plan?.optBoolean("sample") ?: initialSample)
     val needsGoal get()=task && plan?.objects("goals").orEmpty().isEmpty()
     val newPlan get()=task && plan==null
-    private fun snapshot()=listOf(name,icon,cost,description,completion,category,target,repeat,weekdays.sorted().joinToString(","),goalId,goalTitle,
+    private fun snapshot()=listOf(name,icon,cost,description,completion,category,target,repeat,xpOverride.orEmpty(),weekdays.sorted().joinToString(","),goalId,goalTitle,
         enabled.toString(),planTitle,zone,start,end,once,sample.toString()).joinToString("\u001f")
     private val initial=snapshot()
     fun dirty()=snapshot()!=initial
@@ -58,6 +62,9 @@ internal class LifeEditorState(
         if(!task) return if(cost.toIntOrNull()?.let { it in 1..100000 }!=true) l(R.string.life_u_a48c78dd) else null
         if(cost.toIntOrNull()?.let { it in 0..1000 }!=true || target.toIntOrNull()?.let { it in 1..99 }!=true || completion.isBlank())
             return l(R.string.life_u_74c14104)
+        if(!LifeUiPolicy.validXpEdit(xpOverride,originallyExplicitXp))
+            return l(R.string.life_daily_xp_invalid)
+        if(repeat !in LifeUiPolicy.periods) return l(R.string.life_daily_repeat_invalid)
         if(needsGoal && goalTitle.isBlank()) return l(R.string.life_u_0c5f02ed)
         if(repeat=="weekly" && weekdays.isEmpty()) return l(R.string.life_u_136230b6)
         val from=runCatching { LocalDate.parse(start) }.getOrNull()
@@ -72,10 +79,10 @@ internal class LifeEditorState(
     }
     fun taskPayload():JSONObject {
         val result=JSONObject().put("id",id).put("goal_id",goalId).put("title",name.trim()).put("description",description.trim())
-            .put("completion",completion.trim()).put("repeat",repeat).put("points",cost.toInt()).put("icon",icon)
+            .put("completion",completion.trim()).put("points",cost.toInt()).put("icon",icon)
             .put("category",category).put("target",target.toInt()).put("enabled",enabled)
-        if(repeat=="weekly") result.put("weekdays",JSONArray(weekdays.sorted()))
-        if(repeat=="once") result.put("date",once)
+        LifeUiPolicy.writeXp(result,xpOverride,originallyExplicitXp)
+        LifeUiPolicy.writePeriod(result,repeat,weekdays,once)
         original?.optJSONObject("time_window")?.let { result.put("time_window",it.copyJson()) }
         return result
     }
@@ -139,14 +146,22 @@ internal class LifeEditorState(
                 }
             }
         }
-        LifeField(if(e.task) l(R.string.life_u_989e7bfa) else l(R.string.life_u_33e3386e),e.cost,{e.cost=it.filter(Char::isDigit)},!busy,max=6)
-    }
-    LifeHeading(if(e.task) l(R.string.life_u_c95ee2cf) else l(R.string.life_u_d7036d08))
-    LifePanel {
+        LifeField(if(e.task) l(R.string.life_u_989e7bfa) else l(R.string.life_u_33e3386e),e.cost,{e.cost=it.filter { c -> c in '0'..'9' }},!busy,max=6)
         if(e.task) {
-            val modes=listOf("daily","weekly","once")
-            LifeSegments(listOf(l(R.string.life_u_7e7ba704),l(R.string.life_u_23526e3a),l(R.string.life_u_4e8d70a4)),modes.indexOf(e.repeat),!busy){e.repeat=modes[it]}
-            LifeField(l(R.string.life_u_05a41f42),e.target,{e.target=it.filter(Char::isDigit)},!busy,max=2)
+            LifeField(l(R.string.life_daily_xp_per_checkin),e.xpText,e::changeXp,!busy,max=6)
+            LifeSmall(l(R.string.life_daily_xp_help))
+        }
+    }
+    if(e.task) {
+        LifeHeading(l(R.string.life_u_c95ee2cf))
+        LifePanel {
+            val modes=LifeUiPolicy.periods
+            val labels=listOf(l(R.string.life_u_7e7ba704),l(R.string.life_daily_repeat_week_days),l(R.string.life_daily_repeat_week_count),l(R.string.life_u_4e8d70a4))
+            modes.chunked(2).forEachIndexed { line, row ->
+                LifeSegments(labels.subList(line*2,line*2+row.size),row.indexOf(e.repeat),!busy){e.repeat=row[it]}
+            }
+            LifeField(l(if(e.repeat=="weekly_count")R.string.life_daily_week_target else R.string.life_u_05a41f42),
+                e.target,{e.target=it.filter { c -> c in '0'..'9' }},!busy,max=2)
             if(e.repeat=="weekly") {
                 LifeSmall(l(R.string.life_u_6918eb40))
                 val days=if(w.chinese) listOf("一","二","三","四","五","六","日") else listOf("M","T","W","T","F","S","S")
@@ -158,12 +173,14 @@ internal class LifeEditorState(
             if(e.repeat=="once") LifeField(l(R.string.life_u_587a1cfa),e.once,{e.once=it},!busy,max=10)
             val rule=when(e.repeat) {
                 "weekly" -> l(R.string.life_u_90198466)+" "+e.weekdays.sorted().joinToString(", ")
+                "weekly_count" -> l(R.string.life_daily_repeat_week_count)
                 "once" -> e.once
                 else -> l(R.string.life_u_7e7ba704)
             }
-            LifeNote(rule+" · "+l(R.string.life_u_7bb69ea2)+" "+e.target+" · "+l(R.string.life_u_7cbd7c90)+" "+e.cost)
+            LifeNote(rule+" · "+l(R.string.life_u_7bb69ea2)+" "+e.target+" · "+l(R.string.life_u_7cbd7c90)+" "+e.cost+
+                " · "+e.xpText+" XP")
             e.original?.optJSONObject("time_window")?.let { LifeSmall(l(R.string.life_u_7eff1c83)+": "+it.optString("start")+"–"+it.optString("end")) }
-        } else LifeSmall(l(R.string.life_u_2f7e3514))
+        }
     }
     LifeHeading(l(R.string.life_u_be451a1c))
     LifePanel {

@@ -173,4 +173,83 @@ class LifeGitTransactionTest {
         expectCode("LIFE_GIT_UNCONFIRMED") { f.client.prepareCommit(cfg, snapshot, writes()) }
         assertEquals(0, f.patches)
     }
+
+    private fun previewResult(action:String,ready:Boolean,reason:String?=null):JSONObject {
+        val ledger=JSONObject().put("action",action)
+        reason?.let{ledger.put("reason",it)}
+        return JSONObject().put("ready",ready).put("items",JSONObject().put("ledger",ledger))
+    }
+    private fun totals()=JSONObject().apply {
+        listOf("balance","xp","check_ins","redemptions","refunds","wishes","achievement_weeks","achievement_months",
+            "achievement_badges","achievement_gifts").forEachIndexed { n, key -> put(key, n+3) }
+    }
+    @Test fun restoreReviewCountsOnlyThenConfirmWithNoGitWriteOrFeedback()=runBlocking {
+        val source=previewResult("restore",true).put("requires_restore",true)
+            .put("restore_summary",totals().put("wishTitle","UNREVEALED_FIXTURE"))
+            .put("writes",JSONObject().put("ledger","PRIVATE_BACKUP_FIXTURE"))
+            .put("upload_documents",JSONObject().put("ledger",JSONObject()
+                .put("events",JSONArray().put("RAW_EVENT_FIXTURE")).put("achievements","SECRET_SLOT_FIXTURE")))
+        val safe=LifeSyncDisplay.preview(source)
+        for(secret in listOf("UNREVEALED","PRIVATE_BACKUP","RAW_EVENT","SECRET_SLOT"))assertFalse(safe.toString().contains(secret))
+        assertEquals(1L,safe.getJSONObject("upload_documents").getJSONObject("ledger").getLong("events"))
+        assertTrue(LifeSyncDisplay.canConfirm(safe,emptyMap(),emptyMap(),false))
+        val preview=LifeSyncPreview(cfg.repo,cfg.id,a,true,"bound-preview",safe)
+        val paths=mutableListOf<String>();val f=Fixture()
+        val local=NativeLifeClient { path, _, body ->
+            val endpoint=path.substringAfterLast('/');paths+=endpoint
+            assertEquals(cfg.id,body!!.getLong("repo_id"))
+            val result=when(endpoint){
+                "sync-prepare" -> JSONObject().put("writes",JSONObject())
+                "sync-begin" -> {assertEquals(a,body.getString("target"));JSONObject()}
+                "sync-finish" -> {assertEquals(a,body.getString("head"));assertFalse(body.getBoolean("remote_changed"))
+                    JSONObject().put("status","success").put("restored",true).put("restore_summary",totals())}
+                else -> throw AssertionError("Unexpected endpoint")
+            }
+            JSONObject().put("ok",true).put("result",result)
+        }
+        val outcome=commitLifePreview(local,f.client,cfg,preview)
+        assertEquals(listOf("sync-prepare","sync-begin","sync-finish"),paths)
+        assertEquals(0,f.patches);assertEquals(a,f.head);assertTrue(LifeSyncDisplay.restored(outcome))
+    }
+    @Test fun divergenceRequiresExplicitChoiceAndFreshPreviewAndNeverCountsAsRestore()=runBlocking {
+        val chosen=mapOf("ledger" to "keep_separate")
+        for(reason in listOf("ledger_diverged","achievements_diverged")){
+            val conflict=LifeSyncDisplay.preview(previewResult("conflict",false,reason)
+                .put("ledger_choices",JSONArray().put("keep_separate")))
+            assertTrue(LifeSyncDisplay.offersKeepSeparate(conflict))
+            assertFalse(LifeSyncDisplay.canConfirm(conflict,emptyMap(),chosen,false))
+            val approved=LifeSyncDisplay.preview(previewResult("keep_separate",true,reason)
+                .put("ledger_choices",JSONArray().put("keep_separate")))
+            assertFalse(LifeSyncDisplay.canConfirm(approved,emptyMap(),emptyMap(),false))
+            assertFalse(LifeSyncDisplay.canConfirm(approved,chosen,emptyMap(),false))
+            assertFalse(LifeSyncDisplay.canConfirm(approved,chosen,chosen,true))
+            val preview=LifeSyncPreview(cfg.repo,cfg.id,a,true,"keep-preview",approved,chosen)
+            assertTrue(preview.ready)
+            val f=Fixture(); val calls=mutableListOf<String>()
+            val local=NativeLifeClient {path,_,_->
+                calls+=path.substringAfterLast('/')
+                JSONObject().put("ok",true).put("result", when(calls.last()){
+                    "sync-prepare"->JSONObject().put("writes",JSONObject())
+                    "sync-begin"->JSONObject()
+                    "sync-finish"->JSONObject().put("status","partial").put("reason","ledger_kept_separate")
+                    else->throw AssertionError("Unexpected endpoint")
+                })
+            }
+            val result=commitLifePreview(local,f.client,cfg,preview)
+            assertEquals(listOf("sync-prepare","sync-begin","sync-finish"),calls)
+            assertFalse(LifeSyncDisplay.successful(result)); assertFalse(LifeSyncDisplay.restored(result)); assertEquals(0,f.patches)
+        }
+    }
+    @Test fun legacyIncompleteUnknownAndStaleCannotConfirm()=runBlocking {
+        for(action in listOf("restore_required","restore","unknown_action")){
+            val safe=LifeSyncDisplay.preview(previewResult(action,true).put("requires_restore",true))
+            assertFalse(LifeSyncDisplay.canConfirm(safe,emptyMap(),emptyMap(),false))
+        }
+        assertFalse(LifeSyncDisplay.restored(JSONObject().put("status","partial").put("restored",true)))
+        val f=Fixture();val p=LifeSyncPreview(cfg.repo,cfg.id,b,true,"stale",previewResult("unchanged",true))
+        val local=NativeLifeClient { _,_,_->throw AssertionError("Must not cross to prepare or begin") }
+        expectCode("LIFE_GIT_CONFLICT"){commitLifePreview(local,f.client,cfg,p)}
+        expectCode("LIFE_GIT_CONFLICT"){commitLifePreview(local,f.client,cfg,p.copy(repositoryId=cfg.id+1))}
+        assertEquals(0,f.patches)
+    }
 }

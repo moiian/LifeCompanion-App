@@ -22,9 +22,38 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
 
-internal class NativeLifeClient {
+internal class NativeLifeClient(
+    private val fixtureRequest: (suspend (String, String, JSONObject?) -> JSONObject)? = null,
+) {
     private val transport = NativeLocalTransport()
     suspend fun view() = call("")
+    suspend fun achievements() = LifeAchievementContract.overview(call("/achievements"))
+    suspend fun wishPool() = LifeAchievementContract.wishes(call("/wish-pool"))
+    suspend fun editWish(type: String, id: String? = null, title: String? = null, icon: String? = null,
+        tier: String? = null, description: String? = null): LifeWish {
+        val body = JSONObject().put("type", type)
+        id?.let { body.put("id", it) }
+        when (type) {
+            "add", "edit" -> {
+                title?.let { body.put("title", it) }
+                icon?.let { body.put("icon", it) }
+                tier?.let { body.put("tier", it) }
+                description?.let { body.put("description", it) }
+            }
+            "disable", "restore" -> Unit
+            else -> throw NativeApiException("LIFE_INVALID_ACHIEVEMENT")
+        }
+        return LifeAchievementContract.wish(call("/wish-pool/edit", body))
+    }
+    suspend fun claimGift(slotId: String) = LifeAchievementContract.claim(call("/achievements/claim", giftBinding(slotId)))
+    suspend fun reviewGift(slotId: String) = LifeAchievementContract.gift(call("/achievements/review", giftBinding(slotId)))
+    suspend fun retryGift(slotId: String) = LifeAchievementContract.gift(call("/achievements/retry", giftBinding(slotId)))
+    suspend fun achievementHistory(limit: Int = 20, offset: Int = 0) = LifeAchievementContract.history(
+        call("/achievements/history", JSONObject().put("limit", limit).put("offset", offset)))
+    suspend fun achievementSeason(cycleKey: String) = LifeAchievementContract.cycle(
+        call("/achievements/season", JSONObject().put("cycleKey", cycleKey)))
+
+    private fun giftBinding(slotId: String) = JSONObject().put("slotId", slotId)
     suspend fun preview(plan: JSONObject) = call("/preview", plan)
     suspend fun importPlan(plan: JSONObject) = call("/import", plan)
     suspend fun action(value: JSONObject) = call("/action", value)
@@ -66,9 +95,11 @@ internal class NativeLifeClient {
     private fun syncBinding(id: String, repoId: Long, head: String) =
         JSONObject().put("preview_id", id).put("repo_id", repoId).put("head", head)
     private suspend fun call(path: String, body: JSONObject? = null): JSONObject {
-        val envelope = transport.json("/droy/native/life" + path, if (body == null) "GET" else "POST", body)
+        val route = "/droy/native/life" + path
+        val method = if (body == null) "GET" else "POST"
+        val envelope = fixtureRequest?.invoke(route, method, body) ?: transport.json(route, method, body)
         if (!envelope.optBoolean("ok")) throw NativeApiException(envelope.optJSONObject("error")?.optString("code") ?: "LIFE_OPERATION_FAILED")
-        return envelope.getJSONObject("result")
+        return envelope.optJSONObject("result") ?: throw NativeApiException("malformed_response")
     }
 }
 

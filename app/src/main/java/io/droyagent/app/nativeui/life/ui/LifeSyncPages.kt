@@ -11,6 +11,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.droyagent.app.nativeui.life.LifeConnectionView
+import io.droyagent.app.nativeui.life.lifeErrorCodeResource
+import io.droyagent.app.nativeui.life.LifeSyncDisplay
 import io.droyagent.app.nativeui.life.LifeSyncPreview
 import io.droyagent.app.nativeui.settings.DataRepositoryState
 import org.json.JSONObject
@@ -20,9 +22,11 @@ internal fun LifeWords.documentName(key:String):String = when(key) {
     "requirements" -> r(R.string.life_u_50791133)
     "feedback" -> r(R.string.life_u_24c83e8c)
     "ledger" -> r(R.string.life_u_85b1d6de)
-    else -> key
+    else -> r(R.string.life_v11_unknown_status)
 }
 internal fun LifeWords.syncAction(key:String):String = when(key) {
+    "restore" -> r(R.string.life_v11_restore_action)
+    "keep_separate" -> r(R.string.life_v11_keep_action)
     "upload" -> r(R.string.life_u_d3f73c7c)
     "download" -> r(R.string.life_u_bda6127b)
     "download_publish" -> r(R.string.life_u_c46abce0)
@@ -31,7 +35,7 @@ internal fun LifeWords.syncAction(key:String):String = when(key) {
     "blocked" -> r(R.string.life_u_fe8862e4)
     "restore_required" -> r(R.string.life_u_8aee77c1)
     "not_selected" -> r(R.string.life_u_ef9ddb8f)
-    else -> key
+    else -> r(R.string.life_v11_unknown_status)
 }
 internal fun LifeWords.syncReason(key:String):String = when(key) {
     "no_common_baseline" -> r(R.string.life_u_1abc9f46)
@@ -40,6 +44,9 @@ internal fun LifeWords.syncReason(key:String):String = when(key) {
     "remote_deleted","local_missing" -> r(R.string.life_u_38cf45d5)
     "sample_domain" -> r(R.string.life_u_7f68c3ea)
     "unknown_feedback" -> r(R.string.life_u_e3fa3445)
+    "achievements_diverged" -> r(R.string.life_v11_achievements_diverged)
+    "ledger_kept_separate" -> r(R.string.life_v11_kept_detail)
+    "ledger" -> r(R.string.life_v11_ledger_blocked)
     "ledger_diverged" -> r(R.string.life_u_80909c10)
     "sync_plan_first","no_compatible_plan" -> r(R.string.life_u_3649e5d8)
     "choice_unavailable" -> r(R.string.life_u_5a789376)
@@ -49,7 +56,7 @@ internal fun LifeWords.syncReason(key:String):String = when(key) {
     "restore_required" -> r(R.string.life_u_72bc4918)
     "abandoned_unconfirmed" -> r(R.string.life_u_5896f93f)
     "" -> ""
-    else -> if(key.startsWith("LIFE_"))error(key) else r(R.string.life_u_f274745a)
+    else -> if(key.startsWith("LIFE_"))r(lifeErrorCodeResource(key)) else r(R.string.life_u_f274745a)
 }
 
 @Composable internal fun LifeSyncPage(
@@ -86,8 +93,9 @@ internal fun LifeWords.syncReason(key:String):String = when(key) {
         if(info?.optBoolean("sample")==true)LifeSmall(l(R.string.life_u_d0c0f76d))
         info?.optJSONObject("last")?.let { result ->
             LifeSmall(l(R.string.life_u_6ea58854)+when(result.optString("status")) {
-                "success"->l(R.string.life_u_5ebc9ab3);"partial"->l(R.string.life_u_a189f50a);"unknown"->l(R.string.life_u_a2688e12);else->result.optString("status")
+                "success"->l(R.string.life_u_5ebc9ab3);"partial"->l(R.string.life_u_a189f50a);"unknown"->l(R.string.life_u_a2688e12);else->l(R.string.life_v11_unknown_status)
             })
+            if(LifeSyncDisplay.restored(result)) LifeNote(l(R.string.life_v11_restored))
             result.textOrNull("reason")?.let { LifeNote(w.syncReason(it)) }
             result.optJSONObject("items")?.let { items -> listOf("plan","requirements","feedback","ledger").forEach { key ->
                 items.optJSONObject(key)?.let { LifeSmall(w.documentName(key)+" · "+w.syncAction(it.optString("action"))) }
@@ -126,7 +134,10 @@ internal fun LifeWords.syncReason(key:String):String = when(key) {
 @Composable internal fun LifeDocumentSummary(key:String,doc:JSONObject?) {
     val w=lifeWords();val l=w::r
     if(doc==null){LifeSmall(l(R.string.life_u_53458891));return}
-    LifeSmall(l(R.string.life_u_403a8ca2)+" "+doc.optLong("revision")+" · "+if(doc.optBoolean("sample"))l(R.string.life_u_03d87245) else l(R.string.life_u_5616949d))
+    if(doc.has("revision")) {
+        val tag=if(!doc.has("sample")) "" else " · "+if(doc.optBoolean("sample"))l(R.string.life_u_03d87245) else l(R.string.life_u_5616949d)
+        LifeSmall(l(R.string.life_u_403a8ca2)+" "+doc.optLong("revision")+tag)
+    }
     when(key) {
         "plan" -> {
             Text(doc.optString("title"),fontWeight=FontWeight.SemiBold)
@@ -155,7 +166,7 @@ internal fun LifeWords.syncReason(key:String):String = when(key) {
             }
             doc.strings("constraints").forEach { LifeSmall("• "+it) }
         }
-        "feedback" -> LifeSmall(l(R.string.life_u_bead96fa)+(doc.optJSONArray("events")?.length()?:0))
+        "feedback" -> LifeSmall(l(R.string.life_u_bead96fa)+(doc.optJSONArray("events")?.length()?:doc.optInt("events")))
         "ledger" -> {
             val events=doc.opt("events");val rewards=doc.opt("rewards");val red=doc.opt("redemptions");val refunds=doc.opt("refunds")
             fun count(value:Any?):Int = when(value){is org.json.JSONArray->value.length();is Number->value.toInt();else->0}
@@ -173,6 +184,7 @@ internal fun lifeTaskRule(t:JSONObject,w:LifeWords):String {
             val d=a.optInt(i);if(w.chinese)listOf("一","二","三","四","五","六","日").getOrElse(d-1){d.toString()}
             else listOf("Mon","Tue","Wed","Thu","Fri","Sat","Sun").getOrElse(d-1){d.toString()}
         }.joinToString(",") }.orEmpty())
+        "weekly_count"->l(R.string.life_daily_repeat_week_count)
         "once"->t.optString("date")
         else->l(R.string.life_u_7e7ba704)
     }
@@ -222,15 +234,41 @@ internal fun lifeTaskRule(t:JSONObject,w:LifeWords):String {
             } else if(key=="ledger") {
                 Text(l(R.string.life_u_dffa34e2),fontWeight=FontWeight.Medium);LifeDocumentSummary(key,d.optJSONObject("local_ledger"))
                 Text(l(R.string.life_u_b0ac5409),fontWeight=FontWeight.Medium);LifeDocumentSummary(key,d.optJSONObject("remote_ledger"))
+                if(LifeSyncDisplay.offersKeepSeparate(d)&&action=="conflict") {
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        RadioButton(choices["ledger"]=="keep_separate",{onChoice("ledger","keep_separate")},enabled=!busy)
+                        TextButton(onClick={onChoice("ledger","keep_separate")},enabled=!busy){Text(l(R.string.life_v11_keep_action))}
+                    }
+                    LifeSmall(l(R.string.life_v11_keep_help))
+                }
+                if(action=="keep_separate")LifeNote(l(R.string.life_v11_keep_review))
             }
             d.optJSONObject("upload_documents")?.optJSONObject(key)?.let{upload ->
                 Text(l(R.string.life_u_9a576c98),fontWeight=FontWeight.Medium)
-                LifeDocumentSummary(key,upload);LifeRawDocument(l(R.string.life_u_39c80c9e),upload)
+                LifeDocumentSummary(key,upload)
+                if(key=="plan"||key=="requirements")LifeRawDocument(l(R.string.life_u_39c80c9e),upload)
             }
         }
     }
-    if(d.optBoolean("requires_restore"))LifeNote(l(R.string.life_u_ca9f3da3))
-    if(choices.isNotEmpty()&&!p.ready)LifeButton(l(R.string.life_u_57b12c8c),!busy,modifier=Modifier.fillMaxWidth(),onClick=onRepreview)
-    LifeButton(l(R.string.life_u_1ddbe4af),LifeUiPolicy.canConfirmSync(p.ready,busy),primary=true,modifier=Modifier.fillMaxWidth().testTag("life-sync-confirm"),onClick=onConfirm)
+    when(LifeSyncDisplay.action(d)) {
+        "restore" -> if(p.ready) {
+            d.optJSONObject("restore_summary")?.let { LifeRestoreCounts(it) }
+            LifeNote(l(R.string.life_v11_restore_confirm))
+        } else if(d.optBoolean("ready")) LifeNote(l(R.string.life_v11_restore_missing))
+        "restore_required" -> LifeNote(l(R.string.life_u_ca9f3da3))
+    }
+    if(choices.isNotEmpty()&&choices!=p.reviewedChoices)LifeButton(l(R.string.life_u_57b12c8c),!busy,modifier=Modifier.fillMaxWidth(),onClick=onRepreview)
+    LifeButton(l(R.string.life_u_1ddbe4af),LifeSyncDisplay.canConfirm(d,p.reviewedChoices,choices,busy),primary=true,modifier=Modifier.fillMaxWidth().testTag("life-sync-confirm"),onClick=onConfirm)
     TextButton(onClick=onCancel,enabled=!busy,modifier=Modifier.fillMaxWidth()){Text(l(R.string.life_u_e2f391e7))}
+}
+
+@Composable internal fun LifeRestoreCounts(summary:JSONObject) {
+    val w=lifeWords()
+    LifeHeading(w.r(R.string.life_v11_restore_summary))
+    LifePanel(modifier=Modifier.testTag("life-restore-summary")) {
+        Text(w.format(R.string.life_v11_restore_account,summary.getLong("balance"),summary.getLong("xp")),fontWeight=FontWeight.SemiBold)
+        LifeSmall(w.format(R.string.life_v11_restore_events,summary.getLong("check_ins"),summary.getLong("redemptions"),summary.getLong("refunds")))
+        LifeSmall(w.format(R.string.life_v11_restore_periods,summary.getLong("wishes"),summary.getLong("achievement_weeks"),summary.getLong("achievement_months")))
+        LifeSmall(w.format(R.string.life_v11_restore_awards,summary.getLong("achievement_badges"),summary.getLong("achievement_gifts")))
+    }
 }

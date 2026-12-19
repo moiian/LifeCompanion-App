@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="life_daily_today">Daily tasks</string>
+    <string name="life_daily_week">Weekly tasks</string>
+    <string name="life_daily_no_daily">No tasks scheduled today.</string>
+    <string name="life_daily_no_weekly">No weekly targets.</string>
+    <string name="life_daily_shop_balance">%1$d coins, open Shop</string>
+    <plurals name="life_daily_days_left">
+        <item quantity="one">%1$d day left</item>
+        <item quantity="other">%1$d days left</item>
+    </plurals>
+    <string name="life_daily_coins_delta">%1$s coins</string>
+    <string name="life_daily_xp_delta">%1$s XP</string>
+    <string name="life_daily_task_progress">%1$d of %2$d completed</string>
+    <string name="life_daily_task_detail">View task details</string>
+    <string name="life_daily_complete">Check in once</string>
+    <string name="life_daily_close_actions">Close task actions</string>
+    <string name="life_daily_achievements">Achievements</string>
+    <string name="life_daily_net_today">Net coins today</string>
+    <string name="life_daily_checkin_today">Net check-ins today: %1$s coins · %2$s XP</string>
+    <string name="life_daily_gift_record">Achievement gift</string>
+    <string name="life_daily_xp_per_checkin">XP per check-in</string>
+    <string name="life_daily_xp_per_value">%1$d XP per check-in</string>
+    <string name="life_daily_total_xp">%1$s total XP</string>
+    <string name="life_daily_repeat_week_days">Weekly on selected days</string>
+    <string name="life_daily_repeat_week_count">Weekly total</string>
+    <string name="life_daily_week_target">Check-ins per week</string>
+    <string name="life_daily_repeat_invalid">Choose a supported schedule.</string>
+    <string name="life_daily_xp_help">Default XP is ten times the coin reward.</string>
+    <string name="life_daily_xp_invalid">Enter 1 to 100,000 XP, or keep the default if XP has never been set.</string>
+    <string name="life_daily_week_count">%1$d/%2$d check-ins</string>
+    <string name="life_daily_unknown_record">Life activity</string>
+</resources>

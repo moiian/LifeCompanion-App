@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="life_achievement_first_steps">First Steps</string>
+    <string name="life_achievement_small_wins">Small Wins</string>
+    <string name="life_achievement_keep_moving">Keep Moving</string>
+    <string name="life_achievement_steady_effort">Steady Effort</string>
+    <string name="life_achievement_finding_rhythm">Finding Rhythm</string>
+    <string name="life_achievement_in_order">In Order</string>
+    <string name="life_achievement_perseverance">Perseverance</string>
+    <string name="life_achievement_time_well_spent">Time Well Spent</string>
+    <string name="life_achievement_shining">Shining</string>
+    <string name="life_achievement_life_artist">Life Artist</string>
+    <string name="life_achievement_level_unknown">Level</string>
+    <string name="life_error_runtime">Life is not ready yet. Try again shortly.</string>
+    <string name="life_error_network">Could not connect. Check the connection and try again.</string>
+    <string name="life_error_response">The response could not be read. Try again.</string>
+    <string name="life_error_not_found">This item is no longer available. Refresh and try again.</string>
+    <string name="life_error_not_ready">This gift is not ready to open. Check your latest progress.</string>
+    <string name="life_error_not_retryable">This gift cannot be prepared again right now. Refresh its status.</string>
+    <string name="life_error_already_exists">An item with this ID already exists. Refresh and try again.</string>
+    <string name="life_error_invalid">Could not save. Check the entries and their format.</string>
+    <string name="life_error_refresh">The data changed. Refresh and try again.</string>
+    <string name="life_error_plan">Activate a life plan in Check-in settings first.</string>
+    <string name="life_error_balance">You don’t have enough coins to redeem this.</string>
+    <string name="life_error_already_refunded">This redemption has already been reversed.</string>
+    <string name="life_error_full">The capacity limit was reached, or the backup format is invalid.</string>
+    <string name="life_error_archive">A task with history can only be disabled.</string>
+    <string name="life_error_pending">The last sync has not been verified. Check its outcome first.</string>
+    <string name="life_error_repository">Could not access the life data repository. Check your repository settings.</string>
+    <string name="life_error_backup_missing">The cloud backup to restore could not be found.</string>
+    <string name="life_error_rate">Too many sync requests. Try again shortly.</string>
+    <string name="life_error_generic">The operation could not be completed. Try again.</string>
+</resources>

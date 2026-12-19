@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="life_v11_life_title">Life</string>
+    <string name="life_v11_restore_action">Restore to this device</string>
+    <string name="life_v11_keep_action">Keep both copies separate (no overwrite)</string>
+    <string name="life_v11_achievements_diverged">The two achievement histories changed independently. Neither can safely replace the other.</string>
+    <string name="life_v11_kept_detail">Both copies were kept. No data was uploaded or restored.</string>
+    <string name="life_v11_ledger_blocked">Resolve the ledger issue before syncing feedback.</string>
+    <string name="life_v11_keep_help">Preview this choice before confirming. Neither history will be changed.</string>
+    <string name="life_v11_keep_review">Confirming will leave the local and cloud histories separate. This is a partial sync, not a successful restore.</string>
+    <string name="life_v11_restore_confirm">Confirm once to restore the cloud ledger and achievements shown above. This will not replay celebrations, sounds or companion feedback.</string>
+    <string name="life_v11_restore_missing">The restore summary is incomplete. Refresh the preview before confirming.</string>
+    <string name="life_v11_restore_summary">What will be restored</string>
+    <string name="life_v11_restore_account">Coins: %1$d  ·  Net XP: %2$d</string>
+    <string name="life_v11_restore_events">Valid check-ins: %1$d  ·  Redemptions: %2$d  ·  Refunds: %3$d</string>
+    <string name="life_v11_restore_periods">Wishes: %1$d  ·  Weekly cycles: %2$d  ·  Monthly seasons: %3$d</string>
+    <string name="life_v11_restore_awards">Badges: %1$d  ·  Gifts received: %2$d</string>
+    <string name="life_v11_restored">The cloud ledger and achievements have been restored to this device.</string>
+    <string name="life_v11_unknown_status">Status unavailable</string>
+    <string name="life_v11_task_change">%1$s  ·  %2$s coins  ·  %3$s XP</string>
+    <string name="life_v11_detail_xp">%1$d XP per check-in</string>
+    <string name="life_v11_growth_percent">Level progress: %1$d%%</string>
+</resources>

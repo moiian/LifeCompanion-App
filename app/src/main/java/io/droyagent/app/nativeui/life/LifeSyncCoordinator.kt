@@ -10,8 +10,9 @@ import kotlinx.coroutines.sync.withLock
 /** Compose holds only these non-secret preview bindings. The shared credentials
  * mutex encloses each complete remote operation, not the user's review time. */
 internal data class LifeSyncPreview(val repository: String, val repositoryId: Long,
-    val head: String, val sample: Boolean, val previewId: String, val document: JSONObject) {
-    val ready: Boolean get() = document.optBoolean("ready")
+    val head: String, val sample: Boolean, val previewId: String, val document: JSONObject,
+    val reviewedChoices: Map<String,String> = emptyMap()) {
+    val ready: Boolean get() = LifeSyncDisplay.canConfirm(document, reviewedChoices, reviewedChoices, false)
 }
 internal data class LifeLedgerRestorePreview(val repository: String, val repositoryId: Long,
     val head: String, val file: LifeFile, val sha: String, val document: JSONObject,
@@ -44,7 +45,8 @@ internal class LifeSyncCoordinator(
             val snapshot = git.snapshot(config, preferredSample(local.view()))
             val document = local.syncPreview(snapshot.document(), choices, scope)
             LifeSyncPreview(cfg.repository, cfg.id, snapshot.head, snapshot.sample,
-                document.getString("preview_id"), document)
+                document.getString("preview_id"), LifeSyncDisplay.preview(document),
+                choices.keys().asSequence().associateWith { choices.getString(it) })
         }
     }
 
@@ -54,18 +56,7 @@ internal class LifeSyncCoordinator(
     suspend fun confirm(preview: LifeSyncPreview): JSONObject = gate.withLock {
         if (!preview.ready) throw LifeSyncException("LIFE_SYNC_CONFLICT")
         shared.withVerified(preview.repositoryId) { cfg ->
-            if (!cfg.repository.equals(preview.repository, ignoreCase = true)) throw LifeSyncException("LIFE_GIT_CONFLICT")
-            val config = LifeGitConfig(cfg.repository, cfg.id, cfg.token)
-            val snapshot = git.snapshot(config, preview.sample)
-            if (snapshot.head != preview.head) throw LifeSyncException("LIFE_GIT_CONFLICT")
-            val writes = local.syncPrepare(preview.previewId, cfg.id, snapshot.head).getJSONObject("writes")
-            val prepared = git.prepareCommit(config, snapshot, writes)
-            // Durable receipt and a second local CAS before the only ref update.
-            local.syncBegin(preview.previewId, cfg.id, snapshot.head, prepared.target)
-            // If this call fails, leave the receipt intact. Do not retry PUT/PATCH
-            // or claim failure/success of a potentially committed remote update.
-            val actualHead = git.publish(config, prepared)
-            local.syncFinish(cfg.id, prepared.target, actualHead)
+            commitLifePreview(local, git, LifeGitConfig(cfg.repository, cfg.id, cfg.token), preview)
         }
     }
 
@@ -106,7 +97,7 @@ internal class LifeSyncCoordinator(
         val remotePlan = snapshot.files[LifeFile.PLAN]?.json ?: throw LifeSyncException("LIFE_PLAN_CONFLICT")
         val result = local.ledgerRestorePreview(remote.json, feedback, remotePlan)
         LifeLedgerRestorePreview(cfg.repository, cfg.id, snapshot.head, file, remote.sha,
-            result.getJSONObject("document"), result.getString("expected"), result.getInt("balance"))
+            LifeSyncDisplay.countsOnly(result.getJSONObject("document")), result.getString("expected"), result.getInt("balance"))
     } }
     suspend fun confirmRestore(preview: LifeLedgerRestorePreview): JSONObject = gate.withLock {
         shared.withVerified(preview.repositoryId) { cfg ->
@@ -120,4 +111,23 @@ internal class LifeSyncCoordinator(
             local.ledgerRestore(current.json, preview.expected)
         }
     }
+}
+
+/** Called only inside the credential lock, after the user confirmed this exact preview.
+ * Preflight and final Git proofs are equally mandatory for a download-only recovery. */
+internal suspend fun commitLifePreview(
+    local: NativeLifeClient, git: LifeGitClient, config: LifeGitConfig, preview: LifeSyncPreview,
+): JSONObject {
+    if (!preview.ready) throw LifeSyncException("LIFE_SYNC_CONFLICT")
+    if (config.id != preview.repositoryId || !config.repo.equals(preview.repository, ignoreCase=true))
+        throw LifeSyncException("LIFE_GIT_CONFLICT")
+    val snapshot = git.snapshot(config, preview.sample)
+    if (snapshot.head != preview.head) throw LifeSyncException("LIFE_GIT_CONFLICT")
+    // Prepared backup material is scoped exclusively to transport. Do not retain it in a
+    // preview, a saved state or a log. For a pure restore the target is the original head.
+    val prepared = git.prepareCommit(config, snapshot,
+        local.syncPrepare(preview.previewId,config.id,snapshot.head).getJSONObject("writes"))
+    local.syncBegin(preview.previewId, config.id, snapshot.head, prepared.target)
+    val proof = git.publish(config, prepared)
+    return local.syncFinish(config.id, prepared.target, proof)
 }
